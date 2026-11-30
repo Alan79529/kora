@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use tantivy::collector::TopDocs;
 use tantivy::directory::MmapDirectory;
 use tantivy::query::QueryParser;
-use tantivy::schema::{Field, Schema, Value, STRING, STORED, TEXT};
+use tantivy::schema::{Field, Schema, Value, STORED, STRING, TEXT};
 use tantivy::{doc, Index, IndexReader, IndexWriter, ReloadPolicy, TantivyDocument, Term};
 
 use crate::paths::Paths;
@@ -58,7 +58,7 @@ impl SearchIndex {
     pub fn upsert(&self, hash: &str, path: &str, body: &str) -> Result<(), Error> {
         let mut writer: IndexWriter<TantivyDocument> =
             self.index.writer(WRITER_HEAP_BYTES).map_err(index_err)?;
-        writer.delete_term(Term::from_field_text(self.hash, hash));
+        writer.delete_term(Term::from_field_text(self.path, path));
         writer
             .add_document(doc!(
                 self.hash => hash,
@@ -71,10 +71,10 @@ impl SearchIndex {
         Ok(())
     }
 
-    pub fn delete_hash(&self, hash: &str) -> Result<(), Error> {
+    pub fn delete_path(&self, path: &str) -> Result<(), Error> {
         let mut writer: IndexWriter<TantivyDocument> =
             self.index.writer(WRITER_HEAP_BYTES).map_err(index_err)?;
-        writer.delete_term(Term::from_field_text(self.hash, hash));
+        writer.delete_term(Term::from_field_text(self.path, path));
         writer.commit().map_err(index_err)?;
         self.reader.reload().map_err(index_err)?;
         Ok(())

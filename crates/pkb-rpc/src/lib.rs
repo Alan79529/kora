@@ -90,9 +90,7 @@ fn handle(engine: &Engine, method: &str, params: &Value) -> Result<Value, Handle
                 Some("note") | None => IngestKind::Note,
                 Some(other) => return fail(INVALID_PARAMS, format!("invalid kind {other}")),
             };
-            let document = engine
-                .ingest(Path::new(path), kind)
-                .map_err(engine_err)?;
+            let document = engine.ingest(Path::new(path), kind).map_err(engine_err)?;
             serde_json::to_value(document).map_err(internal)
         }
         "list_documents" => {
@@ -121,7 +119,11 @@ fn handle(engine: &Engine, method: &str, params: &Value) -> Result<Value, Handle
         }
         "remember" => {
             let text = required_str(params, "text")?.to_string();
-            let scope = match params.get("scope").and_then(Value::as_str).unwrap_or("global") {
+            let scope = match params
+                .get("scope")
+                .and_then(Value::as_str)
+                .unwrap_or("global")
+            {
                 "global" => Scope::Global,
                 "project" => Scope::Project,
                 other => return fail(INVALID_PARAMS, format!("invalid scope {other}")),
@@ -174,10 +176,13 @@ fn handle(engine: &Engine, method: &str, params: &Value) -> Result<Value, Handle
 }
 
 fn required_str<'a>(params: &'a Value, key: &str) -> Result<&'a str, HandlerError> {
-    params.get(key).and_then(Value::as_str).ok_or_else(|| HandlerError {
-        code: INVALID_PARAMS,
-        message: format!("missing {key}"),
-    })
+    params
+        .get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| HandlerError {
+            code: INVALID_PARAMS,
+            message: format!("missing {key}"),
+        })
 }
 
 fn engine_err(err: pkb_engine::Error) -> HandlerError {

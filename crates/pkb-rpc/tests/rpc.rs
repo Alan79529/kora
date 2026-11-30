@@ -10,8 +10,7 @@ fn spawn_server(engine: Engine) -> (std::io::PipeWriter, BufReader<std::io::Pipe
     let (server_read, client_write) = std::io::pipe().expect("client->server pipe");
     let (client_read, server_write) = std::io::pipe().expect("server->client pipe");
     thread::spawn(move || {
-        pkb_rpc::serve(BufReader::new(server_read), server_write, engine)
-            .expect("rpc serve");
+        pkb_rpc::serve(BufReader::new(server_read), server_write, engine).expect("rpc serve");
     });
     (client_write, BufReader::new(client_read))
 }
@@ -72,7 +71,10 @@ fn remember_then_memory_digest_on_same_connection() {
             "text": "prefer conventional commits"
         }),
     );
-    assert!(remembered["error"].is_null(), "remember failed: {remembered}");
+    assert!(
+        remembered["error"].is_null(),
+        "remember failed: {remembered}"
+    );
     assert_eq!(remembered["result"]["text"], "prefer conventional commits");
 
     let digest = call(

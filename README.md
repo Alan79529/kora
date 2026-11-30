@@ -48,6 +48,8 @@ dsh --profile web
 
 `--dump-config` should list a `dsh-pkb` bundle layer. The package declares `dsh.bundle.patch` and `exports["./client"]` so it is a profile layer plus a Web client module, not a plain dependency.
 
+The panel talks to the host over `/dsh-pkb/*` (not `/plugins/dsh-pkb`, which would shadow DSH's client-module routes). The sidecar vault is resolved from the DSH host process cwd at plugin load (nearest `.git`, else cwd).
+
 Disable / uninstall:
 
 ```sh

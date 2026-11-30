@@ -1,4 +1,4 @@
-const PREFIX = '/plugins/dsh-pkb'
+const PREFIX = '/dsh-pkb'
 
 async function json<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${PREFIX}${path}`, {

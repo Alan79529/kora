@@ -25,6 +25,10 @@ pub enum Error {
     Clock,
     #[error("path is not utf-8: {path}")]
     NonUtf8Path { path: PathBuf },
+    #[error("path escapes the vault: {path}")]
+    PathEscape { path: PathBuf },
+    #[error("not utf-8 text: {path}")]
+    NotUtf8 { path: PathBuf },
     #[error("index error: {0}")]
     Index(String),
 }

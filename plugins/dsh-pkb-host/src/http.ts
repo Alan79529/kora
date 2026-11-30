@@ -6,12 +6,19 @@ import path from 'node:path'
 import type { Context, WebServer } from './types.ts'
 import type { SidecarClient } from './sidecar.ts'
 
-const PREFIX = '/plugins/dsh-pkb'
+const PREFIX = '/dsh-pkb'
+const MAX_BODY_BYTES = 1024 * 1024
 
 async function readBody(req: IncomingMessage): Promise<string> {
   const chunks: Buffer[] = []
+  let size = 0
   for await (const chunk of req) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+    size += buf.length
+    if (size > MAX_BODY_BYTES) {
+      throw new Error('request body too large')
+    }
+    chunks.push(buf)
   }
   return Buffer.concat(chunks).toString('utf8')
 }
@@ -55,15 +62,6 @@ async function handle(
       send(res, 200, await sidecar.request('search', { query: body.query ?? '' }))
       return
     }
-    if (method === 'POST' && route === `${PREFIX}/ingest`) {
-      const body = JSON.parse(await readBody(req)) as { path?: string; kind?: string }
-      if (!body.path) {
-        send(res, 400, { error: 'path is required' })
-        return
-      }
-      send(res, 200, await sidecar.request('ingest', { path: body.path, kind: body.kind ?? 'note' }))
-      return
-    }
     if (method === 'POST' && route === `${PREFIX}/ingest-text`) {
       const body = JSON.parse(await readBody(req)) as { name?: string; text?: string; kind?: string }
       if (!body.name || typeof body.text !== 'string') {
@@ -97,16 +95,22 @@ async function handle(
     send(res, 404, { error: 'not found' })
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
-    send(res, 500, { error: message })
+    const status = message.includes('too large') ? 413 : 500
+    send(res, status, { error: message })
   }
 }
 
 export function registerPkbRoutes(ctx: Context, sidecar: SidecarClient): void {
-  const web = (ctx.get('webServer') ?? ctx.get('httpServer')) as WebServer | undefined
-  if (!web || typeof web.register !== 'function') {
-    return
-  }
-  const register = (): void => {
+  let mounted = false
+  const mount = (): void => {
+    if (mounted) {
+      return
+    }
+    const web = (ctx.get('webServer') ?? ctx.get('httpServer')) as WebServer | undefined
+    if (!web || typeof web.register !== 'function') {
+      return
+    }
+    mounted = true
     ctx.effect(
       () =>
         web.register({
@@ -119,20 +123,19 @@ export function registerPkbRoutes(ctx: Context, sidecar: SidecarClient): void {
       'dsh-pkb: http bridge',
     )
   }
-  try {
-    register()
-  } catch {
-    ctx.effect(() => {
-      const onService = (name: unknown) => {
-        if (name === 'webServer' || name === 'httpServer') {
-          register()
-        }
-      }
-      const ctxWithOn = ctx as Context & { on?: (event: string, listener: (name: unknown) => void) => () => void }
-      if (typeof ctxWithOn.on === 'function') {
-        return ctxWithOn.on('internal/service', onService)
-      }
-      return undefined
-    }, 'dsh-pkb: wait for http')
+  mount()
+  if (mounted) {
+    return
   }
+  const ctxWithOn = ctx as Context & { on?: (event: string, listener: (name: unknown) => void) => () => void }
+  if (typeof ctxWithOn.on !== 'function') {
+    return
+  }
+  ctx.effect(() => {
+    return ctxWithOn.on?.('internal/service', (name) => {
+      if (name === 'webServer' || name === 'httpServer') {
+        mount()
+      }
+    })
+  }, 'dsh-pkb: wait for http')
 }

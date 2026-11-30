@@ -104,7 +104,10 @@ fn set_pin_makes_that_memory_preferred_in_digest() {
     let digest = store.memory_digest(200).expect("digest");
     let alpha = digest.find("alpha preference").expect("alpha in digest");
     let beta = digest.find("beta preference").expect("beta in digest");
-    assert!(beta < alpha, "newly pinned beta should come first: {digest}");
+    assert!(
+        beta < alpha,
+        "newly pinned beta should come first: {digest}"
+    );
 }
 
 #[test]

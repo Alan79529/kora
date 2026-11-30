@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use rusqlite::params;
+use uuid::Uuid;
 
 use crate::db::Catalog;
 use crate::index::{path_to_utf8, sha256_hex, SearchIndex};
@@ -84,9 +85,7 @@ impl Knowledge {
         std::fs::write(&dest, &bytes).map_err(|err| Error::io(&dest, err))?;
         let stored_path = vault_relative(&self.paths, &dest)?;
         let text_ext = is_text_extension(source);
-        let utf8_body = text_ext
-            .then(|| std::str::from_utf8(&bytes).ok())
-            .flatten();
+        let utf8_body = text_ext.then(|| std::str::from_utf8(&bytes).ok()).flatten();
         let status = if utf8_body.is_some() {
             "indexed"
         } else {
@@ -94,9 +93,8 @@ impl Knowledge {
         };
 
         if let Some(existing) = self.document_by_path(&stored_path)? {
-            if existing.hash != hash {
-                self.index.delete_hash(&existing.hash)?;
-            }
+            let old_path = path_to_utf8(&existing.path)?;
+            self.index.delete_path(old_path)?;
             self.delete_file_row(&existing.path)?;
         }
 
@@ -105,7 +103,7 @@ impl Knowledge {
         }
 
         let document = Document {
-            id: hash.clone(),
+            id: Uuid::new_v4().to_string(),
             path: PathBuf::from(&stored_path),
             hash,
             kind: kind.as_str().to_string(),
@@ -140,30 +138,26 @@ impl Knowledge {
     }
 
     pub fn read(&self, path: &str) -> Result<String, Error> {
-        let relative = path.trim();
-        let abs = if Path::new(relative).is_absolute() {
-            PathBuf::from(relative)
-        } else {
-            self.paths.root.join(relative)
-        };
+        let abs = confined_vault_path(&self.paths.root, path)?;
         let bytes = std::fs::read(&abs).map_err(|source| Error::io(&abs, source))?;
-        String::from_utf8(bytes).map_err(|_| Error::Index(format!("not utf-8 text: {}", abs.display())))
+        String::from_utf8(bytes).map_err(|_| Error::NotUtf8 { path: abs })
     }
 
     fn document_by_path(&self, path: &str) -> Result<Option<Document>, Error> {
         let conn = self.catalog.connection();
         let mut stmt = conn
-            .prepare(
-                "SELECT id, path, hash, kind, status, updated_at FROM files WHERE path = ?1",
-            )
+            .prepare("SELECT id, path, hash, kind, status, updated_at FROM files WHERE path = ?1")
             .map_err(|source| self.catalog.sqlite_err(source))?;
         let mut rows = stmt
             .query(params![path])
             .map_err(|source| self.catalog.sqlite_err(source))?;
-        match rows.next().map_err(|source| self.catalog.sqlite_err(source))? {
-            Some(row) => Ok(Some(map_document(row).map_err(|source| {
-                self.catalog.sqlite_err(source)
-            })?)),
+        match rows
+            .next()
+            .map_err(|source| self.catalog.sqlite_err(source))?
+        {
+            Some(row) => Ok(Some(
+                map_document(row).map_err(|source| self.catalog.sqlite_err(source))?,
+            )),
             None => Ok(None),
         }
     }
@@ -211,15 +205,40 @@ fn map_document(row: &rusqlite::Row<'_>) -> rusqlite::Result<Document> {
 }
 
 fn is_text_extension(path: &Path) -> bool {
-    match path
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .map(str::to_ascii_lowercase)
-        .as_deref()
-    {
-        Some("md" | "txt" | "markdown") => true,
-        _ => false,
+    matches!(
+        path.extension()
+            .and_then(|ext| ext.to_str())
+            .map(str::to_ascii_lowercase)
+            .as_deref(),
+        Some("md" | "txt" | "markdown")
+    )
+}
+
+fn confined_vault_path(root: &Path, requested: &str) -> Result<PathBuf, Error> {
+    let trimmed = requested.trim();
+    let as_path = Path::new(trimmed);
+    if trimmed.is_empty() || as_path.is_absolute() {
+        return Err(Error::PathEscape {
+            path: PathBuf::from(trimmed),
+        });
     }
+    for component in as_path.components() {
+        match component {
+            std::path::Component::Normal(_) | std::path::Component::CurDir => {}
+            _ => {
+                return Err(Error::PathEscape {
+                    path: PathBuf::from(trimmed),
+                });
+            }
+        }
+    }
+    let joined = root.join(as_path);
+    let root_canon = std::fs::canonicalize(root).map_err(|source| Error::io(root, source))?;
+    let file_canon = std::fs::canonicalize(&joined).map_err(|source| Error::io(&joined, source))?;
+    if !file_canon.starts_with(&root_canon) {
+        return Err(Error::PathEscape { path: joined });
+    }
+    Ok(file_canon)
 }
 
 fn vault_relative(paths: &Paths, dest: &Path) -> Result<String, Error> {

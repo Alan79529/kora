@@ -21,6 +21,8 @@ export interface SidecarOptions {
   dshHome?: string
 }
 
+const RPC_TIMEOUT_MS = 30_000
+
 export class SidecarClient {
   private child: ChildProcessWithoutNullStreams | undefined
   private buffer = ''
@@ -35,10 +37,24 @@ export class SidecarClient {
     this.nextId += 1
     const payload = JSON.stringify({ jsonrpc: '2.0', id, method, params })
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject })
+      const timer = setTimeout(() => {
+        this.pending.delete(id)
+        reject(new SidecarError(`sidecar ${method} timed out`))
+      }, RPC_TIMEOUT_MS)
+      this.pending.set(id, {
+        resolve: (value) => {
+          clearTimeout(timer)
+          resolve(value)
+        },
+        reject: (error) => {
+          clearTimeout(timer)
+          reject(error)
+        },
+      })
       child.stdin.write(`${payload}\n`, (error) => {
         if (error) {
           this.pending.delete(id)
+          clearTimeout(timer)
           reject(new SidecarError(`failed to write ${method} to sidecar`, error))
         }
       })
