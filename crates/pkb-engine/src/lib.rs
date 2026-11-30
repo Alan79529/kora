@@ -1,7 +1,10 @@
 //! PKB engine: filesystem vault, SQLite memory, and knowledge search.
 
+pub mod db;
 pub mod error;
+pub mod memory;
 pub mod paths;
 
 pub use error::Error;
+pub use memory::Store;
 pub use paths::Paths;

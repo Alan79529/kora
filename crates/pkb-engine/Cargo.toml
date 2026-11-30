@@ -10,6 +10,8 @@ description = "Personal knowledge base engine: vault paths, SQLite memory, and T
 thiserror.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+rusqlite.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
