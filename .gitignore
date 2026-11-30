@@ -1,0 +1,13 @@
+/target
+/node_modules
+**/.pkb/index/
+.worktrees/
+worktrees/
+.env
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+.DS_Store
+Thumbs.db
+dist/
+lib/
