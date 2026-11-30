@@ -1,4 +1,7 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import os from 'node:os'
+import path from 'node:path'
 
 import type { Context, WebServer } from './types.ts'
 import type { SidecarClient } from './sidecar.ts'
@@ -59,6 +62,27 @@ async function handle(
         return
       }
       send(res, 200, await sidecar.request('ingest', { path: body.path, kind: body.kind ?? 'note' }))
+      return
+    }
+    if (method === 'POST' && route === `${PREFIX}/ingest-text`) {
+      const body = JSON.parse(await readBody(req)) as { name?: string; text?: string; kind?: string }
+      if (!body.name || typeof body.text !== 'string') {
+        send(res, 400, { error: 'name and text are required' })
+        return
+      }
+      const fileName = path.basename(body.name)
+      if (!fileName || fileName === '.' || fileName === '..') {
+        send(res, 400, { error: 'invalid name' })
+        return
+      }
+      const dir = await mkdtemp(path.join(os.tmpdir(), 'pkb-upload-'))
+      const dest = path.join(dir, fileName)
+      try {
+        await writeFile(dest, body.text, 'utf8')
+        send(res, 200, await sidecar.request('ingest', { path: dest, kind: body.kind ?? 'note' }))
+      } finally {
+        await rm(dir, { recursive: true, force: true })
+      }
       return
     }
     if (method === 'POST' && route === `${PREFIX}/pin`) {
