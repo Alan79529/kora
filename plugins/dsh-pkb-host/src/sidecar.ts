@@ -151,15 +151,22 @@ export function resolveSidecarBin(configured?: string): string {
     return process.env.PKB_SIDECAR
   }
   const here = path.dirname(fileURLToPath(import.meta.url))
-  const repoRoot = path.resolve(here, '..', '..', '..')
   const names = process.platform === 'win32' ? ['pkb-sidecar.exe', 'pkb-sidecar'] : ['pkb-sidecar']
-  for (const profile of ['debug', 'release']) {
-    for (const name of names) {
-      const candidate = path.join(repoRoot, 'target', profile, name)
-      if (existsSync(candidate)) {
-        return candidate
+  let dir = here
+  for (;;) {
+    for (const profile of ['debug', 'release']) {
+      for (const name of names) {
+        const candidate = path.join(dir, 'target', profile, name)
+        if (existsSync(candidate)) {
+          return candidate
+        }
       }
     }
+    const parent = path.dirname(dir)
+    if (parent === dir) {
+      break
+    }
+    dir = parent
   }
   return process.platform === 'win32' ? 'pkb-sidecar.exe' : 'pkb-sidecar'
 }
