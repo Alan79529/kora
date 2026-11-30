@@ -1,0 +1,12 @@
+[package]
+name = "pkb-sidecar"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "stdio JSON-RPC sidecar for the PKB engine."
+
+[dependencies]
+anyhow.workspace = true
+pkb-engine = { path = "../pkb-engine" }
+pkb-rpc = { path = "../pkb-rpc" }

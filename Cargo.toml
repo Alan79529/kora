@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/pkb-engine"]
+members = ["crates/pkb-engine", "crates/pkb-rpc", "crates/pkb-sidecar"]
 
 [workspace.package]
 version = "0.1.0"
@@ -17,3 +17,4 @@ uuid = { version = "1", features = ["v4"] }
 sha2 = "0.10"
 tantivy = "0.22"
 tempfile = "3"
+anyhow = "1"
