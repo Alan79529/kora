@@ -38,3 +38,57 @@ export function search(query: string) {
     body: JSON.stringify({ query }),
   })
 }
+
+export interface AsrStatus {
+  enabled: boolean
+  endpoint?: string
+  reachable?: boolean
+  model?: string
+}
+
+export interface GlossaryResult {
+  prompt: string
+  terms: string[]
+  estimated_tokens: number
+  budget_tokens: number
+}
+
+export interface TranscriptionResult {
+  text: string
+  prompt_used?: string
+  glossary_terms?: string[]
+  duration_ms?: number
+  model?: string
+}
+
+export function getAsrStatus() {
+  return json<AsrStatus>('/asr/status')
+}
+
+export function getGlossary(budgetTokens?: number) {
+  const query = budgetTokens === undefined ? '' : `?budget_tokens=${encodeURIComponent(String(budgetTokens))}`
+  return json<GlossaryResult>(`/glossary${query}`)
+}
+
+export function transcribeVoice(payload: {
+  audioBase64: string
+  filename?: string
+  mimeType?: string
+  prompt?: string
+  hotwords?: string
+  useGlossary?: boolean
+  budgetTokens?: number
+}) {
+  return json<TranscriptionResult>('/asr/transcribe', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function promoteToMemory(payload: { path: string; text: string; scope?: 'global' | 'project' }) {
+  return json('/promote-memory', { method: 'POST', body: JSON.stringify(payload) })
+}
+
+export function rememberText(payload: { text: string; scope?: 'global' | 'project'; source?: string }) {
+  return json('/remember', { method: 'POST', body: JSON.stringify(payload) })
+}

@@ -48,3 +48,61 @@ export function panelView(input: PanelInput): PanelView {
     hits: input.hits,
   }
 }
+
+export type VoiceState = 'idle' | 'recording' | 'transcribing' | 'ready' | 'error'
+
+export type VoiceEvent = 'start' | 'stop' | 'success' | 'fail' | 'reset'
+
+export interface AsrVisibility {
+  enabled?: boolean
+}
+
+export function voiceControlsVisible(asrStatus: AsrVisibility | null | undefined): boolean {
+  return asrStatus?.enabled === true
+}
+
+export function transitionVoice(state: VoiceState, event: VoiceEvent): VoiceState {
+  switch (event) {
+    case 'start':
+      return 'recording'
+    case 'stop':
+      return state === 'recording' ? 'transcribing' : state
+    case 'success':
+      return 'ready'
+    case 'fail':
+      return 'error'
+    case 'reset':
+      return 'idle'
+    default:
+      return state
+  }
+}
+
+export interface VoiceNotePayload {
+  name: string
+  text: string
+  kind: 'note'
+}
+
+export function buildVoiceNotePayload(transcript: string, timestamp: number): VoiceNotePayload {
+  const stamp = new Date(timestamp).toISOString().replace(/[:.]/g, '-')
+  return {
+    name: `voice-${stamp}.md`,
+    text: transcript.trim(),
+    kind: 'note',
+  }
+}
+
+export interface PromotePayload {
+  path: string
+  text: string
+  scope: 'project'
+}
+
+export function buildPromotePayload(path: string, snippet: string): PromotePayload {
+  return {
+    path,
+    text: snippet.trim(),
+    scope: 'project',
+  }
+}

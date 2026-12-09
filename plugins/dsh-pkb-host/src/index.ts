@@ -1,3 +1,4 @@
+import { type AsrConfig } from './asr.ts'
 import { findProjectRoot } from './project-root.ts'
 import { DEFAULT_DIGEST_BUDGET, PKB_POLICY } from './prompt.ts'
 import { registerPkbRoutes } from './http.ts'
@@ -8,10 +9,14 @@ import type { Context } from './types.ts'
 export const name = 'dsh-pkb'
 export const inject = ['tools', 'systemPrompt']
 
+export type { AsrConfig } from './asr.ts'
+export { handlePkbRequest } from './http.ts'
+
 export interface Config {
   sidecarPath?: string
   digestBudget?: number
   projectRoot?: string
+  asr?: AsrConfig
 }
 
 export function apply(ctx: Context, config: Config = {}): void {
@@ -60,7 +65,10 @@ export function apply(ctx: Context, config: Config = {}): void {
     ctx.tools.register(tool)
   }
 
-  registerPkbRoutes(ctx, sidecar)
+  registerPkbRoutes(ctx, sidecar, {
+    asr: config.asr,
+    onMemoryChanged: refreshDigest,
+  })
 
   ctx.effect(() => () => sidecar.dispose(), 'dsh-pkb: sidecar')
 }

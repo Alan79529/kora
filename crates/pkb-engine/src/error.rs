@@ -21,6 +21,8 @@ pub enum Error {
     DocumentNotFound { id: String },
     #[error("invalid memory scope {value}")]
     InvalidScope { value: String },
+    #[error("memory text is empty")]
+    EmptyText,
     #[error("system clock is before unix epoch")]
     Clock,
     #[error("path is not utf-8: {path}")]

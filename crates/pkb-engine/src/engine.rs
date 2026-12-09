@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use crate::glossary::{self, DomainGlossary};
 use crate::index::Hit;
 use crate::knowledge::{Document, IngestKind, Knowledge};
 use crate::memory::{Memory, RememberRequest, Scope, Store};
@@ -72,5 +73,70 @@ impl Engine {
 
     pub fn read(&self, path: &str) -> Result<String, Error> {
         self.knowledge.read(path)
+    }
+
+    /// Budgeted domain terms from pinned memories, other memories, then indexed notes.
+    pub fn domain_glossary(&self, budget_tokens: usize) -> Result<DomainGlossary, Error> {
+        if budget_tokens == 0 {
+            return Ok(DomainGlossary {
+                prompt: String::new(),
+                terms: Vec::new(),
+                estimated_tokens: 0,
+                budget_tokens: 0,
+            });
+        }
+        let mut candidates = Vec::new();
+        let memories = self.list_memory(None)?;
+        for memory in memories.iter().filter(|memory| memory.pinned) {
+            candidates.extend(glossary::extract_terms(&memory.text));
+        }
+        for memory in memories
+            .iter()
+            .filter(|memory| !memory.pinned && memory.scope == Scope::Project)
+        {
+            candidates.extend(glossary::extract_terms(&memory.text));
+        }
+        for memory in memories
+            .iter()
+            .filter(|memory| !memory.pinned && memory.scope == Scope::Global)
+        {
+            candidates.extend(glossary::extract_terms(&memory.text));
+        }
+        for document in self.list_documents()? {
+            if document.status != "indexed" {
+                continue;
+            }
+            let stored = match document.path.to_str() {
+                Some(path) => path.to_string(),
+                None => continue,
+            };
+            let normalized = stored.replace('\\', "/");
+            if !(normalized.starts_with("notes/") || normalized.starts_with("originals/")) {
+                continue;
+            }
+            if let Some(stem) = document.path.file_stem().and_then(|stem| stem.to_str()) {
+                if !glossary::is_hash_junk(stem) {
+                    candidates.extend(glossary::extract_terms(stem));
+                }
+            }
+            if let Ok(body) = self.read(&normalized).or_else(|_| self.read(&stored)) {
+                candidates.extend(glossary::extract_terms(&body));
+            }
+        }
+        Ok(glossary::assemble(candidates, budget_tokens))
+    }
+
+    /// Copy a snippet from an existing vault document into active memory.
+    pub fn promote_to_memory(&self, path: &str, text: &str, scope: Scope) -> Result<Memory, Error> {
+        self.read(path)?;
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return Err(Error::EmptyText);
+        }
+        self.remember(RememberRequest {
+            scope,
+            text: trimmed.to_string(),
+            source: Some(format!("doc:{path}")),
+        })
     }
 }

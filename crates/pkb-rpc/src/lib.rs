@@ -73,7 +73,7 @@ struct HandlerError {
     message: String,
 }
 
-fn fail(code: i64, message: impl Into<String>) -> Result<Value, HandlerError> {
+fn fail<T>(code: i64, message: impl Into<String>) -> Result<T, HandlerError> {
     Err(HandlerError {
         code,
         message: message.into(),
@@ -171,8 +171,51 @@ fn handle(engine: &Engine, method: &str, params: &Value) -> Result<Value, Handle
             engine.set_pin(id, pinned).map_err(engine_err)?;
             Ok(json!({ "ok": true, "id": id, "pinned": pinned }))
         }
+        "domain_glossary" => {
+            let budget = budget_tokens(params)?;
+            let glossary = engine.domain_glossary(budget).map_err(engine_err)?;
+            serde_json::to_value(glossary).map_err(internal)
+        }
+        "promote_to_memory" => {
+            let path = required_str(params, "path")?;
+            let text = required_str(params, "text")?;
+            let scope = match params
+                .get("scope")
+                .and_then(Value::as_str)
+                .unwrap_or("project")
+            {
+                "global" => Scope::Global,
+                "project" => Scope::Project,
+                other => return fail(INVALID_PARAMS, format!("invalid scope {other}")),
+            };
+            let memory = engine
+                .promote_to_memory(path, text, scope)
+                .map_err(engine_err)?;
+            serde_json::to_value(memory).map_err(internal)
+        }
         _ => fail(METHOD_NOT_FOUND, format!("method not found: {method}")),
     }
+}
+
+fn budget_tokens(params: &Value) -> Result<usize, HandlerError> {
+    let Some(value) = params.get("budget_tokens") else {
+        return Ok(180);
+    };
+    if value.is_null() {
+        return Ok(180);
+    }
+    let Some(number) = value.as_f64() else {
+        return fail(INVALID_PARAMS, "invalid budget_tokens");
+    };
+    if !number.is_finite() {
+        return fail(INVALID_PARAMS, "invalid budget_tokens");
+    }
+    let whole = if number < 0.0 {
+        0
+    } else {
+        number.floor() as u64
+    };
+    Ok(whole.min(220) as usize)
 }
 
 fn required_str<'a>(params: &'a Value, key: &str) -> Result<&'a str, HandlerError> {
@@ -186,8 +229,12 @@ fn required_str<'a>(params: &'a Value, key: &str) -> Result<&'a str, HandlerErro
 }
 
 fn engine_err(err: pkb_engine::Error) -> HandlerError {
+    let code = match &err {
+        pkb_engine::Error::EmptyText => INVALID_PARAMS,
+        _ => INTERNAL_ERROR,
+    };
     HandlerError {
-        code: INTERNAL_ERROR,
+        code,
         message: err.to_string(),
     }
 }
