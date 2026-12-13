@@ -5,6 +5,8 @@ members = [
     "crates/pkb-rpc",
     "crates/pkb-sidecar",
     "crates/kora-core",
+    "crates/kora-mcp",
+    "crates/kora-server",
 ]
 
 [workspace.package]
