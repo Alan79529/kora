@@ -1,0 +1,731 @@
+use std::sync::{Arc, Mutex};
+
+use axum::body::Body;
+use axum::extract::{Multipart, State};
+use axum::http::{Request, StatusCode};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use http_body_util::BodyExt;
+use kora_core::{KoraEngine, LocalBilingualEmbedder};
+use kora_server::{build_router, ServerConfig};
+use serde_json::{json, Value};
+use tempfile::TempDir;
+use tokio::net::TcpListener;
+use tower::ServiceExt;
+
+const OLD_POLICY: &str = "OLD_POLICY keep the centralized MAPPO critic";
+const LEAK: &str = "INBOX_SHOULD_NOT_LEAK pasta recipe for tuesday";
+const NEW_POLICY: &str = "NEW_POLICY switch to a decentralized critic";
+
+struct Harness {
+    app: Router,
+    _home: TempDir,
+}
+
+struct MockAsr {
+    base: String,
+    captured: Arc<Mutex<Captured>>,
+}
+
+#[derive(Default)]
+struct Captured {
+    prompt: String,
+    response_format: String,
+    speaker_profile: String,
+    denoise: String,
+    language: String,
+    file_name: String,
+    feedback: Option<Value>,
+}
+
+fn harness(asr_server_url: &str) -> Harness {
+    let home = TempDir::new().expect("temp home");
+    let engine = Arc::new(
+        KoraEngine::open(Some(home.path()), Box::new(LocalBilingualEmbedder)).expect("engine"),
+    );
+    let app = build_router(
+        engine,
+        ServerConfig {
+            host: "127.0.0.1".to_string(),
+            port: 7788,
+            asr_server_url: asr_server_url.to_string(),
+        },
+    );
+    Harness { app, _home: home }
+}
+
+async fn spawn_mock_asr() -> MockAsr {
+    let captured = Arc::new(Mutex::new(Captured::default()));
+    let state = Arc::clone(&captured);
+    let app = Router::new()
+        .route("/health", get(|| async { Json(json!({"status": "ok"})) }))
+        .route("/v1/audio/transcriptions", post(mock_transcribe))
+        .route("/v1/feedback", post(mock_feedback))
+        .with_state(state);
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock");
+    let port = listener.local_addr().expect("mock addr").port();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.expect("mock asr");
+    });
+    MockAsr {
+        base: format!("http://127.0.0.1:{port}"),
+        captured,
+    }
+}
+
+async fn mock_transcribe(
+    State(captured): State<Arc<Mutex<Captured>>>,
+    mut multipart: Multipart,
+) -> Json<Value> {
+    let mut seen = Captured::default();
+    while let Some(field) = multipart.next_field().await.expect("asr field") {
+        let name = field.name().unwrap_or("").to_string();
+        if name == "file" {
+            seen.file_name = field.file_name().unwrap_or("").to_string();
+            let _ = field.bytes().await.expect("asr file");
+        } else {
+            let text = field.text().await.expect("asr text");
+            match name.as_str() {
+                "prompt" => seen.prompt = text,
+                "response_format" => seen.response_format = text,
+                "speaker_profile" => seen.speaker_profile = text,
+                "denoise" => seen.denoise = text,
+                "language" => seen.language = text,
+                _ => {}
+            }
+        }
+    }
+    *captured.lock().expect("capture") = seen;
+    Json(json!({
+        "text": "transcribed ZXCVBN utterance",
+        "language": "zh",
+        "segments": [{"text": "transcribed ZXCVBN utterance"}]
+    }))
+}
+
+async fn mock_feedback(
+    State(captured): State<Arc<Mutex<Captured>>>,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    captured.lock().expect("capture").feedback = Some(body);
+    Json(json!({"accepted": true}))
+}
+
+async fn send(app: &Router, request: Request<Body>) -> (StatusCode, Value) {
+    let response = app.clone().oneshot(request).await.expect("oneshot");
+    let status = response.status();
+    let bytes = response
+        .into_body()
+        .collect()
+        .await
+        .expect("body")
+        .to_bytes();
+    let value = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes)
+            .unwrap_or_else(|_| json!({"_raw": String::from_utf8_lossy(&bytes)}))
+    };
+    (status, value)
+}
+
+async fn get_json(app: &Router, uri: &str) -> (StatusCode, Value) {
+    let request = Request::builder()
+        .uri(uri)
+        .body(Body::empty())
+        .expect("request");
+    send(app, request).await
+}
+
+async fn send_json(app: &Router, method: &str, uri: &str, body: Value) -> (StatusCode, Value) {
+    let request = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("content-type", "application/json")
+        .body(Body::from(serde_json::to_vec(&body).expect("json")))
+        .expect("request");
+    send(app, request).await
+}
+
+fn note(title: &str, body: &str, space: &str) -> Value {
+    json!({
+        "title": title,
+        "body": body,
+        "space": space,
+        "tags": ["mappo"],
+        "source": "human"
+    })
+}
+
+fn percent_encode(value: &str) -> String {
+    let mut out = String::new();
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(char::from(byte));
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+struct FilePart<'a> {
+    filename: &'a str,
+    content_type: &'a str,
+    bytes: &'a [u8],
+}
+
+fn post_multipart(uri: &str, fields: &[(&str, &str)], file: Option<FilePart<'_>>) -> Request<Body> {
+    let boundary = "----KoraTestBoundary7MA";
+    let mut body = Vec::new();
+    for (name, value) in fields {
+        body.extend_from_slice(
+            format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").as_bytes(),
+        );
+    }
+    if let Some(file) = file {
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{}\"\r\nContent-Type: {}\r\n\r\n",
+                file.filename, file.content_type
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(file.bytes);
+        body.extend_from_slice(b"\r\n");
+    }
+    body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+    Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header(
+            "content-type",
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(Body::from(body))
+        .expect("multipart request")
+}
+
+#[tokio::test]
+async fn health_notes_search_and_import() {
+    let harness = harness("http://127.0.0.1:9");
+    let app = &harness.app;
+
+    let (status, health) = get_json(app, "/health").await;
+    assert_eq!(status, StatusCode::OK, "{health}");
+    assert_eq!(health["version"], "0.2.0");
+    assert_eq!(health["asr_server_url"], "http://127.0.0.1:9");
+    assert_eq!(health["note_count"], 0);
+
+    let (status, missing) = get_json(app, "/v1/missing").await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{missing}");
+    assert_eq!(missing["code"], "not_found");
+
+    let (status, bad) = send_json(app, "POST", "/v1/notes", json!({})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+    assert_eq!(bad["code"], "bad_request");
+
+    let (status, created) = send_json(
+        app,
+        "POST",
+        "/v1/notes",
+        note(
+            "无人机MAPPO",
+            "无人机轨迹优化采用 MAPPO 算法进行多机协同。",
+            "general",
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let note_id = created["meta"]["id"].as_str().expect("id").to_string();
+    assert_eq!(created["meta"]["title"], "无人机MAPPO");
+    assert!(created["body"].as_str().unwrap().contains("MAPPO"));
+
+    let (status, fetched) = get_json(app, &format!("/v1/notes/{note_id}")).await;
+    assert_eq!(status, StatusCode::OK, "{fetched}");
+    assert_eq!(fetched["meta"]["id"], note_id);
+
+    let (status, space_note) = send_json(
+        app,
+        "POST",
+        "/v1/notes",
+        note(
+            "Space Token",
+            "SPACEONLYTOKEN lives in this space.",
+            "uav-mec-rl",
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{space_note}");
+
+    let (status, listed) = get_json(app, "/v1/notes?limit=100&offset=0").await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert!(listed.as_array().unwrap().len() >= 2);
+
+    let (status, spaces) = get_json(app, "/v1/spaces").await;
+    assert_eq!(status, StatusCode::OK, "{spaces}");
+    assert!(spaces
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| item["space"] == "uav-mec-rl"));
+
+    let q = percent_encode("无人机轨迹");
+    let (status, found) = get_json(app, &format!("/v1/search?q={q}&mode=hybrid&limit=20")).await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    assert_eq!(found["query"], "无人机轨迹");
+    assert_eq!(found["mode"], "hybrid");
+    assert!(found["hits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|hit| hit["title"] == "无人机MAPPO"));
+
+    let (status, filtered) =
+        get_json(app, "/v1/search?q=SPACEONLYTOKEN&space=general&mode=hybrid").await;
+    assert_eq!(status, StatusCode::OK, "{filtered}");
+    assert!(filtered["hits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|hit| hit["title"] != "Space Token" && hit["space"] == "general"));
+    let (status, in_space) = get_json(
+        app,
+        "/v1/search?q=SPACEONLYTOKEN&space=uav-mec-rl&mode=bm25",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{in_space}");
+    assert!(in_space["hits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|hit| hit["title"] == "Space Token"));
+
+    let (status, updated) = send_json(
+        app,
+        "PUT",
+        &format!("/v1/notes/{note_id}"),
+        note("无人机MAPPO", "更新后的轨迹笔记", "general"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    assert!(updated["body"]
+        .as_str()
+        .unwrap()
+        .contains("更新后的轨迹笔记"));
+
+    let (status, imported) = send(
+        app,
+        post_multipart(
+            "/v1/notes/import",
+            &[("space", "uav-mec-rl"), ("title", "Imported Note")],
+            Some(FilePart {
+                filename: "my note.md",
+                content_type: "text/markdown",
+                bytes: b"imported MAPPO glossary line\n",
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{imported}");
+    assert_eq!(imported["meta"]["title"], "Imported Note");
+    assert_eq!(imported["meta"]["space"], "uav-mec-rl");
+    assert_eq!(imported["meta"]["kind"], "file");
+    assert!(imported["body"]
+        .as_str()
+        .unwrap()
+        .contains("imported MAPPO glossary line"));
+
+    let (status, deleted) = send(
+        app,
+        Request::builder()
+            .method("DELETE")
+            .uri(format!("/v1/notes/{note_id}"))
+            .body(Body::empty())
+            .expect("delete"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{deleted}");
+    assert_eq!(deleted["deleted"], true);
+    assert_eq!(deleted["id"], note_id);
+
+    let (status, gone) = get_json(app, &format!("/v1/notes/{note_id}")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{gone}");
+    assert_eq!(gone["code"], "not_found");
+}
+
+#[tokio::test]
+async fn inbox_approval_hides_inbox_and_supersedes() {
+    let harness = harness("http://127.0.0.1:9");
+    let app = &harness.app;
+    let memory = json!({
+        "text": OLD_POLICY,
+        "kind": "conclusion",
+        "space": "uav-mec-rl",
+        "pinned": false
+    });
+    let (status, active) = send_json(app, "POST", "/v1/memories", memory).await;
+    assert_eq!(status, StatusCode::CREATED, "{active}");
+    let active_id = active["id"].as_str().expect("active id").to_string();
+    assert_eq!(active["status"], "active");
+
+    let (status, pinned) = send_json(
+        app,
+        "POST",
+        &format!("/v1/memories/{active_id}/pin"),
+        json!({"pinned": true}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{pinned}");
+    assert_eq!(pinned["pinned"], true);
+
+    let (status, proposed) = send_json(
+        app,
+        "POST",
+        "/v1/memories/propose",
+        json!({"text": OLD_POLICY, "kind": "conclusion", "space": "uav-mec-rl"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{proposed}");
+    let proposal_id = proposed["id"].as_str().expect("proposal id").to_string();
+    assert_eq!(proposed["status"], "inbox");
+
+    let (status, leak) = send_json(
+        app,
+        "POST",
+        "/v1/memories/propose",
+        json!({"text": LEAK, "kind": "fact", "space": "uav-mec-rl"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{leak}");
+    let leak_id = leak["id"].as_str().expect("leak id").to_string();
+
+    let (status, inbox) = get_json(app, "/v1/inbox?space=uav-mec-rl").await;
+    assert_eq!(status, StatusCode::OK, "{inbox}");
+    let conflict = inbox
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["memory"]["text"] == OLD_POLICY)
+        .expect("conflict row");
+    assert!(conflict["conflict_candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| item["memory"]["id"] == active_id));
+
+    let (status, briefing) = get_json(app, "/v1/briefing?budget_tokens=500&space=uav-mec-rl").await;
+    assert_eq!(status, StatusCode::OK, "{briefing}");
+    let markdown = briefing["markdown"].as_str().unwrap();
+    assert!(markdown.contains("OLD_POLICY"), "{markdown}");
+    assert!(!markdown.contains("INBOX_SHOULD_NOT_LEAK"), "{markdown}");
+
+    let (status, approved) = send_json(
+        app,
+        "POST",
+        &format!("/v1/inbox/{proposal_id}/approve"),
+        json!({
+            "text": NEW_POLICY,
+            "supersedes_id": active_id,
+            "pinned": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{approved}");
+    assert_eq!(approved["status"], "active");
+    assert_eq!(approved["text"], NEW_POLICY);
+    assert_eq!(approved["id"], proposal_id);
+
+    let (status, superseded) = get_json(
+        app,
+        "/v1/memories?status=superseded&include_superseded=true&space=uav-mec-rl",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{superseded}");
+    let old = superseded
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == active_id)
+        .expect("old memory");
+    assert_eq!(old["status"], "superseded");
+    assert_eq!(old["superseded_by"], proposal_id);
+
+    let (status, after) = get_json(app, "/v1/briefing?budget_tokens=500&space=uav-mec-rl").await;
+    assert_eq!(status, StatusCode::OK, "{after}");
+    let markdown = after["markdown"].as_str().unwrap();
+    assert!(markdown.contains("NEW_POLICY"), "{markdown}");
+    assert!(!markdown.contains("OLD_POLICY"), "{markdown}");
+    assert!(!markdown.contains("INBOX_SHOULD_NOT_LEAK"), "{markdown}");
+    assert!(after["pinned_count"].as_u64().unwrap() >= 1);
+
+    let (status, recalled) = get_json(app, "/v1/memories/recall?q=NEW_POLICY&limit=10").await;
+    assert_eq!(status, StatusCode::OK, "{recalled}");
+    let recalled_text = recalled.to_string();
+    assert!(recalled_text.contains("NEW_POLICY"), "{recalled}");
+    assert!(
+        !recalled_text.contains("INBOX_SHOULD_NOT_LEAK"),
+        "{recalled}"
+    );
+    assert!(!recalled_text.contains(OLD_POLICY), "{recalled}");
+
+    let (status, rejected) = send_json(
+        app,
+        "POST",
+        &format!("/v1/inbox/{leak_id}/reject"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{rejected}");
+    assert_eq!(rejected["rejected"], true);
+    assert_eq!(rejected["id"], leak_id);
+
+    let (status, removed) = send(
+        app,
+        Request::builder()
+            .method("DELETE")
+            .uri(format!("/v1/memories/{proposal_id}"))
+            .body(Body::empty())
+            .expect("delete"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{removed}");
+    assert_eq!(removed["deleted"], true);
+}
+
+#[tokio::test]
+async fn graph_and_glossary_alias() {
+    let harness = harness("http://127.0.0.1:9");
+    let app = &harness.app;
+    for (title, body) in [
+        ("MAPPO hop", "[[MAPPO]] trains with GRPO"),
+        ("GRPO hop", "[[GRPO]] compares with DPO"),
+    ] {
+        let (status, created) = send_json(
+            app,
+            "POST",
+            "/v1/notes",
+            note(title, body, "small-model-rl"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+    }
+    let (status, memory) = send_json(
+        app,
+        "POST",
+        "/v1/memories",
+        json!({
+            "text": "ZXCVBN anchors the glossary",
+            "kind": "principle",
+            "space": "uav-mec-rl",
+            "pinned": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{memory}");
+
+    let (status, graph) = get_json(app, "/v1/graph?space=small-model-rl&max_nodes=120").await;
+    assert_eq!(status, StatusCode::OK, "{graph}");
+    assert!(graph["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|node| node["name"] == "MAPPO"));
+
+    let (status, neighbors) =
+        get_json(app, "/v1/graph/neighbors?entity=MAPPO&hops=1&limit=30").await;
+    assert_eq!(status, StatusCode::OK, "{neighbors}");
+    assert_eq!(neighbors["matched"]["name"], "MAPPO");
+    assert!(neighbors["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|node| node["name"] == "GRPO"));
+
+    let (status, glossary) = get_json(app, "/v1/glossary?budget_tokens=180").await;
+    assert_eq!(status, StatusCode::OK, "{glossary}");
+    let (status, alias) = get_json(app, "/glossary?budget_tokens=180").await;
+    assert_eq!(status, StatusCode::OK, "{alias}");
+    assert_eq!(glossary["terms"], alias["terms"]);
+    assert_eq!(glossary["prompt"], alias["prompt"]);
+    assert_eq!(glossary["terms"][0], "ZXCVBN");
+    assert_eq!(glossary["entries"][0]["term"], "ZXCVBN");
+    assert!(glossary["prompt"].as_str().unwrap().starts_with("ZXCVBN"));
+    assert!(glossary["token_estimate"].as_u64().unwrap() <= 180);
+
+    let (status, replaced) = send_json(
+        app,
+        "POST",
+        &format!("/v1/memories/{}/supersede", memory["id"].as_str().unwrap()),
+        json!({"text": "ZXCVBN remains the glossary anchor", "space": "uav-mec-rl"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{replaced}");
+    assert_eq!(replaced["status"], "active");
+}
+
+#[tokio::test]
+async fn asr_transcribe_injects_glossary_and_saves_note() {
+    let mock = spawn_mock_asr().await;
+    let harness = harness(&mock.base);
+    let app = &harness.app;
+    let (status, memory) = send_json(
+        app,
+        "POST",
+        "/v1/memories",
+        json!({
+            "text": "ZXCVBN anchors the glossary",
+            "kind": "principle",
+            "space": "uav-mec-rl",
+            "pinned": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{memory}");
+
+    let (status, health) = get_json(app, "/v1/asr/health").await;
+    assert_eq!(status, StatusCode::OK, "{health}");
+    assert_eq!(health["reachable"], true);
+    assert_eq!(health["asr_server_url"], mock.base);
+    assert_eq!(health["upstream"]["status"], "ok");
+
+    let (status, transcribed) = send(
+        app,
+        post_multipart(
+            "/v1/asr/transcribe",
+            &[
+                ("space", "uav-mec-rl"),
+                ("prompt", "custom-term, ZXCVBN"),
+                ("speaker_profile", "cam-plus"),
+                ("denoise", "true"),
+                ("language", "zh"),
+                ("save_as_note", "true"),
+                ("title", "PTT capture"),
+            ],
+            Some(FilePart {
+                filename: "sample.wav",
+                content_type: "audio/wav",
+                bytes: b"RIFFfake-wav",
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{transcribed}");
+    assert_eq!(transcribed["transcript"], "transcribed ZXCVBN utterance");
+    let glossary_used = transcribed["glossary_used"].as_str().unwrap();
+    assert_eq!(
+        glossary_used
+            .split(',')
+            .map(str::trim)
+            .filter(|term| term.eq_ignore_ascii_case("ZXCVBN"))
+            .count(),
+        1,
+        "{glossary_used}"
+    );
+    assert!(glossary_used.contains("custom-term"), "{glossary_used}");
+    assert_eq!(transcribed["saved_note"]["meta"]["source"], "voice");
+    assert_eq!(transcribed["saved_note"]["meta"]["space"], "uav-mec-rl");
+    assert_eq!(transcribed["saved_note"]["meta"]["title"], "PTT capture");
+    assert!(transcribed["saved_note"]["body"]
+        .as_str()
+        .unwrap()
+        .contains("transcribed ZXCVBN utterance"));
+    let saved_id = transcribed["saved_note"]["meta"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    {
+        let captured = mock.captured.lock().expect("capture");
+        assert_eq!(captured.response_format, "verbose_json");
+        assert_eq!(captured.file_name, "sample.wav");
+        assert_eq!(captured.speaker_profile, "cam-plus");
+        assert_eq!(captured.denoise, "true");
+        assert_eq!(captured.language, "zh");
+        assert_eq!(
+            captured
+                .prompt
+                .split(',')
+                .map(str::trim)
+                .filter(|term| term.eq_ignore_ascii_case("ZXCVBN"))
+                .count(),
+            1,
+            "{}",
+            captured.prompt
+        );
+        assert!(
+            captured.prompt.contains("custom-term"),
+            "{}",
+            captured.prompt
+        );
+    }
+
+    let (status, stored) = get_json(app, &format!("/v1/notes/{saved_id}")).await;
+    assert_eq!(status, StatusCode::OK, "{stored}");
+    assert_eq!(stored["meta"]["source"], "voice");
+    assert!(stored["body"]
+        .as_str()
+        .unwrap()
+        .contains("transcribed ZXCVBN utterance"));
+
+    let (status, feedback) = send_json(
+        app,
+        "POST",
+        "/v1/asr/feedback",
+        json!({
+            "asr_raw": "transcribed ZXCVBN utterance",
+            "user_corrected": "transcribed ZXCVBN utterance corrected",
+            "speaker_profile": "cam-plus",
+            "domain": "uav-mec-rl"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{feedback}");
+    assert_eq!(feedback["ok"], true);
+    assert_eq!(feedback["upstream"]["accepted"], true);
+    let captured = mock.captured.lock().expect("capture");
+    let forwarded = captured.feedback.as_ref().expect("feedback");
+    assert_eq!(
+        forwarded["user_corrected"],
+        "transcribed ZXCVBN utterance corrected"
+    );
+    assert_eq!(forwarded["domain"], "uav-mec-rl");
+}
+
+#[tokio::test]
+async fn asr_transcribe_unreachable_is_bad_gateway() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("closed port");
+    let port = listener.local_addr().expect("addr").port();
+    drop(listener);
+    let base = format!("http://127.0.0.1:{port}");
+    let harness = harness(&base);
+    let app = &harness.app;
+
+    let (status, health) = get_json(app, "/v1/asr/health").await;
+    assert_eq!(status, StatusCode::OK, "{health}");
+    assert_eq!(health["reachable"], false);
+    assert_eq!(health["asr_server_url"], base);
+
+    let (status, failed) = send(
+        app,
+        post_multipart(
+            "/v1/asr/transcribe",
+            &[("save_as_note", "false")],
+            Some(FilePart {
+                filename: "sample.wav",
+                content_type: "audio/wav",
+                bytes: b"RIFFoffline",
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{failed}");
+    assert_eq!(failed["code"], "asr_unreachable");
+    let message = failed["error"].as_str().unwrap();
+    assert!(
+        message.contains("Local whisper-cs-asr server unreachable at"),
+        "{message}"
+    );
+    assert!(message.contains(&base), "{message}");
+}

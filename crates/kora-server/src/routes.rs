@@ -1,0 +1,602 @@
+//! REST API over the Kora vault, memory inbox, and knowledge graph.
+
+use axum::extract::multipart::MultipartRejection;
+use axum::extract::rejection::{JsonRejection, QueryRejection};
+use axum::extract::{Json, Multipart, Path, Query, State};
+use axum::http::StatusCode;
+use axum::routing::{delete, get, post};
+use axum::Router;
+use kora_core::{
+    CreateMemoryInput, DomainGlossary, GlossaryEntry, GraphNeighborhood, GraphSnapshot, InboxItem,
+    KoraError, KoraStatus, MemoryBriefing, MemoryHit, MemoryRecord, NoteDetail, NoteInput,
+    NoteRecord, ProposeMemoryInput, SearchHit, SearchMode, SearchQuery, SpaceSummary,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    blank_owned, blank_ref, read_multipart, write_upload, ApiError, AppState, SERVER_VERSION,
+};
+
+pub(crate) fn router() -> Router<AppState> {
+    Router::new()
+        .route("/health", get(health))
+        .route("/v1/briefing", get(briefing))
+        .route("/v1/spaces", get(spaces))
+        .route("/v1/glossary", get(glossary))
+        .route("/glossary", get(glossary))
+        .route("/v1/notes", get(list_notes).post(create_note))
+        .route("/v1/notes/import", post(import_note))
+        .route(
+            "/v1/notes/{id}",
+            get(get_note).put(update_note).delete(delete_note),
+        )
+        .route("/v1/search", get(search))
+        .route("/v1/memories", get(list_memories).post(create_memory))
+        .route("/v1/memories/propose", post(propose_memory))
+        .route("/v1/memories/recall", get(recall_memories))
+        .route("/v1/memories/{id}/pin", post(pin_memory))
+        .route("/v1/memories/{id}/supersede", post(supersede_memory))
+        .route("/v1/memories/{id}", delete(delete_memory))
+        .route("/v1/inbox", get(list_inbox))
+        .route("/v1/inbox/{id}/approve", post(approve_inbox))
+        .route("/v1/inbox/{id}/reject", post(reject_inbox))
+        .route("/v1/graph", get(graph))
+        .route("/v1/graph/neighbors", get(graph_neighbors))
+}
+
+#[allow(clippy::unused_async)]
+pub(crate) async fn not_found() -> ApiError {
+    ApiError::not_found("route not found")
+}
+
+async fn block<T>(
+    job: impl FnOnce() -> Result<T, KoraError> + Send + 'static,
+) -> Result<T, ApiError>
+where
+    T: Send + 'static,
+{
+    match tokio::task::spawn_blocking(job).await {
+        Ok(result) => result.map_err(ApiError::from),
+        Err(err) => Err(ApiError::internal(format!("engine task failed: {err}"))),
+    }
+}
+
+async fn health(State(state): State<AppState>) -> Result<Json<HealthBody>, ApiError> {
+    let asr_server_url = state.config.asr_server_url.clone();
+    let status = block(move || state.engine.status()).await?;
+    Ok(Json(HealthBody {
+        status,
+        asr_server_url,
+        version: SERVER_VERSION,
+    }))
+}
+
+async fn briefing(
+    State(state): State<AppState>,
+    query: Result<Query<BriefingQuery>, QueryRejection>,
+) -> Result<Json<MemoryBriefing>, ApiError> {
+    let query = query_params(query)?;
+    let space = blank_owned(query.space);
+    let budget = query.budget_tokens.unwrap_or(500) as usize;
+    let briefing = block(move || state.engine.compile_briefing(budget, space.as_deref())).await?;
+    Ok(Json(briefing))
+}
+
+async fn spaces(State(state): State<AppState>) -> Result<Json<Vec<SpaceSummary>>, ApiError> {
+    Ok(Json(block(move || state.engine.list_spaces()).await?))
+}
+
+async fn glossary(
+    State(state): State<AppState>,
+    query: Result<Query<GlossaryQuery>, QueryRejection>,
+) -> Result<Json<GlossaryBody>, ApiError> {
+    let query = query_params(query)?;
+    let space = blank_owned(query.space);
+    let budget = query.budget_tokens.unwrap_or(180) as usize;
+    let glossary = block(move || state.engine.export_glossary(space.as_deref(), budget)).await?;
+    Ok(Json(GlossaryBody::from(glossary)))
+}
+
+async fn list_notes(
+    State(state): State<AppState>,
+    query: Result<Query<NoteListQuery>, QueryRejection>,
+) -> Result<Json<Vec<NoteRecord>>, ApiError> {
+    let query = query_params(query)?;
+    let space = blank_owned(query.space);
+    let limit = i64::from(query.limit.unwrap_or(100));
+    let offset = i64::from(query.offset.unwrap_or(0));
+    let notes = block(move || state.engine.list_notes(space.as_deref(), limit, offset)).await?;
+    Ok(Json(notes))
+}
+
+async fn create_note(
+    State(state): State<AppState>,
+    body: Result<Json<NoteBody>, JsonRejection>,
+) -> Result<(StatusCode, Json<NoteDetail>), ApiError> {
+    let input = note_input(json_body(body)?);
+    let detail = block(move || {
+        let record = state.engine.create_note(&input)?;
+        state.engine.get_note(&record.id)
+    })
+    .await?;
+    Ok((StatusCode::CREATED, Json(detail)))
+}
+
+async fn get_note(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<NoteDetail>, ApiError> {
+    Ok(Json(block(move || state.engine.get_note(&id)).await?))
+}
+
+async fn update_note(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    body: Result<Json<NoteBody>, JsonRejection>,
+) -> Result<Json<NoteDetail>, ApiError> {
+    let input = note_input(json_body(body)?);
+    let detail = block(move || {
+        let record = state.engine.update_note(&id, &input)?;
+        state.engine.get_note(&record.id)
+    })
+    .await?;
+    Ok(Json(detail))
+}
+
+async fn delete_note(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<DeletedBody>, ApiError> {
+    let target = id.clone();
+    block(move || state.engine.delete_note(&target)).await?;
+    Ok(Json(DeletedBody { deleted: true, id }))
+}
+
+async fn import_note(
+    State(state): State<AppState>,
+    multipart: Result<Multipart, MultipartRejection>,
+) -> Result<(StatusCode, Json<NoteDetail>), ApiError> {
+    let multipart = multipart.map_err(|err| ApiError::bad_request(err.to_string()))?;
+    let form = read_multipart(multipart, "upload.bin").await?;
+    let file = form
+        .file
+        .ok_or_else(|| ApiError::bad_request("multipart field file is required"))?;
+    let space = blank_ref(form.fields.get("space").map(String::as_str))
+        .unwrap_or("general")
+        .to_string();
+    let title = blank_ref(form.fields.get("title").map(String::as_str)).map(str::to_string);
+    let (upload, path) = write_upload(&file.name, &file.bytes)?;
+    let detail = block(move || {
+        let _upload = upload;
+        let record = state.engine.ingest_file(&path, &space, title.as_deref())?;
+        state.engine.get_note(&record.id)
+    })
+    .await?;
+    Ok((StatusCode::CREATED, Json(detail)))
+}
+
+async fn search(
+    State(state): State<AppState>,
+    query: Result<Query<SearchParams>, QueryRejection>,
+) -> Result<Json<SearchBody>, ApiError> {
+    let query = query_params(query)?;
+    let mode = parse_mode(query.mode.as_deref())?;
+    let mut request = SearchQuery::new(query.q.clone());
+    request.space = blank_owned(query.space);
+    request.mode = mode;
+    request.limit = query.limit.unwrap_or(20) as usize;
+    request.dedup_by_doc = true;
+    let hits = block(move || state.engine.search(&request)).await?;
+    Ok(Json(SearchBody {
+        query: query.q,
+        mode,
+        hits,
+    }))
+}
+
+async fn list_memories(
+    State(state): State<AppState>,
+    query: Result<Query<MemoryListQuery>, QueryRejection>,
+) -> Result<Json<Vec<MemoryRecord>>, ApiError> {
+    let query = query_params(query)?;
+    let status = blank_owned(query.status);
+    let space = blank_owned(query.space);
+    let include_superseded = query.include_superseded.unwrap_or(false);
+    let limit = query.limit.unwrap_or(100) as usize;
+    let memories = block(move || {
+        state.engine.list_memories(
+            status.as_deref(),
+            space.as_deref(),
+            include_superseded,
+            limit,
+        )
+    })
+    .await?;
+    Ok(Json(memories))
+}
+
+async fn create_memory(
+    State(state): State<AppState>,
+    body: Result<Json<CreateMemoryBody>, JsonRejection>,
+) -> Result<(StatusCode, Json<MemoryRecord>), ApiError> {
+    let input = create_input(json_body(body)?);
+    let record = block(move || state.engine.create_memory(&input)).await?;
+    Ok((StatusCode::CREATED, Json(record)))
+}
+
+async fn propose_memory(
+    State(state): State<AppState>,
+    body: Result<Json<CreateMemoryBody>, JsonRejection>,
+) -> Result<(StatusCode, Json<MemoryRecord>), ApiError> {
+    let input = propose_input(json_body(body)?);
+    let record = block(move || state.engine.propose_memory(&input)).await?;
+    Ok((StatusCode::CREATED, Json(record)))
+}
+
+async fn recall_memories(
+    State(state): State<AppState>,
+    query: Result<Query<RecallQuery>, QueryRejection>,
+) -> Result<Json<Vec<MemoryHit>>, ApiError> {
+    let query = query_params(query)?;
+    let space = blank_owned(query.space);
+    let include_superseded = query.include_superseded.unwrap_or(false);
+    let limit = query.limit.unwrap_or(10) as usize;
+    let q = query.q;
+    let hits = block(move || {
+        state
+            .engine
+            .recall_memories(&q, space.as_deref(), include_superseded, limit)
+    })
+    .await?;
+    Ok(Json(hits))
+}
+
+async fn pin_memory(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    body: Result<Json<PinBody>, JsonRejection>,
+) -> Result<Json<MemoryRecord>, ApiError> {
+    let pinned = json_body(body)?.pinned;
+    Ok(Json(
+        block(move || state.engine.set_pin(&id, pinned)).await?,
+    ))
+}
+
+async fn supersede_memory(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    body: Result<Json<CreateMemoryBody>, JsonRejection>,
+) -> Result<Json<MemoryRecord>, ApiError> {
+    let input = create_input(json_body(body)?);
+    let record = block(move || state.engine.supersede_memory(&id, &input)).await?;
+    Ok(Json(record))
+}
+
+async fn delete_memory(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<DeletedBody>, ApiError> {
+    let target = id.clone();
+    block(move || state.engine.delete_memory(&target)).await?;
+    Ok(Json(DeletedBody { deleted: true, id }))
+}
+
+async fn list_inbox(
+    State(state): State<AppState>,
+    query: Result<Query<SpaceQuery>, QueryRejection>,
+) -> Result<Json<Vec<InboxItem>>, ApiError> {
+    let space = blank_owned(query_params(query)?.space);
+    Ok(Json(
+        block(move || state.engine.list_inbox(space.as_deref())).await?,
+    ))
+}
+
+async fn approve_inbox(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    body: Result<Json<ApproveBody>, JsonRejection>,
+) -> Result<Json<MemoryRecord>, ApiError> {
+    let body = json_body(body)?;
+    let text = present_text(body.text);
+    let space = blank_owned(body.space);
+    let kind = blank_owned(body.kind);
+    let supersedes_id = blank_owned(body.supersedes_id);
+    let pinned = body.pinned;
+    let record = block(move || {
+        state.engine.approve_inbox_item(
+            &id,
+            text.as_deref(),
+            space.as_deref(),
+            kind.as_deref(),
+            pinned,
+            supersedes_id.as_deref(),
+        )
+    })
+    .await?;
+    Ok(Json(record))
+}
+
+async fn reject_inbox(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<RejectedBody>, ApiError> {
+    let target = id.clone();
+    block(move || state.engine.reject_inbox_item(&target)).await?;
+    Ok(Json(RejectedBody { rejected: true, id }))
+}
+
+async fn graph(
+    State(state): State<AppState>,
+    query: Result<Query<GraphQuery>, QueryRejection>,
+) -> Result<Json<GraphSnapshot>, ApiError> {
+    let query = query_params(query)?;
+    let space = blank_owned(query.space);
+    let max_nodes = query.max_nodes.unwrap_or(120) as usize;
+    let snapshot = block(move || state.engine.graph_snapshot(space.as_deref(), max_nodes)).await?;
+    Ok(Json(snapshot))
+}
+
+async fn graph_neighbors(
+    State(state): State<AppState>,
+    query: Result<Query<NeighborQuery>, QueryRejection>,
+) -> Result<Json<GraphNeighborhood>, ApiError> {
+    let query = query_params(query)?;
+    if query.entity.trim().is_empty() {
+        return Err(ApiError::bad_request("entity is required"));
+    }
+    let hops = query.hops.unwrap_or(1) as usize;
+    let limit = query.limit.unwrap_or(30) as usize;
+    let neighborhood =
+        block(move || state.engine.graph_neighbors(&query.entity, hops, limit)).await?;
+    Ok(Json(neighborhood))
+}
+
+fn note_input(body: NoteBody) -> NoteInput {
+    NoteInput {
+        title: body.title,
+        body: body.body,
+        space: body.space,
+        tags: body.tags,
+        source: body.source,
+    }
+}
+
+fn create_input(body: CreateMemoryBody) -> CreateMemoryInput {
+    CreateMemoryInput {
+        text: body.text,
+        kind: blank_owned(body.kind),
+        space: blank_owned(body.space),
+        importance: body.importance,
+        source_agent: blank_owned(body.source_agent),
+        source_doc_ids: body.source_doc_ids,
+        supersedes_hint: blank_owned(body.supersedes_hint),
+        pinned: body.pinned,
+    }
+}
+
+fn propose_input(body: CreateMemoryBody) -> ProposeMemoryInput {
+    ProposeMemoryInput {
+        text: body.text,
+        kind: blank_owned(body.kind),
+        space: blank_owned(body.space),
+        importance: body.importance,
+        source_agent: blank_owned(body.source_agent),
+        source_doc_ids: body.source_doc_ids,
+        supersedes_hint: blank_owned(body.supersedes_hint),
+    }
+}
+
+fn present_text(value: Option<String>) -> Option<String> {
+    value.filter(|item| !item.trim().is_empty())
+}
+
+fn parse_mode(mode: Option<&str>) -> Result<SearchMode, ApiError> {
+    match blank_ref(mode)
+        .unwrap_or("hybrid")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "hybrid" => Ok(SearchMode::Hybrid),
+        "bm25" => Ok(SearchMode::Bm25),
+        "vector" => Ok(SearchMode::Vector),
+        other => Err(ApiError::bad_request(format!(
+            "unknown search mode: {other}"
+        ))),
+    }
+}
+
+fn json_body<T>(body: Result<Json<T>, JsonRejection>) -> Result<T, ApiError> {
+    body.map(|Json(value)| value)
+        .map_err(|err| ApiError::bad_request(err.to_string()))
+}
+
+fn query_params<T>(query: Result<Query<T>, QueryRejection>) -> Result<T, ApiError> {
+    query
+        .map(|Query(value)| value)
+        .map_err(|err| ApiError::bad_request(err.to_string()))
+}
+
+#[derive(Serialize)]
+struct HealthBody {
+    #[serde(flatten)]
+    status: KoraStatus,
+    asr_server_url: String,
+    version: &'static str,
+}
+
+#[derive(Serialize)]
+struct GlossaryBody {
+    terms: Vec<String>,
+    entries: Vec<GlossaryEntry>,
+    prompt: String,
+    token_estimate: usize,
+}
+
+impl From<DomainGlossary> for GlossaryBody {
+    fn from(glossary: DomainGlossary) -> Self {
+        let terms = glossary
+            .terms
+            .iter()
+            .map(|entry| entry.term.clone())
+            .collect();
+        Self {
+            terms,
+            entries: glossary.terms,
+            prompt: glossary.prompt,
+            token_estimate: glossary.token_estimate,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct SearchBody {
+    query: String,
+    mode: SearchMode,
+    hits: Vec<SearchHit>,
+}
+
+#[derive(Serialize)]
+struct DeletedBody {
+    deleted: bool,
+    id: String,
+}
+
+#[derive(Serialize)]
+struct RejectedBody {
+    rejected: bool,
+    id: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct BriefingQuery {
+    #[serde(default)]
+    budget_tokens: Option<u32>,
+    #[serde(default)]
+    space: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GlossaryQuery {
+    #[serde(default)]
+    budget_tokens: Option<u32>,
+    #[serde(default)]
+    space: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct NoteListQuery {
+    #[serde(default)]
+    space: Option<String>,
+    #[serde(default)]
+    limit: Option<u32>,
+    #[serde(default)]
+    offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+struct NoteBody {
+    title: String,
+    #[serde(default)]
+    body: String,
+    #[serde(default)]
+    space: String,
+    #[serde(default)]
+    tags: Vec<String>,
+    #[serde(default)]
+    source: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct SearchParams {
+    q: String,
+    #[serde(default)]
+    space: Option<String>,
+    #[serde(default)]
+    mode: Option<String>,
+    #[serde(default)]
+    limit: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+struct MemoryListQuery {
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    space: Option<String>,
+    #[serde(default)]
+    include_superseded: Option<bool>,
+    #[serde(default)]
+    limit: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RecallQuery {
+    q: String,
+    #[serde(default)]
+    space: Option<String>,
+    #[serde(default)]
+    include_superseded: Option<bool>,
+    #[serde(default)]
+    limit: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SpaceQuery {
+    #[serde(default)]
+    space: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GraphQuery {
+    #[serde(default)]
+    space: Option<String>,
+    #[serde(default)]
+    max_nodes: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+struct NeighborQuery {
+    entity: String,
+    #[serde(default)]
+    hops: Option<u32>,
+    #[serde(default)]
+    limit: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CreateMemoryBody {
+    text: String,
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    space: Option<String>,
+    #[serde(default)]
+    importance: Option<f64>,
+    #[serde(default)]
+    source_agent: Option<String>,
+    #[serde(default)]
+    source_doc_ids: Vec<String>,
+    #[serde(default)]
+    supersedes_hint: Option<String>,
+    #[serde(default)]
+    pinned: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct PinBody {
+    pinned: bool,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct ApproveBody {
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    space: Option<String>,
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    pinned: Option<bool>,
+    #[serde(default)]
+    supersedes_id: Option<String>,
+}
