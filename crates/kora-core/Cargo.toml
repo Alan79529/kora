@@ -1,0 +1,21 @@
+[package]
+name = "kora-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Kora v2 local vault: SQLite WAL storage, Markdown notes, and bilingual hybrid search."
+
+[dependencies]
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rusqlite.workspace = true
+uuid.workspace = true
+sha2.workspace = true
+chrono.workspace = true
+hex.workspace = true
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+
+[dev-dependencies]
+tempfile.workspace = true
