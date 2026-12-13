@@ -1,0 +1,28 @@
+[package]
+name = "kora-desktop"
+version = "0.2.0"
+description = "Kora v2 native desktop shell. Embeds kora-core and a local kora-server."
+edition = "2021"
+license = "MIT"
+rust-version = "1.87"
+publish = false
+
+[lib]
+name = "kora_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+axum = "0.8"
+kora-core = { path = "../../../crates/kora-core" }
+kora-server = { path = "../../../crates/kora-server" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "macros"] }
+
+# Standalone workspace so this crate does not have to join the repo workspace
+# or share its Cargo.lock. Path deps still inherit their own workspace.
+[workspace]
