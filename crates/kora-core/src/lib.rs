@@ -1,9 +1,13 @@
-//! Kora v2 core: offline SQLite vault, Markdown notes, and CJK+English hybrid search.
+//! Kora v2 core: offline vault, hybrid search, evolving memory, and the knowledge graph.
 #![forbid(unsafe_code)]
 
 pub mod db;
 pub mod embedder;
+pub mod engine;
 pub mod error;
+pub mod glossary;
+pub mod graph;
+pub mod memory;
 pub mod paths;
 pub mod search;
 pub mod tokenizer;
@@ -13,7 +17,22 @@ pub use db::{configure_connection, init_schema, open_db};
 pub use embedder::{
     cosine_similarity, decode_f32_le, encode_f32_le, Embedder, LocalBilingualEmbedder,
 };
+pub use engine::{KoraEngine, KoraStatus};
 pub use error::{KoraError, KoraResult};
+pub use glossary::{
+    export_domain_glossary, DomainGlossary, GlossaryEntry, DEFAULT_GLOSSARY_TOKENS,
+};
+pub use graph::{
+    extract_entities, graph_neighbors, graph_snapshot, sync_document_graph, sync_memory_graph,
+    GraphEdge, GraphNeighborhood, GraphNode, GraphSnapshot,
+};
+pub use memory::{
+    approve_inbox_item, compile_briefing, create_memory, delete_memory, effective_strength,
+    find_conflict_candidates, list_inbox, list_memories, propose_memory, recall_memories,
+    reject_inbox_item, set_pin, supersede_memory, ConflictCandidate, CreateMemoryInput, InboxItem,
+    MemoryBriefing, MemoryHit, MemoryKind, MemoryRecord, MemoryStatus, ProposeMemoryInput,
+    DEFAULT_BRIEFING_TOKENS, DEFAULT_CONFLICT_THRESHOLD,
+};
 pub use paths::KoraPaths;
 pub use rusqlite::Connection;
 pub use search::{hybrid_search, SearchHit, SearchMode, SearchQuery};
