@@ -154,3 +154,38 @@ fn bilingual_notes_build_entities_edges_neighbors_and_glossary() {
     assert_eq!(tight.prompt, "ZXCVBN");
     assert!(tight.terms.iter().all(|entry| entry.term == "ZXCVBN"));
 }
+
+#[test]
+fn glossary_includes_tagged_domain_terms() {
+    let (engine, _tmp) = engine();
+    engine
+        .create_note(&NoteInput {
+            title: "Multi-UAV MEC Offloading".to_string(),
+            body: "Joint Multi-UAV trajectory and MEC task offloading with MAPPO.".to_string(),
+            space: "uav-mec-rl".to_string(),
+            tags: vec![
+                "Multi-UAV".to_string(),
+                "MEC".to_string(),
+                "MAPPO".to_string(),
+            ],
+            source: "manual".to_string(),
+        })
+        .unwrap();
+
+    let glossary = engine.export_glossary(Some("uav-mec-rl"), 180).unwrap();
+    assert!(
+        glossary.terms.iter().any(|entry| entry.term == "Multi-UAV"),
+        "expected Multi-UAV in glossary, got: {:?}",
+        glossary.prompt
+    );
+    assert!(
+        glossary.terms.iter().any(|entry| entry.term == "MEC"),
+        "expected MEC in glossary, got: {:?}",
+        glossary.prompt
+    );
+    assert!(
+        glossary.terms.iter().any(|entry| entry.term == "MAPPO"),
+        "expected MAPPO in glossary, got: {:?}",
+        glossary.prompt
+    );
+}

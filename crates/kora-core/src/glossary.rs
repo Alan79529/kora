@@ -73,7 +73,7 @@ fn load_entities(
     let mut stmt = conn.prepare(
         "SELECT name, norm_name, kind, mention_count
          FROM entities
-         WHERE kind IN ('term', 'wikilink')",
+         WHERE kind IN ('term', 'wikilink', 'tag')",
     )?;
     let rows = stmt.query_map([], |row| {
         Ok((
@@ -114,7 +114,7 @@ fn space_entity_norms(conn: &Connection, space: Option<&str>) -> KoraResult<Hash
          JOIN entity_mentions m ON m.entity_id = e.id
          LEFT JOIN documents d ON m.target_kind = 'doc' AND d.id = m.target_id
          LEFT JOIN memories mem ON m.target_kind = 'memory' AND mem.id = m.target_id
-         WHERE e.kind IN ('term', 'wikilink')
+         WHERE e.kind IN ('term', 'wikilink', 'tag')
            AND (d.space = ?1 OR mem.space = ?1)",
     )?;
     let rows = stmt.query_map(params![space], |row| row.get(0))?;
@@ -130,7 +130,7 @@ fn apply_memories(
     for memory in memories {
         let in_space = space.is_some_and(|value| memory.space == value);
         for (name, kind) in extract_entities(&memory.text, &[], &[]) {
-            if kind != "term" && kind != "wikilink" {
+            if kind != "term" && kind != "wikilink" && kind != "tag" {
                 continue;
             }
             let norm = normalize_entity_name(&name);
