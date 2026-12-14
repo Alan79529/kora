@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use chrono::SecondsFormat;
-use rusqlite::{params, Connection};
+use rusqlite::{params, params_from_iter, Connection};
 use sha2::{Digest, Sha256};
 
 use crate::db::with_immediate_tx;
@@ -71,21 +71,16 @@ struct Candidate {
     index: usize,
 }
 
+#[derive(Clone)]
 struct EntityRow {
     id: String,
     name: String,
-    norm_name: String,
     kind: String,
     space: String,
     mention_count: i64,
 }
 
-struct MentionRow {
-    entity_id: String,
-    target_kind: String,
-    target_id: String,
-    space: Option<String>,
-}
+type MentionMap = HashMap<String, (Vec<String>, Vec<String>)>;
 
 /// Extract wikilinks, tags, technical terms, and short CJK spans.
 pub fn extract_entities(
@@ -183,27 +178,14 @@ pub fn graph_snapshot(
             edges: Vec::new(),
         });
     }
-    let store = read_store(conn)?;
-    let mut nodes: Vec<GraphNode> = store
-        .entities
+    let entities = load_snapshot_entities(conn, space, max_nodes)?;
+    let ids: Vec<String> = entities.iter().map(|entity| entity.id.clone()).collect();
+    let mentions = load_mentions_for(conn, &ids)?;
+    let nodes = entities
         .iter()
-        .filter(|entity| entity_in_space(entity, space, &store.mentions))
-        .map(|entity| node_from(entity, &store.mentions))
+        .map(|entity| node_from_mentions(entity, &mentions))
         .collect();
-    nodes.sort_by(|left, right| {
-        right
-            .mention_count
-            .cmp(&left.mention_count)
-            .then(left.name.cmp(&right.name))
-            .then(left.id.cmp(&right.id))
-    });
-    nodes.truncate(max_nodes);
-    let ids: HashSet<&str> = nodes.iter().map(|node| node.id.as_str()).collect();
-    let edges = store
-        .edges
-        .into_iter()
-        .filter(|edge| ids.contains(edge.src_id.as_str()) && ids.contains(edge.dst_id.as_str()))
-        .collect();
+    let edges = load_internal_edges(conn, &ids)?;
     Ok(GraphSnapshot { nodes, edges })
 }
 
@@ -218,36 +200,26 @@ pub fn graph_neighbors(
     if needle.is_empty() {
         return Err(KoraError::invalid("entity query is empty"));
     }
-    let store = read_store(conn)?;
-    let Some(matched) = best_match(&store.entities, &needle) else {
+    let Some(matched) = match_entity(conn, &needle)? else {
         return Err(KoraError::NotFound {
             id: entity_query.to_string(),
         });
     };
-    let adjacency = adjacency_map(&store.edges);
-    let neighbor_ids = walk_neighbors(&matched.id, &adjacency, &store.entities, hops.min(2), limit);
-    let neighbor_set: HashSet<&str> = neighbor_ids.iter().map(String::as_str).collect();
-    let mut visited = neighbor_set.clone();
-    visited.insert(matched.id.as_str());
+    let neighbor_ids = walk_neighbors_sql(conn, &matched.id, hops.min(2), limit)?;
+    let mut visited_ids = neighbor_ids.clone();
+    visited_ids.push(matched.id.clone());
+    let mentions = load_mentions_for(conn, &visited_ids)?;
+    let entity_map = load_entities_by_ids(conn, &visited_ids)?;
     let nodes = neighbor_ids
         .iter()
         .filter_map(|id| {
-            store
-                .entities
-                .iter()
-                .find(|entity| entity.id == *id)
-                .map(|entity| node_from(entity, &store.mentions))
+            entity_map
+                .get(id)
+                .map(|entity| node_from_mentions(entity, &mentions))
         })
         .collect::<Vec<_>>();
-    let edges = store
-        .edges
-        .iter()
-        .filter(|edge| {
-            visited.contains(edge.src_id.as_str()) && visited.contains(edge.dst_id.as_str())
-        })
-        .cloned()
-        .collect();
-    let matched_node = node_from(matched, &store.mentions);
+    let edges = load_internal_edges(conn, &visited_ids)?;
+    let matched_node = node_from_mentions(&matched, &mentions);
     let (doc_ids, memory_ids) = union_links(&matched_node, &nodes);
     Ok(GraphNeighborhood {
         matched: matched_node,
@@ -264,8 +236,9 @@ pub(crate) fn unlink_target(
     target_id: &str,
 ) -> KoraResult<()> {
     with_immediate_tx(conn, |tx| {
+        let affected = mention_ids(tx, target_kind, target_id)?;
         remove_target_rows(tx, target_kind, target_id)?;
-        refresh_counts(tx)?;
+        refresh_counts_for(tx, &affected)?;
         Ok(())
     })
 }
@@ -300,6 +273,7 @@ fn sync_target(
     extracted.truncate(MAX_ENTITIES_PER_TARGET);
     let space = space_or_general(space).to_string();
     with_immediate_tx(conn, |tx| {
+        let mut affected = mention_ids(tx, target_kind, target_id)?;
         remove_target_rows(tx, target_kind, target_id)?;
         for (name, kind) in &extracted {
             let entity_id = upsert_entity(tx, name, kind, &space)?;
@@ -309,8 +283,13 @@ fn sync_target(
                 params![entity_id, target_kind, target_id],
             )?;
         }
-        refresh_counts(tx)?;
         let ids = mention_ids(tx, target_kind, target_id)?;
+        for id in &ids {
+            if !affected.iter().any(|existing| existing == id) {
+                affected.push(id.clone());
+            }
+        }
+        refresh_counts_for(tx, &affected)?;
         insert_pairs(tx, target_id, &ids)?;
         Ok(ids.len())
     })
@@ -363,20 +342,30 @@ fn remove_target_rows(conn: &Connection, target_kind: &str, target_id: &str) -> 
     Ok(())
 }
 
-fn refresh_counts(conn: &Connection) -> KoraResult<()> {
+fn refresh_counts_for(conn: &Connection, ids: &[String]) -> KoraResult<()> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let placeholders = sql_placeholders(ids.len());
     conn.execute(
-        "UPDATE entities
-         SET mention_count = (
-             SELECT COUNT(*) FROM entity_mentions WHERE entity_id = entities.id
-         )",
-        [],
+        &format!(
+            "UPDATE entities
+             SET mention_count = (
+                 SELECT COUNT(*) FROM entity_mentions WHERE entity_id = entities.id
+             )
+             WHERE id IN ({placeholders})"
+        ),
+        params_from_iter(ids.iter()),
     )?;
     conn.execute(
-        "DELETE FROM entities
-         WHERE NOT EXISTS (
-             SELECT 1 FROM entity_mentions WHERE entity_id = entities.id
-         )",
-        [],
+        &format!(
+            "DELETE FROM entities
+             WHERE id IN ({placeholders})
+               AND NOT EXISTS (
+                   SELECT 1 FROM entity_mentions WHERE entity_id = entities.id
+               )"
+        ),
+        params_from_iter(ids.iter()),
     )?;
     Ok(())
 }
@@ -407,93 +396,81 @@ fn insert_pairs(conn: &Connection, target_id: &str, ids: &[String]) -> KoraResul
     Ok(())
 }
 
-struct GraphStore {
-    entities: Vec<EntityRow>,
-    mentions: Vec<MentionRow>,
-    edges: Vec<GraphEdge>,
+fn load_snapshot_entities(
+    conn: &Connection,
+    space: Option<&str>,
+    max_nodes: usize,
+) -> KoraResult<Vec<EntityRow>> {
+    let limit = i64::try_from(max_nodes).unwrap_or(i64::MAX);
+    if let Some(space) = space {
+        let mut stmt = conn.prepare(
+            "SELECT id, name, kind, space, mention_count
+             FROM entities e
+             WHERE e.space = ?1
+                OR EXISTS (
+                    SELECT 1
+                    FROM entity_mentions m
+                    LEFT JOIN documents d
+                      ON m.target_kind = 'doc' AND d.id = m.target_id
+                    LEFT JOIN memories mem
+                      ON m.target_kind = 'memory' AND mem.id = m.target_id
+                    WHERE m.entity_id = e.id
+                      AND (d.space = ?1 OR mem.space = ?1)
+                )
+             ORDER BY mention_count DESC, name ASC, id ASC
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![space, limit], entity_from_row)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    } else {
+        let mut stmt = conn.prepare(
+            "SELECT id, name, kind, space, mention_count
+             FROM entities
+             ORDER BY mention_count DESC, name ASC, id ASC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit], entity_from_row)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
 }
 
-fn read_store(conn: &Connection) -> KoraResult<GraphStore> {
-    let mut entities_stmt = conn.prepare(
-        "SELECT id, name, norm_name, kind, space, mention_count
-         FROM entities
-         ORDER BY mention_count DESC, name ASC, id ASC",
-    )?;
-    let entity_rows = entities_stmt.query_map([], |row| {
-        Ok(EntityRow {
-            id: row.get(0)?,
-            name: row.get(1)?,
-            norm_name: row.get(2)?,
-            kind: row.get(3)?,
-            space: row.get(4)?,
-            mention_count: row.get(5)?,
-        })
+fn load_mentions_for(conn: &Connection, ids: &[String]) -> KoraResult<MentionMap> {
+    let mut mentions = MentionMap::new();
+    if ids.is_empty() {
+        return Ok(mentions);
+    }
+    let placeholders = sql_placeholders(ids.len());
+    let mut stmt = conn.prepare(&format!(
+        "SELECT entity_id, target_kind, target_id
+         FROM entity_mentions
+         WHERE entity_id IN ({placeholders})
+         ORDER BY entity_id ASC, target_id ASC"
+    ))?;
+    let rows = stmt.query_map(params_from_iter(ids.iter()), |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+        ))
     })?;
-    let entities = entity_rows.collect::<Result<Vec<_>, _>>()?;
-
-    let mut mention_stmt = conn.prepare(
-        "SELECT m.entity_id, m.target_kind, m.target_id,
-                CASE
-                    WHEN m.target_kind = 'doc' THEN (SELECT space FROM documents WHERE id = m.target_id)
-                    WHEN m.target_kind = 'memory' THEN (SELECT space FROM memories WHERE id = m.target_id)
-                    ELSE NULL
-                END AS space
-         FROM entity_mentions m
-         ORDER BY m.entity_id ASC, m.target_id ASC",
-    )?;
-    let mention_rows = mention_stmt.query_map([], |row| {
-        Ok(MentionRow {
-            entity_id: row.get(0)?,
-            target_kind: row.get(1)?,
-            target_id: row.get(2)?,
-            space: row.get(3)?,
-        })
-    })?;
-    let mentions = mention_rows.collect::<Result<Vec<_>, _>>()?;
-
-    let mut edge_stmt = conn.prepare(
-        "SELECT src_id, dst_id, relation, weight
-         FROM edges
-         ORDER BY src_id ASC, dst_id ASC",
-    )?;
-    let edge_rows = edge_stmt.query_map([], |row| {
-        Ok(GraphEdge {
-            src_id: row.get(0)?,
-            dst_id: row.get(1)?,
-            relation: row.get(2)?,
-            weight: row.get(3)?,
-        })
-    })?;
-    let edges = edge_rows.collect::<Result<Vec<_>, _>>()?;
-    Ok(GraphStore {
-        entities,
-        mentions,
-        edges,
-    })
-}
-
-fn entity_in_space(entity: &EntityRow, space: Option<&str>, mentions: &[MentionRow]) -> bool {
-    let Some(space) = space else {
-        return true;
-    };
-    entity.space == space
-        || mentions.iter().any(|mention| {
-            mention.entity_id == entity.id && mention.space.as_deref() == Some(space)
-        })
-}
-
-fn node_from(entity: &EntityRow, mentions: &[MentionRow]) -> GraphNode {
-    let mut doc_ids = Vec::new();
-    let mut memory_ids = Vec::new();
-    for mention in mentions.iter().filter(|item| item.entity_id == entity.id) {
-        if mention.target_kind == "doc" {
-            push_unique(&mut doc_ids, &mention.target_id);
-        } else if mention.target_kind == "memory" {
-            push_unique(&mut memory_ids, &mention.target_id);
+    for row in rows {
+        let (entity_id, target_kind, target_id) = row?;
+        let entry = mentions.entry(entity_id).or_default();
+        if target_kind == "doc" {
+            push_unique(&mut entry.0, &target_id);
+        } else if target_kind == "memory" {
+            push_unique(&mut entry.1, &target_id);
         }
     }
-    doc_ids.sort();
-    memory_ids.sort();
+    for (doc_ids, memory_ids) in mentions.values_mut() {
+        doc_ids.sort();
+        memory_ids.sort();
+    }
+    Ok(mentions)
+}
+
+fn node_from_mentions(entity: &EntityRow, mentions: &MentionMap) -> GraphNode {
+    let (doc_ids, memory_ids) = mentions.get(&entity.id).cloned().unwrap_or_default();
     GraphNode {
         id: entity.id.clone(),
         name: entity.name.clone(),
@@ -505,55 +482,70 @@ fn node_from(entity: &EntityRow, mentions: &[MentionRow]) -> GraphNode {
     }
 }
 
-fn best_match<'a>(entities: &'a [EntityRow], needle: &str) -> Option<&'a EntityRow> {
-    let mut matches: Vec<&EntityRow> = entities
-        .iter()
-        .filter(|entity| entity.norm_name == needle || entity.norm_name.contains(needle))
-        .collect();
-    matches.sort_by(|left, right| {
-        let left_exact = left.norm_name == needle;
-        let right_exact = right.norm_name == needle;
-        right_exact
-            .cmp(&left_exact)
-            .then(right.mention_count.cmp(&left.mention_count))
-            .then(left.norm_name.len().cmp(&right.norm_name.len()))
-            .then(left.name.cmp(&right.name))
-    });
-    matches.into_iter().next()
+fn load_internal_edges(conn: &Connection, ids: &[String]) -> KoraResult<Vec<GraphEdge>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let placeholders = sql_placeholders(ids.len());
+    let mut stmt = conn.prepare(&format!(
+        "SELECT src_id, dst_id, relation, weight
+         FROM edges
+         WHERE src_id IN ({placeholders}) AND dst_id IN ({placeholders})
+         ORDER BY src_id ASC, dst_id ASC"
+    ))?;
+    let rows = stmt.query_map(params_from_iter(ids.iter()), |row| {
+        Ok(GraphEdge {
+            src_id: row.get(0)?,
+            dst_id: row.get(1)?,
+            relation: row.get(2)?,
+            weight: row.get(3)?,
+        })
+    })?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
 }
 
-fn adjacency_map(edges: &[GraphEdge]) -> HashMap<String, Vec<String>> {
-    let mut map: HashMap<String, Vec<String>> = HashMap::new();
-    for edge in edges {
-        map.entry(edge.src_id.clone())
-            .or_default()
-            .push(edge.dst_id.clone());
-        map.entry(edge.dst_id.clone())
-            .or_default()
-            .push(edge.src_id.clone());
+fn match_entity(conn: &Connection, needle: &str) -> KoraResult<Option<EntityRow>> {
+    let mut exact = conn.prepare(
+        "SELECT id, name, kind, space, mention_count
+         FROM entities
+         WHERE norm_name = ?1",
+    )?;
+    let mut rows = exact.query(params![needle])?;
+    if let Some(row) = rows.next()? {
+        return Ok(Some(entity_from_row(row)?));
     }
-    for neighbors in map.values_mut() {
-        neighbors.sort();
-        neighbors.dedup();
+    let mut fuzzy = conn.prepare(
+        "SELECT id, name, kind, space, mention_count
+         FROM entities
+         WHERE instr(norm_name, ?1) > 0
+         ORDER BY mention_count DESC, length(norm_name) ASC, name ASC
+         LIMIT 1",
+    )?;
+    let mut rows = fuzzy.query(params![needle])?;
+    if let Some(row) = rows.next()? {
+        Ok(Some(entity_from_row(row)?))
+    } else {
+        Ok(None)
     }
-    map
 }
 
-fn walk_neighbors(
+fn walk_neighbors_sql(
+    conn: &Connection,
     start: &str,
-    adjacency: &HashMap<String, Vec<String>>,
-    entities: &[EntityRow],
     hops: usize,
     limit: usize,
-) -> Vec<String> {
+) -> KoraResult<Vec<String>> {
     if hops == 0 || limit == 0 {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let mut visited = HashSet::new();
     visited.insert(start.to_string());
     let mut frontier = vec![start.to_string()];
     let mut neighbors = Vec::new();
+    let mut names: HashMap<String, String> = HashMap::new();
     for _ in 0..hops {
+        let adjacency = load_adjacency_for(conn, &frontier)?;
+        fill_entity_names(conn, adjacency.values().flatten(), &mut names)?;
         let mut next = Vec::new();
         for node in &frontier {
             let Some(adjacent) = adjacency.get(node) else {
@@ -561,7 +553,7 @@ fn walk_neighbors(
             };
             let mut ordered = adjacent.clone();
             ordered.sort_by(|left, right| {
-                display_name(entities, left).cmp(&display_name(entities, right))
+                entity_display_name(&names, left).cmp(entity_display_name(&names, right))
             });
             for candidate in ordered {
                 if !visited.insert(candidate.clone()) {
@@ -570,21 +562,125 @@ fn walk_neighbors(
                 neighbors.push(candidate.clone());
                 next.push(candidate);
                 if neighbors.len() == limit {
-                    return neighbors;
+                    return Ok(neighbors);
                 }
             }
         }
+        if next.is_empty() {
+            break;
+        }
         frontier = next;
     }
-    neighbors
+    Ok(neighbors)
 }
 
-fn display_name(entities: &[EntityRow], id: &str) -> String {
-    entities
-        .iter()
-        .find(|entity| entity.id == id)
-        .map(|entity| entity.name.clone())
-        .unwrap_or_else(|| id.to_string())
+fn load_adjacency_for(
+    conn: &Connection,
+    frontier: &[String],
+) -> KoraResult<HashMap<String, Vec<String>>> {
+    let mut map: HashMap<String, Vec<String>> = HashMap::new();
+    if frontier.is_empty() {
+        return Ok(map);
+    }
+    let placeholders = sql_placeholders(frontier.len());
+    let mut stmt = conn.prepare(&format!(
+        "SELECT src_id, dst_id
+         FROM edges
+         WHERE src_id IN ({placeholders}) OR dst_id IN ({placeholders})"
+    ))?;
+    let frontier_set: HashSet<&str> = frontier.iter().map(String::as_str).collect();
+    let mut rows = stmt.query(params_from_iter(frontier.iter()))?;
+    while let Some(row) = rows.next()? {
+        let src: String = row.get(0)?;
+        let dst: String = row.get(1)?;
+        if frontier_set.contains(src.as_str()) {
+            map.entry(src.clone()).or_default().push(dst.clone());
+        }
+        if frontier_set.contains(dst.as_str()) {
+            map.entry(dst).or_default().push(src);
+        }
+    }
+    for adjacent in map.values_mut() {
+        adjacent.sort();
+        adjacent.dedup();
+    }
+    Ok(map)
+}
+
+fn fill_entity_names<'a, I>(
+    conn: &Connection,
+    ids: I,
+    names: &mut HashMap<String, String>,
+) -> KoraResult<()>
+where
+    I: IntoIterator<Item = &'a String>,
+{
+    let missing: Vec<String> = ids
+        .into_iter()
+        .filter(|id| !names.contains_key(*id))
+        .cloned()
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let mut unique = missing;
+    unique.sort();
+    unique.dedup();
+    let placeholders = sql_placeholders(unique.len());
+    let mut stmt = conn.prepare(&format!(
+        "SELECT id, name FROM entities WHERE id IN ({placeholders})"
+    ))?;
+    let rows = stmt.query_map(params_from_iter(unique.iter()), |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    for row in rows {
+        let (id, name) = row?;
+        names.insert(id, name);
+    }
+    Ok(())
+}
+
+fn entity_display_name<'a>(names: &'a HashMap<String, String>, id: &'a str) -> &'a str {
+    names.get(id).map(String::as_str).unwrap_or(id)
+}
+
+fn load_entities_by_ids(
+    conn: &Connection,
+    ids: &[String],
+) -> KoraResult<HashMap<String, EntityRow>> {
+    let mut map = HashMap::new();
+    if ids.is_empty() {
+        return Ok(map);
+    }
+    let placeholders = sql_placeholders(ids.len());
+    let mut stmt = conn.prepare(&format!(
+        "SELECT id, name, kind, space, mention_count
+         FROM entities
+         WHERE id IN ({placeholders})"
+    ))?;
+    let rows = stmt.query_map(params_from_iter(ids.iter()), entity_from_row)?;
+    for row in rows {
+        let entity = row?;
+        map.insert(entity.id.clone(), entity);
+    }
+    Ok(map)
+}
+
+fn entity_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<EntityRow> {
+    Ok(EntityRow {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        kind: row.get(2)?,
+        space: row.get(3)?,
+        mention_count: row.get(4)?,
+    })
+}
+
+fn sql_placeholders(count: usize) -> String {
+    (1..=count)
+        .map(|index| format!("?{index}"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn union_links(matched: &GraphNode, nodes: &[GraphNode]) -> (Vec<String>, Vec<String>) {
@@ -871,5 +967,12 @@ mod tests {
         words.sort_unstable();
         words.dedup();
         assert_eq!(words, STOPWORDS);
+    }
+
+    #[test]
+    fn sql_placeholders_are_one_based() {
+        assert_eq!(sql_placeholders(0), "");
+        assert_eq!(sql_placeholders(1), "?1");
+        assert_eq!(sql_placeholders(3), "?1, ?2, ?3");
     }
 }

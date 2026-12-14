@@ -102,6 +102,11 @@ CREATE INDEX IF NOT EXISTS idx_documents_space ON documents(space);
 CREATE INDEX IF NOT EXISTS idx_documents_content_hash ON documents(content_hash);
 CREATE INDEX IF NOT EXISTS idx_chunks_doc_id ON chunks(doc_id);
 CREATE INDEX IF NOT EXISTS idx_memories_status_space_pinned ON memories(status, space, pinned);
+CREATE INDEX IF NOT EXISTS idx_entity_mentions_target ON entity_mentions(target_kind, target_id);
+CREATE INDEX IF NOT EXISTS idx_edges_doc_id ON edges(doc_id);
+CREATE INDEX IF NOT EXISTS idx_edges_dst_id ON edges(dst_id, src_id);
+CREATE INDEX IF NOT EXISTS idx_entities_mention_count ON entities(mention_count DESC, name ASC, id ASC);
+CREATE INDEX IF NOT EXISTS idx_entities_kind ON entities(kind, mention_count DESC);
 
 INSERT INTO schema_meta (key, value) VALUES ('schema_version', '2')
 ON CONFLICT(key) DO UPDATE SET value = excluded.value;
@@ -111,7 +116,11 @@ ON CONFLICT(key) DO UPDATE SET value = excluded.value;
 pub fn configure_connection(conn: &Connection) -> KoraResult<()> {
     let _mode: String = conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
     conn.execute_batch(
-        "PRAGMA synchronous=NORMAL;\nPRAGMA busy_timeout=5000;\nPRAGMA foreign_keys=ON;",
+        "PRAGMA synchronous=NORMAL;
+         PRAGMA busy_timeout=5000;
+         PRAGMA foreign_keys=ON;
+         PRAGMA cache_size=-32000;
+         PRAGMA temp_store=MEMORY;",
     )?;
     conn.busy_timeout(Duration::from_millis(5000))?;
     Ok(())

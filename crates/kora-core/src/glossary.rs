@@ -5,7 +5,6 @@ use std::collections::{HashMap, HashSet};
 use rusqlite::{params, Connection};
 
 use crate::graph::{extract_entities, normalize_entity_name};
-use crate::memory::list_memories;
 use crate::tokenizer::estimate_tokens;
 use crate::KoraResult;
 
@@ -110,12 +109,18 @@ fn space_entity_norms(conn: &Connection, space: Option<&str>) -> KoraResult<Hash
     };
     let mut stmt = conn.prepare(
         "SELECT e.norm_name
-         FROM entities e
-         JOIN entity_mentions m ON m.entity_id = e.id
-         LEFT JOIN documents d ON m.target_kind = 'doc' AND d.id = m.target_id
-         LEFT JOIN memories mem ON m.target_kind = 'memory' AND mem.id = m.target_id
-         WHERE e.kind IN ('term', 'wikilink', 'tag')
-           AND (d.space = ?1 OR mem.space = ?1)",
+         FROM documents d
+         JOIN entity_mentions m
+           ON m.target_kind = 'doc' AND m.target_id = d.id
+         JOIN entities e ON e.id = m.entity_id
+         WHERE d.space = ?1 AND e.kind IN ('term', 'wikilink', 'tag')
+         UNION ALL
+         SELECT e.norm_name
+         FROM memories mem
+         JOIN entity_mentions m
+           ON m.target_kind = 'memory' AND m.target_id = mem.id
+         JOIN entities e ON e.id = m.entity_id
+         WHERE mem.space = ?1 AND e.kind IN ('term', 'wikilink', 'tag')",
     )?;
     let rows = stmt.query_map(params![space], |row| row.get(0))?;
     rows.collect::<Result<HashSet<_>, _>>().map_err(Into::into)
@@ -126,10 +131,24 @@ fn apply_memories(
     space: Option<&str>,
     terms: &mut HashMap<String, Accumulator>,
 ) -> KoraResult<()> {
-    let memories = list_memories(conn, Some("active"), None, false, 10_000)?;
-    for memory in memories {
-        let in_space = space.is_some_and(|value| memory.space == value);
-        for (name, kind) in extract_entities(&memory.text, &[], &[]) {
+    let mut stmt = conn.prepare(
+        "SELECT text, space, pinned
+         FROM memories
+         WHERE status = 'active'
+         ORDER BY pinned DESC, updated_at DESC, id ASC
+         LIMIT 10000",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, i64>(2)? != 0,
+        ))
+    })?;
+    for row in rows {
+        let (text, mem_space, pinned) = row?;
+        let in_space = space.is_some_and(|value| mem_space == value);
+        for (name, kind) in extract_entities(&text, &[], &[]) {
             if kind != "term" && kind != "wikilink" && kind != "tag" {
                 continue;
             }
@@ -144,7 +163,7 @@ fn apply_memories(
                 pinned_applied: false,
                 space_applied: false,
             });
-            if memory.pinned && !entry.pinned_applied {
+            if pinned && !entry.pinned_applied {
                 entry.score += PINNED_BONUS;
                 entry.pinned_applied = true;
             }

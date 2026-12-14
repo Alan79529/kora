@@ -176,7 +176,7 @@ async fn forward_transcription(
     if !status.is_success() {
         return Err(upstream_status(base, status.as_u16(), &bytes));
     }
-    Ok(parse_upstream(&bytes))
+    parse_json_body(base, &bytes)
 }
 
 fn save_voice_note(
@@ -291,6 +291,24 @@ fn parse_upstream(bytes: &[u8]) -> Value {
         json!({
             "raw": clip(&String::from_utf8_lossy(bytes), 2000)
         })
+    })
+}
+
+fn parse_json_body(base: &str, bytes: &[u8]) -> Result<Value, ApiError> {
+    if bytes.is_empty() {
+        return Err(ApiError::bad_gateway(
+            "asr_upstream",
+            format!("whisper-cs-asr returned empty body at {base}"),
+        ));
+    }
+    serde_json::from_slice(bytes).map_err(|err| {
+        ApiError::bad_gateway(
+            "asr_upstream",
+            format!(
+                "whisper-cs-asr returned malformed JSON at {base}: {}",
+                clip(&err.to_string(), 200)
+            ),
+        )
     })
 }
 

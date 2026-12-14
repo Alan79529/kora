@@ -729,3 +729,91 @@ async fn asr_transcribe_unreachable_is_bad_gateway() {
     );
     assert!(message.contains(&base), "{message}");
 }
+
+async fn spawn_raw_asr(status: StatusCode, body: &'static str) -> String {
+    let app = Router::new().route(
+        "/v1/audio/transcriptions",
+        post(move || async move { (status, body) }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind raw asr");
+    let port = listener.local_addr().expect("mock addr").port();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.expect("raw asr");
+    });
+    format!("http://127.0.0.1:{port}")
+}
+
+async fn spawn_drop_mid_request() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind drop asr");
+    let port = listener.local_addr().expect("drop addr").port();
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                break;
+            };
+            let mut buf = [0u8; 256];
+            let _ = stream.readable().await;
+            let _ = stream.try_read(&mut buf);
+        }
+    });
+    format!("http://127.0.0.1:{port}")
+}
+
+async fn post_transcribe_sample(app: &Router) -> (StatusCode, Value) {
+    send(
+        app,
+        post_multipart(
+            "/v1/asr/transcribe",
+            &[("save_as_note", "false")],
+            Some(FilePart {
+                filename: "sample.wav",
+                content_type: "audio/wav",
+                bytes: b"RIFFoffline",
+            }),
+        ),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn asr_transcribe_dropped_connection_is_bad_gateway() {
+    let base = spawn_drop_mid_request().await;
+    let harness = harness(&base);
+    let (status, failed) = post_transcribe_sample(&harness.app).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{failed}");
+    assert_eq!(failed["code"], "asr_unreachable");
+    let message = failed["error"].as_str().unwrap();
+    assert!(
+        message.contains("Local whisper-cs-asr server unreachable at"),
+        "{message}"
+    );
+    assert!(message.contains(&base), "{message}");
+}
+
+#[tokio::test]
+async fn asr_transcribe_upstream_500_is_bad_gateway() {
+    let base = spawn_raw_asr(StatusCode::INTERNAL_SERVER_ERROR, "boom").await;
+    let harness = harness(&base);
+    let (status, failed) = post_transcribe_sample(&harness.app).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{failed}");
+    assert_eq!(failed["code"], "asr_upstream");
+    let message = failed["error"].as_str().unwrap();
+    assert!(message.contains("HTTP 500"), "{message}");
+    assert!(message.contains(&base), "{message}");
+}
+
+#[tokio::test]
+async fn asr_transcribe_malformed_json_is_bad_gateway() {
+    let base = spawn_raw_asr(StatusCode::OK, "{not-json").await;
+    let harness = harness(&base);
+    let (status, failed) = post_transcribe_sample(&harness.app).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{failed}");
+    assert_eq!(failed["code"], "asr_upstream");
+    let message = failed["error"].as_str().unwrap();
+    assert!(message.contains("malformed JSON"), "{message}");
+    assert!(message.contains(&base), "{message}");
+}

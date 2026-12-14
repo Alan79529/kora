@@ -1,8 +1,10 @@
-use std::collections::{HashMap, HashSet};
+use std::cmp::Ordering;
+use std::collections::{BinaryHeap, HashMap, HashSet};
 
+use rusqlite::types::ValueRef;
 use rusqlite::{params, Connection};
 
-use crate::embedder::{cosine_similarity, decode_f32_le, Embedder};
+use crate::embedder::Embedder;
 use crate::tokenizer::{is_cjk_han, tokenize_for_fts};
 use crate::{build_fts_query, KoraResult};
 
@@ -203,10 +205,9 @@ fn bm25_channel(
         return Ok(Vec::new());
     }
     let mut stmt = conn.prepare(
-        "SELECT c.id, c.doc_id
+        "SELECT chunk_id, doc_id
          FROM chunks_fts
-         JOIN chunks c ON c.id = chunks_fts.chunk_id
-         WHERE chunks_fts MATCH ?1 AND (?2 IS NULL OR chunks_fts.space = ?2)
+         WHERE chunks_fts MATCH ?1 AND (?2 IS NULL OR space = ?2)
          ORDER BY bm25(chunks_fts)
          LIMIT ?3",
     )?;
@@ -229,6 +230,11 @@ fn vector_channel(
     pool: i64,
 ) -> KoraResult<Vec<(i64, String, usize)>> {
     let query_vector = embedder.embed(raw_query);
+    let cap = usize::try_from(pool).unwrap_or(usize::MAX);
+    if cap == 0 {
+        return Ok(Vec::new());
+    }
+    let expected_bytes = embedder.dim().saturating_mul(4);
     let mut stmt = conn.prepare(
         "SELECT c.id, c.doc_id, v.vector
          FROM chunk_vectors v
@@ -236,37 +242,108 @@ fn vector_channel(
          JOIN documents d ON d.id = c.doc_id
          WHERE v.model = ?1 AND (?2 IS NULL OR d.space = ?2)",
     )?;
-    let rows = stmt.query_map(params![embedder.model_name(), space], |row| {
-        Ok((
-            row.get::<_, i64>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, Vec<u8>>(2)?,
-        ))
-    })?;
-    let mut scored = Vec::new();
-    for row in rows {
-        let (chunk_id, doc_id, blob) = row?;
-        if blob.len() != embedder.dim().saturating_mul(4) {
+    let mut rows = stmt.query(params![embedder.model_name(), space])?;
+    let mut heap = BinaryHeap::new();
+    while let Some(row) = rows.next()? {
+        let chunk_id: i64 = row.get(0)?;
+        let blob = match row.get_ref(2)? {
+            ValueRef::Blob(bytes) => bytes,
+            _ => continue,
+        };
+        if blob.len() != expected_bytes {
             continue;
         }
-        let similarity = cosine_similarity(&query_vector, &decode_f32_le(&blob));
-        if similarity.is_finite() {
-            scored.push((chunk_id, doc_id, similarity));
+        let similarity = cosine_from_le_blob(&query_vector, blob);
+        if !similarity.is_finite() {
+            continue;
+        }
+        if heap.len() < cap
+            || heap
+                .peek()
+                .is_some_and(|worst| vector_beats(similarity, chunk_id, worst))
+        {
+            if heap.len() == cap {
+                heap.pop();
+            }
+            heap.push(RankedVector {
+                similarity,
+                chunk_id,
+                doc_id: row.get(1)?,
+            });
         }
     }
+    let mut scored: Vec<RankedVector> = heap.into_vec();
     scored.sort_by(|left, right| {
         right
-            .2
-            .total_cmp(&left.2)
-            .then_with(|| left.0.cmp(&right.0))
+            .similarity
+            .total_cmp(&left.similarity)
+            .then_with(|| left.chunk_id.cmp(&right.chunk_id))
     });
-    let pool = usize::try_from(pool).unwrap_or(usize::MAX);
     Ok(scored
         .into_iter()
-        .take(pool)
         .enumerate()
-        .map(|(offset, (chunk_id, doc_id, _))| (chunk_id, doc_id, offset + 1))
+        .map(|(offset, item)| (item.chunk_id, item.doc_id, offset + 1))
         .collect())
+}
+
+/// Cosine similarity against a little-endian `f32` blob without allocating a `Vec<f32>`.
+fn cosine_from_le_blob(query: &[f32], blob: &[u8]) -> f32 {
+    if query.is_empty() || blob.len() != query.len().saturating_mul(4) {
+        return 0.0;
+    }
+    let mut dot = 0.0f32;
+    let mut query_norm = 0.0f32;
+    let mut blob_norm = 0.0f32;
+    for (lhs, chunk) in query.iter().zip(blob.chunks_exact(4)) {
+        let rhs = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        dot += lhs * rhs;
+        query_norm += lhs * lhs;
+        blob_norm += rhs * rhs;
+    }
+    let denom = query_norm.sqrt() * blob_norm.sqrt();
+    if denom <= 1e-12 {
+        0.0
+    } else {
+        dot / denom
+    }
+}
+
+/// Min-heap item: peek is the worst of the current top-`pool` (lowest cosine, then highest chunk id).
+struct RankedVector {
+    similarity: f32,
+    chunk_id: i64,
+    doc_id: String,
+}
+
+impl PartialEq for RankedVector {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+
+impl Eq for RankedVector {}
+
+impl PartialOrd for RankedVector {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for RankedVector {
+    fn cmp(&self, other: &Self) -> Ordering {
+        match self.similarity.total_cmp(&other.similarity) {
+            Ordering::Equal => self.chunk_id.cmp(&other.chunk_id),
+            ord => ord.reverse(),
+        }
+    }
+}
+
+fn vector_beats(similarity: f32, chunk_id: i64, worst: &RankedVector) -> bool {
+    match similarity.total_cmp(&worst.similarity) {
+        Ordering::Greater => true,
+        Ordering::Equal => chunk_id < worst.chunk_id,
+        Ordering::Less => false,
+    }
 }
 
 fn load_hit(
@@ -395,4 +472,34 @@ fn first_match(chars: &[char], query: &str) -> Option<(usize, usize)> {
         }
     }
     best.map(|(start, len)| (start, start + len))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::embedder::{cosine_similarity, decode_f32_le, encode_f32_le};
+
+    #[test]
+    fn blob_cosine_matches_decoded_vectors() {
+        let query = vec![0.1, -0.2, 0.3, 0.4];
+        let stored = vec![0.4, 0.1, -0.5, 0.2];
+        let blob = encode_f32_le(&stored);
+        assert_eq!(
+            cosine_from_le_blob(&query, &blob),
+            cosine_similarity(&query, &decode_f32_le(&blob))
+        );
+    }
+
+    #[test]
+    fn vector_beats_prefers_higher_similarity_then_lower_chunk_id() {
+        let worst = RankedVector {
+            similarity: 0.5,
+            chunk_id: 10,
+            doc_id: String::new(),
+        };
+        assert!(vector_beats(0.6, 99, &worst));
+        assert!(vector_beats(0.5, 9, &worst));
+        assert!(!vector_beats(0.5, 10, &worst));
+        assert!(!vector_beats(0.4, 1, &worst));
+    }
 }

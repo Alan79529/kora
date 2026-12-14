@@ -17,3 +17,8 @@ serde_json.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+kora-server = { path = "../kora-server" }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync"] }
+axum = { version = "0.8", features = ["multipart"] }
+serde_json.workspace = true
+reqwest = { version = "0.12", default-features = false, features = ["json", "blocking", "rustls-tls"] }
