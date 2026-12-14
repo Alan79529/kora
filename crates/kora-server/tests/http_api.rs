@@ -216,7 +216,13 @@ async fn health_notes_search_and_import() {
     assert_eq!(status, StatusCode::OK, "{health}");
     assert_eq!(health["version"], "0.2.0");
     assert_eq!(health["asr_server_url"], "http://127.0.0.1:9");
+    assert_eq!(health["asr_ws_url"], "ws://127.0.0.1:9/v1/audio/stream");
     assert_eq!(health["note_count"], 0);
+
+    let (status, stream) = get_json(app, "/v1/asr/stream-url").await;
+    assert_eq!(status, StatusCode::OK, "{stream}");
+    assert_eq!(stream["asr_ws_url"], "ws://127.0.0.1:9/v1/audio/stream");
+    assert_eq!(stream["asr_server_url"], "http://127.0.0.1:9");
 
     let (status, missing) = get_json(app, "/v1/missing").await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{missing}");
@@ -588,6 +594,13 @@ async fn asr_transcribe_injects_glossary_and_saves_note() {
     assert_eq!(status, StatusCode::OK, "{health}");
     assert_eq!(health["reachable"], true);
     assert_eq!(health["asr_server_url"], mock.base);
+    assert_eq!(
+        health["asr_ws_url"],
+        format!(
+            "{}/v1/audio/stream",
+            mock.base.replacen("http://", "ws://", 1)
+        )
+    );
     assert_eq!(health["upstream"]["status"], "ok");
 
     let (status, transcribed) = send(
@@ -706,6 +719,10 @@ async fn asr_transcribe_unreachable_is_bad_gateway() {
     assert_eq!(status, StatusCode::OK, "{health}");
     assert_eq!(health["reachable"], false);
     assert_eq!(health["asr_server_url"], base);
+    assert_eq!(
+        health["asr_ws_url"],
+        format!("{}/v1/audio/stream", base.replacen("http://", "ws://", 1))
+    );
 
     let (status, failed) = send(
         app,
@@ -728,6 +745,84 @@ async fn asr_transcribe_unreachable_is_bad_gateway() {
         "{message}"
     );
     assert!(message.contains(&base), "{message}");
+}
+
+#[tokio::test]
+async fn import_folder_endpoint_is_idempotent() {
+    let harness = harness("http://127.0.0.1:9");
+    let app = &harness.app;
+    let vault = TempDir::new().expect("vault");
+    let nested = vault.path().join("uav-mec-rl");
+    std::fs::create_dir_all(nested.join(".obsidian")).unwrap();
+    std::fs::write(
+        nested.join(".obsidian").join("app.md"),
+        "skip me [[Hidden]]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        nested.join("flight.md"),
+        "---\ntitle: HTTP Flight\ntags:\n  - mappo\n---\nSee [[Target Note]] and #http-tag.\n",
+    )
+    .unwrap();
+    std::fs::write(vault.path().join("readme.md"), "root [[Wiki Home]]\n").unwrap();
+
+    let path = vault.path().to_string_lossy().into_owned();
+    let (status, missing) = send_json(
+        app,
+        "POST",
+        "/v1/notes/import-folder",
+        json!({"path": format!("{path}-missing"), "max_files": 500}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{missing}");
+    assert_eq!(missing["code"], "bad_request");
+
+    let (status, report) = send_json(
+        app,
+        "POST",
+        "/v1/notes/import-folder",
+        json!({"path": path, "max_files": 500}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    assert_eq!(report["imported"], 2, "{report}");
+    assert_eq!(report["skipped_unchanged"], 0);
+    assert_eq!(report["failed"], 0, "{report}");
+    let ids = report["doc_ids"].as_array().unwrap();
+    assert_eq!(ids.len(), 2);
+
+    let mut flight_detail = None;
+    for id in ids {
+        let id = id.as_str().unwrap();
+        let (status, detail) = get_json(app, &format!("/v1/notes/{id}")).await;
+        assert_eq!(status, StatusCode::OK, "{detail}");
+        if detail["meta"]["title"] == "HTTP Flight" {
+            flight_detail = Some(detail);
+        }
+    }
+    let flight = flight_detail.expect("flight note");
+    assert_eq!(flight["meta"]["space"], "uav-mec-rl");
+    assert!(flight["body"].as_str().unwrap().contains("[[Target Note]]"));
+    assert!(flight["wikilinks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|link| link == "Target Note"));
+    let tags = flight["meta"]["tags"].as_array().unwrap();
+    assert!(tags.iter().any(|tag| tag == "mappo"));
+    assert!(tags.iter().any(|tag| tag == "http-tag"));
+
+    let (status, again) = send_json(
+        app,
+        "POST",
+        "/v1/notes/import-folder",
+        json!({"path": path, "max_files": 500}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_eq!(again["imported"], 0, "{again}");
+    assert_eq!(again["skipped_unchanged"], 2, "{again}");
+    assert_eq!(again["failed"], 0, "{again}");
 }
 
 async fn spawn_raw_asr(status: StatusCode, body: &'static str) -> String {

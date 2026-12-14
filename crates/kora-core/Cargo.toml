@@ -17,6 +17,12 @@ chrono.workspace = true
 hex.workspace = true
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
+[features]
+default = []
+# Reserved for a pure-Rust ONNX runtime (e.g. tract-onnx). Default builds keep
+# LocalBilingualEmbedder and never download native binaries or model weights.
+onnx = []
+
 [dev-dependencies]
 tempfile.workspace = true
 chrono.workspace = true

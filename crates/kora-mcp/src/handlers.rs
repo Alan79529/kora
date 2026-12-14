@@ -4,8 +4,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use kora_core::{
-    KoraEngine, LocalBilingualEmbedder, MemoryBriefing, NoteInput, ProposeMemoryInput, SearchMode,
-    SearchQuery,
+    KoraEngine, MemoryBriefing, NoteInput, ProposeMemoryInput, SearchMode, SearchQuery,
 };
 use serde_json::{json, Map, Value};
 
@@ -61,8 +60,7 @@ impl McpServer {
     ///
     /// Returns an error when the vault directory or SQLite index cannot be opened.
     pub fn open(kora_home: Option<&Path>) -> anyhow::Result<Self> {
-        let engine = KoraEngine::open(kora_home, Box::new(LocalBilingualEmbedder))
-            .map_err(|err| anyhow::anyhow!(err))?;
+        let engine = KoraEngine::open_auto(kora_home).map_err(|err| anyhow::anyhow!(err))?;
         Ok(Self { engine })
     }
 

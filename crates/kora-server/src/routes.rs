@@ -1,5 +1,7 @@
 //! REST API over the Kora vault, memory inbox, and knowledge graph.
 
+use std::path::Path as FsPath;
+
 use axum::extract::multipart::MultipartRejection;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Json, Multipart, Path, Query, State};
@@ -7,9 +9,10 @@ use axum::http::StatusCode;
 use axum::routing::{delete, get, post};
 use axum::Router;
 use kora_core::{
-    CreateMemoryInput, DomainGlossary, GlossaryEntry, GraphNeighborhood, GraphSnapshot, InboxItem,
-    KoraError, KoraStatus, MemoryBriefing, MemoryHit, MemoryRecord, NoteDetail, NoteInput,
-    NoteRecord, ProposeMemoryInput, SearchHit, SearchMode, SearchQuery, SpaceSummary,
+    CreateMemoryInput, DomainGlossary, FolderImportReport, GlossaryEntry, GraphNeighborhood,
+    GraphSnapshot, InboxItem, KoraError, KoraStatus, MemoryBriefing, MemoryHit, MemoryRecord,
+    NoteDetail, NoteInput, NoteRecord, ProposeMemoryInput, SearchHit, SearchMode, SearchQuery,
+    SpaceSummary,
 };
 use serde::{Deserialize, Serialize};
 
@@ -26,6 +29,7 @@ pub(crate) fn router() -> Router<AppState> {
         .route("/glossary", get(glossary))
         .route("/v1/notes", get(list_notes).post(create_note))
         .route("/v1/notes/import", post(import_note))
+        .route("/v1/notes/import-folder", post(import_folder))
         .route(
             "/v1/notes/{id}",
             get(get_note).put(update_note).delete(delete_note),
@@ -66,6 +70,7 @@ async fn health(State(state): State<AppState>) -> Result<Json<HealthBody>, ApiEr
     let status = block(move || state.engine.status()).await?;
     Ok(Json(HealthBody {
         status,
+        asr_ws_url: crate::asr_websocket_url(&asr_server_url),
         asr_server_url,
         version: SERVER_VERSION,
     }))
@@ -173,6 +178,26 @@ async fn import_note(
     })
     .await?;
     Ok((StatusCode::CREATED, Json(detail)))
+}
+
+async fn import_folder(
+    State(state): State<AppState>,
+    body: Result<Json<ImportFolderBody>, JsonRejection>,
+) -> Result<Json<FolderImportReport>, ApiError> {
+    let body = json_body(body)?;
+    let path = body.path.trim().to_string();
+    if path.is_empty() {
+        return Err(ApiError::bad_request("path is required"));
+    }
+    let space = blank_owned(body.space);
+    let max_files = body.max_files.unwrap_or(0) as usize;
+    let report = block(move || {
+        state
+            .engine
+            .import_folder(FsPath::new(&path), space.as_deref(), max_files)
+    })
+    .await?;
+    Ok(Json(report))
 }
 
 async fn search(
@@ -421,6 +446,7 @@ struct HealthBody {
     #[serde(flatten)]
     status: KoraStatus,
     asr_server_url: String,
+    asr_ws_url: String,
     version: &'static str,
 }
 
@@ -491,6 +517,15 @@ struct NoteListQuery {
     limit: Option<u32>,
     #[serde(default)]
     offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ImportFolderBody {
+    path: String,
+    #[serde(default)]
+    space: Option<String>,
+    #[serde(default)]
+    max_files: Option<u32>,
 }
 
 #[derive(Debug, Deserialize)]

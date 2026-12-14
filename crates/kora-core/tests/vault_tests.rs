@@ -1,6 +1,6 @@
 use kora_core::{
     create_note, delete_note, get_note, hybrid_search, ingest_file, list_notes, list_spaces,
-    open_db, reindex_document, update_note, Connection, KoraError, KoraPaths,
+    open_db, reindex_document, update_note, Connection, KoraEngine, KoraError, KoraPaths,
     LocalBilingualEmbedder, NoteInput, SearchMode, SearchQuery,
 };
 use tempfile::TempDir;
@@ -235,6 +235,123 @@ fn ingest_dedup_pdf_and_path_traversal() {
     assert!(KoraPaths::safe_child_path(env._dir.path(), "notes/../../secret").is_err());
     assert!(KoraPaths::safe_child_path(env._dir.path(), r"C:\Windows").is_err());
     assert!(list_notes(&env.conn, Some("general"), 10, 0).unwrap().len() >= 2);
+}
+
+#[test]
+fn obsidian_folder_import_skips_hidden_preserves_links_and_is_idempotent() {
+    let home = TempDir::new().expect("home");
+    let engine =
+        KoraEngine::open(Some(home.path()), Box::new(LocalBilingualEmbedder)).expect("engine");
+    let vault = TempDir::new().expect("vault");
+    write_tree(
+        vault.path(),
+        &[
+            (
+                ".obsidian/workspace.md",
+                "---\ntags: [hidden]\n---\nshould not import [[Hidden]]\n",
+            ),
+            (".git/notes.md", "# leaked git note\n"),
+            ("node_modules/pkg/readme.md", "dependency note\n"),
+            ("target/out.md", "build artifact\n"),
+            (
+                "uav-mec-rl/flight.md",
+                "---\ntitle: Flight Plan\ntags:\n  - mappo\n  - uav\n---\nSee [[Target Note]] and #inline-tag for MAPPO.\n",
+            ),
+            (
+                "uav-mec-rl/deep/inner.md",
+                "Nested note with [[Inner Link]] and #nested-tag.\n",
+            ),
+            ("readme.md", "Root readme with [[Wiki Home]].\n"),
+            ("plain.txt", "plain text import\n"),
+        ],
+    );
+    std::fs::create_dir_all(vault.path().join("uav-mec-rl").join("not-a-file.md")).unwrap();
+
+    let missing = engine.import_folder(home.path().join("no-such-vault").as_path(), None, 0);
+    match missing {
+        Err(KoraError::Invalid { message }) => {
+            assert!(message.contains("not a directory"), "{message}");
+        }
+        other => panic!("expected invalid dir, got {other:?}"),
+    }
+
+    let first = engine
+        .import_folder(vault.path(), None, 0)
+        .expect("first import");
+    assert_eq!(first.failed, 0, "{:?}", first.errors);
+    assert_eq!(
+        first.imported, 4,
+        "expected flight, inner, readme, txt; {:?}",
+        first.doc_ids
+    );
+    assert_eq!(first.skipped_unchanged, 0);
+    assert_eq!(first.doc_ids.len(), 4);
+
+    let notes = engine.list_notes(None, 50, 0).unwrap();
+    let titles: Vec<_> = notes.iter().map(|note| note.title.as_str()).collect();
+    assert!(titles.contains(&"Flight Plan"), "{titles:?}");
+    assert!(titles.contains(&"inner"), "{titles:?}");
+    assert!(titles.contains(&"readme"), "{titles:?}");
+    assert!(titles.contains(&"plain"), "{titles:?}");
+    assert!(
+        !titles.contains(&"workspace"),
+        "{titles:?}"
+    );
+    assert!(!titles.contains(&"notes"), "{titles:?}");
+    assert!(!titles.contains(&"out"), "{titles:?}");
+
+    let flight = notes
+        .iter()
+        .find(|note| note.title == "Flight Plan")
+        .expect("flight");
+    assert_eq!(flight.space, "uav-mec-rl");
+    let detail = engine.get_note(&flight.id).unwrap();
+    assert!(
+        detail.wikilinks.iter().any(|link| link == "Target Note"),
+        "{:?}",
+        detail.wikilinks
+    );
+    assert!(detail.body.contains("[[Target Note]]"));
+    assert!(detail.meta.tags.iter().any(|tag| tag == "mappo"));
+    assert!(detail.meta.tags.iter().any(|tag| tag == "uav"));
+    assert!(detail.meta.tags.iter().any(|tag| tag == "inline-tag"));
+
+    let inner = notes
+        .iter()
+        .find(|note| note.title == "inner")
+        .expect("inner");
+    assert_eq!(inner.space, "uav-mec-rl");
+    let inner_detail = engine.get_note(&inner.id).unwrap();
+    assert!(inner_detail
+        .wikilinks
+        .iter()
+        .any(|link| link == "Inner Link"));
+    assert!(inner_detail.meta.tags.iter().any(|tag| tag == "nested-tag"));
+
+    let readme = notes
+        .iter()
+        .find(|note| note.title == "readme")
+        .expect("readme");
+    assert_eq!(readme.space, "general");
+
+    let second = engine
+        .import_folder(vault.path(), None, 0)
+        .expect("re-import");
+    assert_eq!(second.imported, 0, "{:?}", second.doc_ids);
+    assert_eq!(second.skipped_unchanged, 4);
+    assert_eq!(second.failed, 0, "{:?}", second.errors);
+    assert!(second.doc_ids.is_empty());
+    assert_eq!(engine.list_notes(None, 50, 0).unwrap().len(), 4);
+}
+
+fn write_tree(root: &std::path::Path, files: &[(&str, &str)]) {
+    for (rel, body) in files {
+        let path = root.join(rel);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(&path, body).unwrap();
+    }
 }
 
 fn minimal_pdf(text: &str) -> String {

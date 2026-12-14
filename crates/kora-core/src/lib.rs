@@ -8,6 +8,7 @@ pub mod error;
 pub mod glossary;
 pub mod graph;
 pub mod memory;
+pub mod onnx_embedder;
 pub mod paths;
 pub mod search;
 pub mod tokenizer;
@@ -33,13 +34,16 @@ pub use memory::{
     MemoryBriefing, MemoryHit, MemoryKind, MemoryRecord, MemoryStatus, ProposeMemoryInput,
     DEFAULT_BRIEFING_TOKENS, DEFAULT_CONFLICT_THRESHOLD,
 };
+pub use onnx_embedder::{
+    auto_embedder, OnnxModelConfig, WordPieceTokenizer, DEFAULT_ONNX_DIM, DEFAULT_ONNX_MAX_SEQ_LEN,
+};
 pub use paths::KoraPaths;
 pub use rusqlite::Connection;
 pub use search::{hybrid_search, SearchHit, SearchMode, SearchQuery};
 pub use tokenizer::{build_fts_query, estimate_tokens, is_cjk_han, tokenize_for_fts};
 pub use vault::{
     chunk_markdown, create_note, delete_note, extract_inline_tags, extract_wikilinks, get_note,
-    ingest_file, list_notes, list_spaces, parse_note_markdown, reindex_document,
-    render_note_markdown, update_note, ChunkDraft, NoteDetail, NoteFrontMatter, NoteInput,
-    NoteRecord, SpaceSummary, DEFAULT_CHUNK_CHARS,
+    import_folder, ingest_file, list_notes, list_spaces, parse_note_markdown, reindex_document,
+    render_note_markdown, update_note, ChunkDraft, FolderImportReport, NoteDetail, NoteFrontMatter,
+    NoteInput, NoteRecord, SpaceSummary, DEFAULT_CHUNK_CHARS, DEFAULT_IMPORT_MAX_FILES,
 };

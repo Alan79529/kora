@@ -10,7 +10,7 @@ use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use kora_core::{KoraEngine, KoraPaths, LocalBilingualEmbedder};
+use kora_core::{KoraEngine, KoraPaths};
 use kora_server::{build_router, ServerConfig};
 
 /// Addresses the webview uses to reach the embedded API and the open vault.
@@ -26,10 +26,8 @@ pub struct AppState {
 pub fn start_embedded_server(kora_home: Option<PathBuf>) -> Result<(String, String), String> {
     let paths = KoraPaths::resolve(kora_home.as_deref()).map_err(|err| err.to_string())?;
     let actual_home = paths.root.display().to_string();
-    let engine = Arc::new(
-        KoraEngine::open(Some(paths.root.as_path()), Box::new(LocalBilingualEmbedder))
-            .map_err(|err| err.to_string())?,
-    );
+    let engine =
+        Arc::new(KoraEngine::open_auto(Some(paths.root.as_path())).map_err(|err| err.to_string())?);
     let cfg = ServerConfig::from_env();
     let preferred_port = cfg.port;
     let (tx, rx) = mpsc::sync_channel(1);

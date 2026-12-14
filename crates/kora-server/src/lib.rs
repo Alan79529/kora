@@ -258,6 +258,26 @@ pub(crate) fn blank_ref(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|item| !item.is_empty())
 }
 
+/// Derive `ws://host:port/v1/audio/stream` from `ASR_SERVER_URL`.
+pub(crate) fn asr_websocket_url(asr_server_url: &str) -> String {
+    let trimmed = asr_server_url.trim();
+    let (scheme, rest) = if let Some(rest) = trimmed.strip_prefix("https://") {
+        ("wss", rest)
+    } else if let Some(rest) = trimmed.strip_prefix("http://") {
+        ("ws", rest)
+    } else if let Some(rest) = trimmed.strip_prefix("wss://") {
+        ("wss", rest)
+    } else if let Some(rest) = trimmed.strip_prefix("ws://") {
+        ("ws", rest)
+    } else if trimmed.is_empty() {
+        return "ws://127.0.0.1:8000/v1/audio/stream".to_string();
+    } else {
+        return format!("ws://{}/v1/audio/stream", trimmed.trim_end_matches('/'));
+    };
+    let rest = rest.trim().trim_end_matches('/');
+    format!("{scheme}://{rest}/v1/audio/stream")
+}
+
 fn env_string(key: &str, default: &str) -> String {
     std::env::var(key)
         .ok()
@@ -342,5 +362,18 @@ mod tests {
         let config = ServerConfig::from_env();
         assert!(!config.host.is_empty());
         assert!(!config.asr_server_url.is_empty());
+    }
+
+    #[test]
+    fn asr_websocket_url_switches_scheme() {
+        assert_eq!(
+            asr_websocket_url("http://127.0.0.1:8000"),
+            "ws://127.0.0.1:8000/v1/audio/stream"
+        );
+        assert_eq!(
+            asr_websocket_url("https://127.0.0.1:8000/"),
+            "wss://127.0.0.1:8000/v1/audio/stream"
+        );
+        assert_eq!(asr_websocket_url(""), "ws://127.0.0.1:8000/v1/audio/stream");
     }
 }

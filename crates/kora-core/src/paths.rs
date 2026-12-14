@@ -82,6 +82,12 @@ impl KoraPaths {
     pub fn resolve_child(&self, relative: &str) -> KoraResult<PathBuf> {
         Self::safe_child_path(&self.root, relative)
     }
+
+    /// `$KORA_HOME/models/embedder` — optional local ONNX weights and vocab.
+    #[must_use]
+    pub fn embedder_dir(&self) -> PathBuf {
+        self.root.join("models").join("embedder")
+    }
 }
 
 fn env_path(key: &str) -> Option<PathBuf> {

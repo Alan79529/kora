@@ -17,6 +17,7 @@ use crate::memory::{
     supersede_memory, ConflictCandidate, CreateMemoryInput, InboxItem, MemoryBriefing, MemoryHit,
     MemoryRecord, ProposeMemoryInput,
 };
+use crate::onnx_embedder::auto_embedder;
 use crate::paths::KoraPaths;
 use crate::search::{hybrid_search, SearchHit, SearchQuery};
 use crate::vault::{
@@ -24,6 +25,8 @@ use crate::vault::{
     NoteInput, NoteRecord, SpaceSummary,
 };
 use crate::{open_db, KoraError, KoraResult};
+
+pub use crate::vault::FolderImportReport;
 
 /// Counts and paths for one open Kora home.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -58,6 +61,38 @@ impl KoraEngine {
             embedder,
             conn: Mutex::new(conn),
         })
+    }
+
+    /// Open the vault and auto-select a local ONNX embedder when model files exist.
+    ///
+    /// Falls back to [`crate::LocalBilingualEmbedder`] when
+    /// `$KORA_HOME/models/embedder/` is empty or the `onnx` feature is off.
+    pub fn open_auto(home: Option<&Path>) -> KoraResult<Self> {
+        let paths = KoraPaths::resolve(home)?;
+        let embedder = auto_embedder(&paths);
+        Self::open(Some(paths.root.as_path()), embedder)
+    }
+
+    /// Recursively import Markdown / text / PDF files from an Obsidian vault or folder.
+    pub fn import_folder(
+        &self,
+        dir: &Path,
+        space: Option<&str>,
+        max_files: usize,
+    ) -> KoraResult<FolderImportReport> {
+        let conn = self.lock()?;
+        let report = vault::import_folder(
+            &conn,
+            &self.paths,
+            self.embedder.as_ref(),
+            dir,
+            space,
+            max_files,
+        )?;
+        for id in &report.doc_ids {
+            self.attach_note(&conn, id)?;
+        }
+        Ok(report)
     }
 
     pub fn status(&self) -> KoraResult<KoraStatus> {
@@ -346,5 +381,13 @@ mod tests {
     fn engine_is_send_and_sync() {
         fn assert_send_sync<T: Send + Sync>() {}
         assert_send_sync::<KoraEngine>();
+    }
+
+    #[test]
+    fn open_auto_falls_back_to_local_embedder() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let engine = KoraEngine::open_auto(Some(dir.path())).expect("open_auto");
+        let status = engine.status().expect("status");
+        assert_eq!(status.embedder_model, crate::LocalBilingualEmbedder::MODEL);
     }
 }

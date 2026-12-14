@@ -19,6 +19,7 @@ const HEALTH_TIMEOUT: Duration = Duration::from_secs(3);
 pub(crate) fn router() -> Router<AppState> {
     Router::new()
         .route("/v1/asr/health", get(asr_health))
+        .route("/v1/asr/stream-url", get(asr_stream_url))
         .route("/v1/asr/transcribe", post(transcribe))
         .route("/v1/asr/feedback", post(feedback))
 }
@@ -33,15 +34,25 @@ async fn asr_health(State(state): State<AppState>) -> Json<AsrHealthBody> {
             Json(AsrHealthBody {
                 reachable,
                 asr_server_url: state.config.asr_server_url.clone(),
+                asr_ws_url: crate::asr_websocket_url(&state.config.asr_server_url),
                 upstream: Some(parse_upstream(&bytes)),
             })
         }
         Err(_) => Json(AsrHealthBody {
             reachable: false,
             asr_server_url: state.config.asr_server_url.clone(),
+            asr_ws_url: crate::asr_websocket_url(&state.config.asr_server_url),
             upstream: None,
         }),
     }
+}
+
+#[allow(clippy::unused_async)]
+async fn asr_stream_url(State(state): State<AppState>) -> Json<StreamUrlBody> {
+    Json(StreamUrlBody {
+        asr_ws_url: crate::asr_websocket_url(&state.config.asr_server_url),
+        asr_server_url: state.config.asr_server_url.clone(),
+    })
 }
 
 async fn transcribe(
@@ -336,7 +347,14 @@ fn token(value: &str) -> bool {
 struct AsrHealthBody {
     reachable: bool,
     asr_server_url: String,
+    asr_ws_url: String,
     upstream: Option<Value>,
+}
+
+#[derive(Serialize)]
+struct StreamUrlBody {
+    asr_ws_url: String,
+    asr_server_url: String,
 }
 
 #[derive(Serialize)]
