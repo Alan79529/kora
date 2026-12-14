@@ -7,10 +7,12 @@ import type {
   AsrHealth,
   CreateMemoryBody,
   DeletedBody,
+  FolderImportReport,
   GlossaryResponse,
   GraphNeighborhood,
   GraphSnapshot,
   HealthResponse,
+  ImportFolderRequest,
   ImportNoteInput,
   InboxItem,
   MemoryBriefing,
@@ -168,6 +170,16 @@ export class KoraClient {
     appendField(form, "space", input.space);
     appendField(form, "title", input.title);
     return this.request("/v1/notes/import", { method: "POST", body: form });
+  }
+
+  importFolder(req: ImportFolderRequest): Promise<FolderImportReport> {
+    const body: ImportFolderRequest = { path: req.path.trim() };
+    if (req.space?.trim()) body.space = req.space.trim();
+    if (req.max_files !== undefined) body.max_files = req.max_files;
+    return this.request("/v1/notes/import-folder", {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
   }
 
   search(query: {

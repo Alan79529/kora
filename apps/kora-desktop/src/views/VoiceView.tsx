@@ -1,14 +1,25 @@
 import { Mic, Square, Upload } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { errorMessage, type KoraClient } from "../api/client";
-import type { AsrHealth, DenoiseMode, NoteDetail, SpaceSummary } from "../api/types";
+import type { AsrHealth, DenoiseMode, HealthResponse, NoteDetail, SpaceSummary } from "../api/types";
+import {
+  AsrWebSocketClient,
+  buildAsrWsUrl,
+  INITIAL_ASR_LIVE_STATE,
+  resolveAsrWsUrl,
+  startMicPcm16Capture,
+  type AsrLiveState,
+} from "../api/wsAsr";
 
 interface VoiceViewProps {
   client: KoraClient;
   space: string | null;
   spaces: SpaceSummary[];
   onOpenNote: (id: string) => void;
+  onChanged: () => void;
 }
+
+type CaptureMode = "live" | "batch";
 
 interface Recorder {
   context: AudioContext;
@@ -19,14 +30,16 @@ interface Recorder {
   chunks: Float32Array[];
 }
 
-export function VoiceView({ client, space, spaces, onOpenNote }: VoiceViewProps) {
-  const [health, setHealth] = useState<AsrHealth | null>(null);
+export function VoiceView({ client, space, spaces, onOpenNote, onChanged }: VoiceViewProps) {
+  const [mode, setMode] = useState<CaptureMode>("live");
+  const [vaultHealth, setVaultHealth] = useState<HealthResponse | null>(null);
+  const [asrHealth, setAsrHealth] = useState<AsrHealth | null>(null);
   const [prompt, setPrompt] = useState("");
   const [voiceSpace, setVoiceSpace] = useState(space ?? "");
   const [speaker, setSpeaker] = useState("");
   const [denoise, setDenoise] = useState<DenoiseMode>("none");
-  const [saveAsNote, setSaveAsNote] = useState(true);
   const [recording, setRecording] = useState(false);
+  const [liveState, setLiveState] = useState<AsrLiveState>(INITIAL_ASR_LIVE_STATE);
   const [transcript, setTranscript] = useState("");
   const [original, setOriginal] = useState("");
   const [savedNote, setSavedNote] = useState<NoteDetail | null>(null);
@@ -34,6 +47,8 @@ export function VoiceView({ client, space, spaces, onOpenNote }: VoiceViewProps)
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const recorder = useRef<Recorder | null>(null);
+  const wsClient = useRef<AsrWebSocketClient | null>(null);
+  const stopMic = useRef<(() => void) | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -43,6 +58,7 @@ export function VoiceView({ client, space, spaces, onOpenNote }: VoiceViewProps)
   useEffect(() => {
     let cancelled = false;
     Promise.all([
+      client.getHealth().catch(() => null),
       client.getAsrHealth().catch(
         (): AsrHealth => ({
           reachable: false,
@@ -51,9 +67,10 @@ export function VoiceView({ client, space, spaces, onOpenNote }: VoiceViewProps)
         }),
       ),
       client.getGlossary({ space: space ?? undefined, budget_tokens: 180 }).catch(() => null),
-    ]).then(([nextHealth, glossary]) => {
+    ]).then(([nextVault, nextAsr, glossary]) => {
       if (cancelled) return;
-      setHealth(nextHealth);
+      setVaultHealth(nextVault);
+      setAsrHealth(nextAsr);
       setPrompt(glossary?.prompt ?? "");
     });
     return () => {
@@ -63,12 +80,117 @@ export function VoiceView({ client, space, spaces, onOpenNote }: VoiceViewProps)
 
   useEffect(() => {
     return () => {
+      teardownLive();
       stopRecorder(recorder.current);
       recorder.current = null;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- unmount-only teardown
   }, []);
 
+  const wsDisplay = resolveAsrWsUrl(asrHealth ?? vaultHealth);
+  const reachable = asrHealth?.reachable === true;
+  const liveConnected =
+    liveState.phase === "ready" || liveState.phase === "partial" || liveState.phase === "final";
+  const connection = liveConnectionStatus({
+    reachable,
+    checking: asrHealth === null,
+    connecting: liveState.phase === "connecting",
+    connected: liveConnected || (reachable && liveState.phase !== "error"),
+    wsUrl: wsDisplay,
+  });
+
+  function applyTranscript(text: string) {
+    const next = text.trim();
+    if (!next) return;
+    setTranscript(text);
+    setOriginal(text);
+  }
+
+  function teardownLive() {
+    stopMic.current?.();
+    stopMic.current = null;
+    wsClient.current?.close();
+    wsClient.current = null;
+  }
+
+  async function startLiveStream() {
+    setError(null);
+    setNotice(null);
+    setSavedNote(null);
+    setLiveState({ ...INITIAL_ASR_LIVE_STATE, phase: "connecting" });
+    let glossaryPrompt = prompt;
+    try {
+      const glossary = await client.getGlossary({
+        space: voiceSpace.trim() || undefined,
+        budget_tokens: 180,
+      });
+      glossaryPrompt = glossary.prompt;
+      setPrompt(glossaryPrompt);
+    } catch {
+      // Keep the last glossary prompt if the vault is briefly unreachable.
+    }
+    const url = buildAsrWsUrl(wsDisplay, {
+      language: "zh",
+      step_sec: 0.6,
+      prompt: glossaryPrompt.trim() || undefined,
+      speaker_profile: speaker.trim() || undefined,
+      denoise,
+    });
+    const stream = new AsrWebSocketClient(url, {
+      onState: (state) => {
+        setLiveState(state);
+        if (state.phase === "final") applyTranscript(state.text);
+        if (state.phase === "error" && state.error) setError(state.error);
+      },
+      onError: (caught) => {
+        setError(caught.message);
+        stopMic.current?.();
+        stopMic.current = null;
+        setRecording(false);
+      },
+    });
+    wsClient.current = stream;
+    stream.connect();
+    try {
+      stopMic.current = await startMicPcm16Capture((pcm) => stream.sendPcm(pcm));
+      setRecording(true);
+    } catch (caught) {
+      teardownLive();
+      setLiveState({ ...INITIAL_ASR_LIVE_STATE, phase: "error", error: errorMessage(caught) });
+      setError(errorMessage(caught));
+    }
+  }
+
+  async function stopLiveStream() {
+    stopMic.current?.();
+    stopMic.current = null;
+    setRecording(false);
+    const stream = wsClient.current;
+    stream?.flush();
+    const started = Date.now();
+    while (
+      stream &&
+      stream.state.phase !== "final" &&
+      stream.state.phase !== "error" &&
+      Date.now() - started < 1600
+    ) {
+      await delay(80);
+    }
+    const state = stream?.state;
+    if (state?.text) applyTranscript(state.text);
+    stream?.close();
+    wsClient.current = null;
+  }
+
   async function toggleRecording() {
+    if (mode === "live") {
+      if (recording) {
+        await stopLiveStream();
+        return;
+      }
+      await startLiveStream();
+      return;
+    }
     if (recording) {
       const active = recorder.current;
       recorder.current = null;
@@ -124,10 +246,9 @@ export function VoiceView({ client, space, spaces, onOpenNote }: VoiceViewProps)
         space: voiceSpace.trim() || undefined,
         speaker_profile: speaker.trim() || undefined,
         denoise,
-        save_as_note: saveAsNote,
+        save_as_note: false,
       });
-      setTranscript(result.transcript);
-      setOriginal(result.transcript);
+      applyTranscript(result.transcript);
       setSavedNote(result.saved_note);
       if (result.glossary_used) setPrompt(result.glossary_used);
       setError(null);
@@ -138,8 +259,31 @@ export function VoiceView({ client, space, spaces, onOpenNote }: VoiceViewProps)
     }
   }
 
+  async function saveAsNote() {
+    const body = transcript.trim();
+    if (!body || busy) return;
+    setBusy(true);
+    try {
+      const created = await client.createNote({
+        title: titleFromTranscript(body),
+        body,
+        space: voiceSpace.trim() || "general",
+        tags: ["voice"],
+        source: "voice",
+      });
+      setSavedNote(created);
+      setNotice("Saved as a voice note.");
+      setError(null);
+      onChanged();
+    } catch (caught) {
+      setError(errorMessage(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function sendCorrection() {
-    if (!original || transcript.trim() === original.trim()) return;
+    if (!original || transcript.trim() === original.trim() || busy) return;
     setBusy(true);
     try {
       await client.submitAsrFeedback({
@@ -148,7 +292,7 @@ export function VoiceView({ client, space, spaces, onOpenNote }: VoiceViewProps)
         speaker_profile: speaker.trim() || undefined,
         domain: voiceSpace.trim() || undefined,
       });
-      setNotice("Correction sent to the local ASR flywheel.");
+      setNotice("Correction sent to the M4 flywheel.");
       setOriginal(transcript.trim());
       setError(null);
     } catch (caught) {
@@ -158,41 +302,59 @@ export function VoiceView({ client, space, spaces, onOpenNote }: VoiceViewProps)
     }
   }
 
-  const reachable = health?.reachable === true;
-  const offline = health !== null && !health.reachable;
+  function switchMode(next: CaptureMode) {
+    if (next === mode || recording || busy) return;
+    teardownLive();
+    stopRecorder(recorder.current);
+    recorder.current = null;
+    setLiveState(INITIAL_ASR_LIVE_STATE);
+    setMode(next);
+  }
+
+  const showLivePane = mode === "live";
+  const correctionReady = Boolean(original) && transcript.trim() !== original.trim();
 
   return (
     <div className="h-full overflow-y-auto px-8 py-7">
       <div className="mx-auto flex max-w-3xl flex-col gap-5">
         <header>
           <h1 className="text-[26px] font-semibold tracking-[-0.03em]">Voice Capture</h1>
-          <p className="mt-1 text-[13px] text-muted">Local whisper-cs-asr, with the Kora glossary injected as the prompt.</p>
+          <p className="mt-1 text-[13px] text-muted">
+            Local whisper-cs-asr over WebSocket or batch upload, with the Kora glossary injected as the prompt.
+          </p>
         </header>
-        <section className="card flex items-center justify-between gap-3 px-4 py-3">
+        <section className="card flex flex-wrap items-center justify-between gap-3 px-4 py-3">
           <div>
             <div className="text-[13px] font-medium">whisper-cs-asr</div>
-            <div className="text-[12px] text-muted">{health?.asr_server_url ?? "127.0.0.1:8000"}</div>
+            <div className="text-[12px] text-muted">{asrHealth?.asr_server_url ?? "127.0.0.1:8000"}</div>
           </div>
-          <span
-            role="status"
-            aria-label={
-              health === null
-                ? "Checking whisper-cs-asr"
-                : offline
-                  ? "whisper-cs-asr offline"
-                  : "whisper-cs-asr reachable"
-            }
-            className={`pill ${reachable ? "text-emerald" : "text-muted"}`}
-          >
-            <span className={`h-1.5 w-1.5 rounded-full ${reachable ? "bg-emerald" : "bg-slate-400"}`} aria-hidden />
-            {health === null ? "Checking" : offline ? "Offline" : "Reachable"}
-          </span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {vaultHealth?.embedder_model && (
+              <span className="pill" aria-label="embedder model">
+                {vaultHealth.embedder_model}
+              </span>
+            )}
+            <span
+              role="status"
+              aria-label={connection.aria}
+              className={`pill ${connection.online ? "text-emerald" : "text-muted"}`}
+            >
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${connection.online ? "bg-emerald" : "bg-slate-400"}`}
+                aria-hidden
+              />
+              {connection.text}
+            </span>
+          </div>
         </section>
-        {offline && (
-          <p className="text-[13px] text-muted">
-            whisper-cs-asr offline. Recording still encodes a 16 kHz WAV, and transcription waits until 127.0.0.1:8000 is up.
-          </p>
-        )}
+        <div className="flex rounded-lg border border-line p-0.5 self-start" role="group" aria-label="Capture mode">
+          <ModeToggle current={mode} id="live" onClick={switchMode} disabled={recording || busy}>
+            Live Stream (WS)
+          </ModeToggle>
+          <ModeToggle current={mode} id="batch" onClick={switchMode} disabled={recording || busy}>
+            Batch Upload
+          </ModeToggle>
+        </div>
         <section>
           <h2 className="text-[13px] font-semibold">Kora Glossary Prompt</h2>
           <pre className="mt-2 whitespace-pre-wrap rounded-xl border border-line bg-card px-3 py-3 text-[13px] leading-6">
@@ -237,56 +399,81 @@ export function VoiceView({ client, space, spaces, onOpenNote }: VoiceViewProps)
               <option value="spectral">spectral</option>
             </select>
           </label>
-          <label className="mt-5 inline-flex items-center gap-2 text-[13px] text-ink">
-            <input type="checkbox" checked={saveAsNote} onChange={(event) => setSaveAsNote(event.target.checked)} />
-            Save transcript as note
-          </label>
         </div>
         <div className="flex flex-wrap gap-2">
           <button type="button" className="btn-primary" onClick={() => void toggleRecording()} disabled={busy}>
             {recording ? <Square size={14} strokeWidth={1.5} aria-hidden /> : <Mic size={14} strokeWidth={1.5} aria-hidden />}
             {recording ? "Stop recording" : "Record from Microphone"}
           </button>
-          <button type="button" className="btn-quiet" onClick={() => fileRef.current?.click()} disabled={busy}>
-            <Upload size={14} strokeWidth={1.5} aria-hidden />
-            Upload Audio File
-          </button>
-          <input
-            ref={fileRef}
-            type="file"
-            accept=".wav,.m4a,.mp3,audio/wav,audio/mpeg,audio/mp4"
-            className="hidden"
-            aria-label="Upload audio file"
-            onChange={(event) => {
-              const file = event.target.files?.[0];
-              event.target.value = "";
+          {mode === "batch" && (
+            <>
+              <button type="button" className="btn-quiet" onClick={() => fileRef.current?.click()} disabled={busy}>
+                <Upload size={14} strokeWidth={1.5} aria-hidden />
+                Upload Audio File
+              </button>
+              <input
+                ref={fileRef}
+                type="file"
+                accept=".wav,.m4a,.mp3,audio/wav,audio/mpeg,audio/mp4"
+                className="hidden"
+                aria-label="Upload audio file"
+                onChange={(event) => {
+                  const file = event.target.files?.[0];
+                  event.target.value = "";
+                  if (file) void transcribe(file, file.name);
+                }}
+              />
+            </>
+          )}
+        </div>
+        {mode === "batch" && (
+          <div
+            className="rounded-xl border border-dashed border-line px-4 py-6 text-center text-[13px] text-muted"
+            onDragOver={(event) => event.preventDefault()}
+            onDrop={(event) => {
+              event.preventDefault();
+              const file = event.dataTransfer.files[0];
               if (file) void transcribe(file, file.name);
             }}
-          />
-        </div>
-        <div
-          className="rounded-xl border border-dashed border-line px-4 py-6 text-center text-[13px] text-muted"
-          onDragOver={(event) => event.preventDefault()}
-          onDrop={(event) => {
-            event.preventDefault();
-            const file = event.dataTransfer.files[0];
-            if (file) void transcribe(file, file.name);
-          }}
-        >
-          Drop a .wav, .m4a, or .mp3 file
-        </div>
+          >
+            Drop a .wav, .m4a, or .mp3 file
+          </div>
+        )}
+        {showLivePane && (
+          <section className="card p-4" aria-live="polite">
+            <h2 className="text-[13px] font-semibold">Live transcript</h2>
+            <p className="mt-2 min-h-[72px] text-[15px] leading-7">
+              <span data-testid="asr-committed" className="text-ink">
+                {liveState.committed}
+              </span>
+              <span data-testid="asr-tentative" className="italic text-muted">
+                {liveState.tentative}
+              </span>
+              {!liveState.committed && !liveState.tentative && (
+                <span className="text-muted">
+                  {recording || liveState.phase === "connecting"
+                    ? "Listening…"
+                    : "Start recording to stream 16 kHz PCM to whisper-cs-asr."}
+                </span>
+              )}
+            </p>
+          </section>
+        )}
         {error && (
           <p role="alert" className="text-[13px] text-amber">
             {error}
           </p>
         )}
-        {transcript && (
+        {(transcript || original) && (
           <section className="card p-4">
             <h2 className="text-[13px] font-semibold">Transcript</h2>
             <textarea
               aria-label="Transcript"
               value={transcript}
-              onChange={(event) => setTranscript(event.target.value)}
+              onChange={(event) => {
+                setTranscript(event.target.value);
+                setNotice(null);
+              }}
               className="field mt-2 min-h-[120px]"
             />
             {savedNote && (
@@ -294,25 +481,24 @@ export function VoiceView({ client, space, spaces, onOpenNote }: VoiceViewProps)
                 Open saved note
               </button>
             )}
-            <div className="mt-4 rounded-xl bg-canvas px-3 py-3">
-              <h3 className="text-[13px] font-semibold">Correction flywheel</h3>
-              <p className="mt-1 text-[12px] leading-5 text-muted">
-                Edit the transcript, then send the correction to the local ASR flywheel.
-              </p>
+            <div className="mt-4 flex flex-wrap gap-2">
+              <button type="button" className="btn-primary" disabled={busy || !transcript.trim()} onClick={() => void saveAsNote()}>
+                Save as Note
+              </button>
               <button
                 type="button"
-                className="btn-primary mt-3"
-                disabled={busy || transcript.trim() === original.trim()}
+                className="btn-quiet"
+                disabled={busy || !correctionReady}
                 onClick={() => void sendCorrection()}
               >
-                Send Correction to ASR Flywheel
+                Send Correction to M4 Flywheel
               </button>
-              {notice && (
-                <p role="status" className="mt-2 text-[12px] text-emerald">
-                  {notice}
-                </p>
-              )}
             </div>
+            {notice && (
+              <p role="status" className="mt-2 text-[12px] text-emerald">
+                {notice}
+              </p>
+            )}
           </section>
         )}
       </div>
@@ -320,12 +506,65 @@ export function VoiceView({ client, space, spaces, onOpenNote }: VoiceViewProps)
   );
 }
 
+function ModeToggle({
+  current,
+  id,
+  onClick,
+  disabled,
+  children,
+}: {
+  current: CaptureMode;
+  id: CaptureMode;
+  onClick: (mode: CaptureMode) => void;
+  disabled: boolean;
+  children: string;
+}) {
+  const active = current === id;
+  return (
+    <button
+      type="button"
+      aria-pressed={active}
+      disabled={disabled}
+      onClick={() => onClick(id)}
+      className={`rounded-md px-3 py-1.5 text-[12px] font-semibold ${active ? "bg-canvas text-ink" : "text-muted"}`}
+    >
+      {children}
+    </button>
+  );
+}
+
+function liveConnectionStatus(input: {
+  reachable: boolean;
+  checking: boolean;
+  connecting: boolean;
+  connected: boolean;
+  wsUrl: string;
+}): { text: string; aria: string; online: boolean } {
+  if (input.connecting) {
+    return { text: "Connecting…", aria: "Connecting to ASR WebSocket", online: false };
+  }
+  if (input.connected) {
+    return { text: `Connected: ${input.wsUrl}`, aria: `Connected: ${input.wsUrl}`, online: true };
+  }
+  if (input.checking) {
+    return { text: "Checking", aria: "Checking whisper-cs-asr", online: false };
+  }
+  if (input.reachable) {
+    return { text: `Connected: ${input.wsUrl}`, aria: `Connected: ${input.wsUrl}`, online: true };
+  }
+  return { text: "Offline", aria: "whisper-cs-asr offline", online: false };
+}
+
 function stopRecorder(recorder: Recorder | null) {
   if (!recorder) return;
   recorder.processor.onaudioprocess = null;
-  recorder.source.disconnect();
-  recorder.processor.disconnect();
-  recorder.gain.disconnect();
+  try {
+    recorder.source.disconnect();
+    recorder.processor.disconnect();
+    recorder.gain.disconnect();
+  } catch {
+    // Nodes may already be disconnected during teardown.
+  }
   for (const track of recorder.stream.getTracks()) track.stop();
   void recorder.context.close();
 }
@@ -389,4 +628,15 @@ function writeAscii(view: DataView, offset: number, value: string) {
   for (let index = 0; index < value.length; index += 1) {
     view.setUint8(offset + index, value.charCodeAt(index));
   }
+}
+
+function titleFromTranscript(text: string): string {
+  const line = text.trim().split(/\r?\n/, 1)[0] ?? "Voice note";
+  return line.slice(0, 72) || "Voice note";
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    window.setTimeout(resolve, ms);
+  });
 }

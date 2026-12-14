@@ -178,7 +178,9 @@ export function App() {
             onOpenMemory={openMemory}
           />
         )}
-        {view === "voice" && <VoiceView client={client} space={space} spaces={spaces} onOpenNote={openNote} />}
+        {view === "voice" && (
+          <VoiceView client={client} space={space} spaces={spaces} onOpenNote={openNote} onChanged={refresh} />
+        )}
         </div>
       </main>
       {spotlightOpen && (

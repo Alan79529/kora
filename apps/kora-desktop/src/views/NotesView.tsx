@@ -1,7 +1,7 @@
-import { Copy, Eye, Columns2, Pencil, Plus, Save, Trash2, Upload } from "lucide-react";
+import { Copy, Eye, Columns2, FolderInput, Pencil, Plus, Save, Trash2, Upload } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { copyToClipboard, errorMessage, type KoraClient } from "../api/client";
-import type { NoteBody, NoteDetail, NoteRecord, SpaceSummary } from "../api/types";
+import type { FolderImportReport, NoteBody, NoteDetail, NoteRecord, SpaceSummary } from "../api/types";
 import { MarkdownPreview, wikilinkTargets } from "../components/MarkdownPreview";
 
 interface NotesViewProps {
@@ -38,6 +38,7 @@ export function NotesView({ client, space, spaces, revision, jumpNoteId, onChang
   const [copied, setCopied] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const bodyRef = useRef<HTMLTextAreaElement>(null);
   const copyTimer = useRef<number | null>(null);
@@ -269,14 +270,18 @@ export function NotesView({ client, space, spaces, revision, jumpNoteId, onChang
             className="field"
           />
         </div>
-        <div className="flex gap-1.5 px-3 pb-3">
+        <div className="flex flex-wrap gap-1.5 px-3 pb-3">
           <button type="button" onClick={() => void createNote()} className="btn-primary">
             <Plus size={14} strokeWidth={1.5} aria-hidden />
             New Note
           </button>
           <button type="button" onClick={() => fileRef.current?.click()} className="btn-quiet">
             <Upload size={14} strokeWidth={1.5} aria-hidden />
-            Import MD/PDF
+            Import File
+          </button>
+          <button type="button" onClick={() => setImportOpen(true)} className="btn-quiet">
+            <FolderInput size={14} strokeWidth={1.5} aria-hidden />
+            Import Folder
           </button>
           <input
             ref={fileRef}
@@ -446,6 +451,162 @@ export function NotesView({ client, space, spaces, revision, jumpNoteId, onChang
           </>
         )}
       </section>
+      {importOpen && (
+        <ImportFolderModal
+          client={client}
+          space={space}
+          spaces={spaces}
+          onClose={() => setImportOpen(false)}
+          onImported={() => {
+            onChanged();
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function ImportFolderModal({
+  client,
+  space,
+  spaces,
+  onClose,
+  onImported,
+}: {
+  client: KoraClient;
+  space: string | null;
+  spaces: SpaceSummary[];
+  onClose: () => void;
+  onImported: () => void;
+}) {
+  const [path, setPath] = useState("");
+  const [spaceOverride, setSpaceOverride] = useState(space ?? "");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [report, setReport] = useState<FolderImportReport | null>(null);
+  const pathRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    pathRef.current?.focus();
+  }, []);
+
+  async function submit() {
+    const folder = path.trim();
+    if (!folder || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const next = await client.importFolder({
+        path: folder,
+        space: spaceOverride.trim() || undefined,
+      });
+      setReport(next);
+      onImported();
+    } catch (caught) {
+      setError(errorMessage(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-40 flex items-start justify-center bg-[rgba(15,23,42,0.28)] px-4 pt-[16vh] backdrop-blur-[2px]"
+      onMouseDown={onClose}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Import Folder"
+        className="w-full max-w-[460px] overflow-hidden rounded-2xl border border-line bg-card shadow-[0_24px_80px_rgba(15,23,42,0.18)]"
+        onMouseDown={(event) => event.stopPropagation()}
+      >
+        <div className="border-b border-line px-5 py-3">
+          <h2 className="text-[15px] font-semibold tracking-[-0.02em]">Import Folder</h2>
+          <p className="mt-1 text-[12px] leading-5 text-muted">
+            Import a local Markdown vault. Blank Space auto-detects from subfolder names.
+          </p>
+        </div>
+        <form
+          className="flex flex-col gap-3 px-5 py-4"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void submit();
+          }}
+        >
+          <label className="text-[12px] text-muted">
+            Folder path
+            <input
+              ref={pathRef}
+              aria-label="Folder path"
+              value={path}
+              onChange={(event) => setPath(event.target.value)}
+              placeholder="D:\Notes\ObsidianVault"
+              className="field mt-1"
+            />
+          </label>
+          <label className="text-[12px] text-muted">
+            Space override
+            <input
+              aria-label="Space override"
+              list="kora-import-spaces"
+              value={spaceOverride}
+              onChange={(event) => setSpaceOverride(event.target.value)}
+              placeholder="Blank = auto-detect from subfolder names"
+              className="field mt-1"
+            />
+            <datalist id="kora-import-spaces">
+              {spaces.map((item) => (
+                <option key={item.space} value={item.space} />
+              ))}
+            </datalist>
+          </label>
+          {error && (
+            <p role="alert" className="text-[13px] text-amber">
+              {error}
+            </p>
+          )}
+          {report && (
+            <div role="status" data-testid="import-folder-report" className="rounded-xl bg-canvas px-3 py-3 text-[13px]">
+              <dl className="grid grid-cols-3 gap-2 text-center">
+                <div>
+                  <dt className="text-[11px] uppercase tracking-[0.04em] text-muted">imported</dt>
+                  <dd className="mt-0.5 font-semibold tabular-nums" data-testid="imported">
+                    {report.imported}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[11px] uppercase tracking-[0.04em] text-muted">skipped_unchanged</dt>
+                  <dd className="mt-0.5 font-semibold tabular-nums" data-testid="skipped_unchanged">
+                    {report.skipped_unchanged}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[11px] uppercase tracking-[0.04em] text-muted">failed</dt>
+                  <dd className="mt-0.5 font-semibold tabular-nums" data-testid="failed">
+                    {report.failed}
+                  </dd>
+                </div>
+              </dl>
+              {report.errors.length > 0 && (
+                <ul className="mt-2 list-disc pl-4 text-left text-[12px] text-muted">
+                  {report.errors.map((item) => (
+                    <li key={item}>{item}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+          <div className="mt-1 flex justify-end gap-2">
+            <button type="button" className="btn-quiet" onClick={onClose}>
+              {report ? "Done" : "Cancel"}
+            </button>
+            <button type="submit" className="btn-primary" disabled={busy || !path.trim()}>
+              {busy ? "Importing…" : "Import"}
+            </button>
+          </div>
+        </form>
+      </div>
     </div>
   );
 }

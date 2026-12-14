@@ -21,6 +21,7 @@ export interface HealthResponse {
   spaces: SpaceSummary[];
   embedder_model: string;
   asr_server_url: string;
+  asr_ws_url?: string;
   version: string;
 }
 
@@ -179,7 +180,22 @@ export interface GraphNeighborhood {
 export interface AsrHealth {
   reachable: boolean;
   asr_server_url: string;
+  asr_ws_url?: string;
   upstream: unknown;
+}
+
+export interface ImportFolderRequest {
+  path: string;
+  space?: string;
+  max_files?: number;
+}
+
+export interface FolderImportReport {
+  imported: number;
+  skipped_unchanged: number;
+  failed: number;
+  doc_ids: string[];
+  errors: string[];
 }
 
 export interface TranscribeResponse {
