@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 mod asr_bridge;
+mod clipper;
 mod routes;
 
 use std::path::{Path, PathBuf};
@@ -22,7 +23,7 @@ use serde_json::json;
 use tower_http::cors::CorsLayer;
 
 /// HTTP API version reported by `GET /health`.
-pub const SERVER_VERSION: &str = "0.4.0";
+pub const SERVER_VERSION: &str = "0.5.0";
 
 /// Live, process-wide whisper-cs-asr base URL.
 #[derive(Clone)]

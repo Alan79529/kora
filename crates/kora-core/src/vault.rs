@@ -296,6 +296,7 @@ pub fn update_note(
     let path = paths.resolve_child(&record.rel_path)?;
     let previous = std::fs::read(&path).ok();
     write_file(&path, markdown.as_bytes())?;
+    let planned = plan_chunks(embedder, &record.title, &prepared.body)?;
     let committed = with_immediate_tx(conn, |tx| {
         tx.execute(
             "UPDATE documents
@@ -313,14 +314,7 @@ pub fn update_note(
                 record.id,
             ],
         )?;
-        replace_chunks(
-            tx,
-            embedder,
-            &record.id,
-            &record.title,
-            &record.space,
-            &prepared.body,
-        )?;
+        apply_chunk_plan(tx, &record.id, &record.space, &planned)?;
         Ok(())
     });
     if let Err(err) = committed {
@@ -609,15 +603,9 @@ pub fn reindex_document(
     let path = paths.resolve_child(&record.rel_path)?;
     let raw = std::fs::read_to_string(&path).map_err(|source| KoraError::io(&path, source))?;
     let (_, body) = parse_note_markdown(&raw)?;
+    let planned = plan_chunks(embedder, &record.title, &body)?;
     with_immediate_tx(conn, |tx| {
-        replace_chunks(
-            tx,
-            embedder,
-            &record.id,
-            &record.title,
-            &record.space,
-            &body,
-        )
+        apply_chunk_plan(tx, &record.id, &record.space, &planned)
     })
 }
 
@@ -634,9 +622,10 @@ fn write_new_document(
         std::fs::create_dir_all(parent).map_err(|source| KoraError::io(parent, source))?;
     }
     write_file(&path, file_bytes)?;
+    let planned = plan_chunks(embedder, &record.title, body)?;
     let committed = with_immediate_tx(conn, |tx| {
         insert_document(tx, record)?;
-        replace_chunks(tx, embedder, &record.id, &record.title, &record.space, body)?;
+        apply_chunk_plan(tx, &record.id, &record.space, &planned)?;
         Ok(())
     });
     if let Err(err) = committed {
@@ -669,16 +658,23 @@ fn insert_document(conn: &Connection, record: &NoteRecord) -> KoraResult<()> {
     Ok(())
 }
 
-fn replace_chunks(
-    conn: &Connection,
-    embedder: &dyn Embedder,
-    doc_id: &str,
-    title: &str,
-    space: &str,
-    body: &str,
-) -> KoraResult<()> {
-    conn.execute("DELETE FROM chunks_fts WHERE doc_id = ?1", [doc_id])?;
-    conn.execute("DELETE FROM chunks WHERE doc_id = ?1", [doc_id])?;
+struct PlannedChunk {
+    heading: String,
+    text: String,
+    search_tokens: String,
+    start_byte: i64,
+    end_byte: i64,
+    vector: Vec<u8>,
+}
+
+struct ChunkPlan {
+    title_tokens: String,
+    dim: i64,
+    model: String,
+    chunks: Vec<PlannedChunk>,
+}
+
+fn plan_chunks(embedder: &dyn Embedder, title: &str, body: &str) -> KoraResult<ChunkPlan> {
     let mut drafts = chunk_markdown(body, DEFAULT_CHUNK_CHARS);
     if drafts.is_empty() {
         drafts.push(ChunkDraft {
@@ -688,11 +684,41 @@ fn replace_chunks(
             end_byte: 0,
         });
     }
-    let title_tokens = tokenize_for_fts(title);
-    for (chunk_index, draft) in drafts.iter().enumerate() {
-        let heading = &draft.heading;
-        let text = &draft.text;
-        let search_tokens = tokenize_for_fts(&format!("{heading}\n{text}"));
+    let mut chunks = Vec::with_capacity(drafts.len());
+    for draft in drafts {
+        let search_tokens = tokenize_for_fts(&format!("{}\n{}", draft.heading, draft.text));
+        let embedded = embedder.embed(&embed_text(title, &draft));
+        if embedded.len() != embedder.dim() {
+            return Err(KoraError::invalid(
+                "embedder returned an unexpected dimension",
+            ));
+        }
+        chunks.push(PlannedChunk {
+            heading: draft.heading,
+            text: draft.text,
+            search_tokens,
+            start_byte: draft.start_byte as i64,
+            end_byte: draft.end_byte as i64,
+            vector: encode_f32_le(&embedded),
+        });
+    }
+    Ok(ChunkPlan {
+        title_tokens: tokenize_for_fts(title),
+        dim: embedder.dim() as i64,
+        model: embedder.model_name().to_string(),
+        chunks,
+    })
+}
+
+fn apply_chunk_plan(
+    conn: &Connection,
+    doc_id: &str,
+    space: &str,
+    plan: &ChunkPlan,
+) -> KoraResult<()> {
+    conn.execute("DELETE FROM chunks_fts WHERE doc_id = ?1", [doc_id])?;
+    conn.execute("DELETE FROM chunks WHERE doc_id = ?1", [doc_id])?;
+    for (chunk_index, chunk) in plan.chunks.iter().enumerate() {
         conn.execute(
             "INSERT INTO chunks (
                 doc_id, chunk_index, heading, text, search_tokens, start_byte, end_byte
@@ -700,33 +726,28 @@ fn replace_chunks(
             params![
                 doc_id,
                 chunk_index as i64,
-                draft.heading,
-                draft.text,
-                search_tokens,
-                draft.start_byte as i64,
-                draft.end_byte as i64,
+                chunk.heading,
+                chunk.text,
+                chunk.search_tokens,
+                chunk.start_byte,
+                chunk.end_byte,
             ],
         )?;
         let chunk_id = conn.last_insert_rowid();
         conn.execute(
             "INSERT INTO chunks_fts (chunk_id, doc_id, space, title_tokens, body_tokens)
              VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![chunk_id, doc_id, space, title_tokens, search_tokens],
-        )?;
-        let embedded = embedder.embed(&embed_text(title, draft));
-        if embedded.len() != embedder.dim() {
-            return Err(KoraError::invalid(
-                "embedder returned an unexpected dimension",
-            ));
-        }
-        conn.execute(
-            "INSERT INTO chunk_vectors (chunk_id, dim, model, vector) VALUES (?1, ?2, ?3, ?4)",
             params![
                 chunk_id,
-                embedder.dim() as i64,
-                embedder.model_name(),
-                encode_f32_le(&embedded),
+                doc_id,
+                space,
+                plan.title_tokens,
+                chunk.search_tokens
             ],
+        )?;
+        conn.execute(
+            "INSERT INTO chunk_vectors (chunk_id, dim, model, vector) VALUES (?1, ?2, ?3, ?4)",
+            params![chunk_id, plan.dim, plan.model, chunk.vector],
         )?;
     }
     Ok(())
@@ -835,7 +856,7 @@ fn prepare_input(input: &NoteInput) -> KoraResult<PreparedNote> {
         body: input.body.clone(),
         space: clean_space(&input.space)?,
         tags: merge_tags(&input.tags, &input.body),
-        source: clean_label(&input.source, "human"),
+        source: clean_source(&input.source),
     })
 }
 
@@ -868,6 +889,23 @@ fn clean_label(value: &str, default: &str) -> String {
     } else {
         default.to_string()
     }
+}
+
+fn clean_source(value: &str) -> String {
+    let value = value.trim();
+    if value.is_empty() {
+        return "human".to_string();
+    }
+    if looks_like_http_url(value) && value.len() <= 2048 && !value.chars().any(char::is_control) {
+        return value.to_string();
+    }
+    clean_label(value, "human")
+}
+
+fn looks_like_http_url(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    (lower.starts_with("http://") && value.len() > "http://".len())
+        || (lower.starts_with("https://") && value.len() > "https://".len())
 }
 
 fn merge_tags(explicit: &[String], body: &str) -> Vec<String> {

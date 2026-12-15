@@ -18,7 +18,7 @@ pub use db::{configure_connection, init_schema, open_db};
 pub use embedder::{
     cosine_similarity, decode_f32_le, encode_f32_le, Embedder, LocalBilingualEmbedder,
 };
-pub use engine::{KoraEngine, KoraStatus};
+pub use engine::{EmbeddingReindexReport, KoraEngine, KoraStatus};
 pub use error::{KoraError, KoraResult};
 pub use glossary::{
     export_domain_glossary, DomainGlossary, GlossaryEntry, DEFAULT_GLOSSARY_TOKENS,
@@ -35,6 +35,8 @@ pub use memory::{
     MemoryBriefing, MemoryHit, MemoryKind, MemoryRecord, MemoryStatus, ProposeMemoryInput,
     DEFAULT_BRIEFING_TOKENS, DEFAULT_CONFLICT_THRESHOLD,
 };
+#[cfg(feature = "onnx")]
+pub use onnx_embedder::OnnxEmbedder;
 pub use onnx_embedder::{
     auto_embedder, OnnxModelConfig, WordPieceTokenizer, DEFAULT_ONNX_DIM, DEFAULT_ONNX_MAX_SEQ_LEN,
 };

@@ -180,7 +180,7 @@ fn add_feature(vector: &mut [f32], namespace: &str, feature: &str, weight: f32) 
     vector[index] += sign * weight;
 }
 
-fn l2_normalize(vector: &mut [f32]) {
+pub(crate) fn l2_normalize(vector: &mut [f32]) {
     let mut sum = 0.0f64;
     for value in vector.iter() {
         sum += f64::from(*value) * f64::from(*value);

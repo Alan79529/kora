@@ -43,10 +43,10 @@ impl OnnxModelConfig {
         }
         let vocab_txt = dir.join("vocab.txt");
         let tokenizer_json = dir.join("tokenizer.json");
-        let vocab_path = if vocab_txt.is_file() {
-            vocab_txt
-        } else if tokenizer_json.is_file() {
+        let vocab_path = if tokenizer_json.is_file() {
             tokenizer_json
+        } else if vocab_txt.is_file() {
+            vocab_txt
         } else {
             return None;
         };
@@ -152,14 +152,13 @@ impl WordPieceTokenizer {
         S: AsRef<str>,
     {
         let mut vocab = HashMap::new();
+        let mut next_id = 0i32;
         for line in lines {
-            let token = line.as_ref().trim();
-            if token.is_empty() {
-                continue;
-            }
-            let id = i32::try_from(vocab.len())
-                .map_err(|_| KoraError::invalid("wordpiece vocab exceeds i32"))?;
-            vocab.entry(token.to_string()).or_insert(id);
+            let token = line.as_ref().trim_end_matches(['\n', '\r']).to_string();
+            vocab.entry(token).or_insert(next_id);
+            next_id = next_id
+                .checked_add(1)
+                .ok_or_else(|| KoraError::invalid("wordpiece vocab exceeds i32"))?;
         }
         Self::from_vocab_map(vocab)
     }
@@ -268,6 +267,22 @@ impl WordPieceTokenizer {
             .collect()
     }
 
+    /// BERT-style `[CLS] tokens [SEP]` ids, truncated to `max_seq_len.min(512)`.
+    #[must_use]
+    pub fn encode_with_specials(&self, text: &str, max_seq_len: usize) -> Vec<i64> {
+        let max_seq_len = max_seq_len.clamp(2, 512);
+        let mut pieces = self.encode_ids(text);
+        let budget = max_seq_len.saturating_sub(2);
+        if pieces.len() > budget {
+            pieces.truncate(budget);
+        }
+        let mut ids = Vec::with_capacity(pieces.len() + 2);
+        ids.push(i64::from(self.id("[CLS]")));
+        ids.extend(pieces.into_iter().map(i64::from));
+        ids.push(i64::from(self.id("[SEP]")));
+        ids
+    }
+
     fn wordpiece(&self, word: &str) -> Vec<String> {
         if word.chars().count() > self.max_input_chars {
             return vec![self.unk_token.clone()];
@@ -307,11 +322,10 @@ impl WordPieceTokenizer {
     }
 }
 
-/// Pick a local ONNX embedder when model files exist and the `onnx` feature is on.
+/// Pick a local ONNX embedder when model files exist and load successfully.
 ///
-/// Default builds always return [`LocalBilingualEmbedder`] so they stay
-/// zero-download. The `onnx` feature is reserved for a pure-Rust runtime
-/// (`tract-onnx`); without that runtime the factory still falls back cleanly.
+/// Missing or invalid `$KORA_HOME/models/embedder/model.onnx` falls back to
+/// [`LocalBilingualEmbedder`] with zero network downloads.
 #[must_use]
 pub fn auto_embedder(paths: &KoraPaths) -> Box<dyn Embedder> {
     match try_onnx_embedder(paths) {
@@ -327,15 +341,340 @@ fn try_onnx_embedder(paths: &KoraPaths) -> Option<Box<dyn Embedder>> {
 }
 
 #[cfg(feature = "onnx")]
-fn load_onnx_embedder(_config: OnnxModelConfig) -> Option<Box<dyn Embedder>> {
-    // Feature-gated hook for a future tract-onnx session. Until a runtime is
-    // wired, keep the fast hash embedder so default and `onnx` builds stay safe.
-    None
+fn load_onnx_embedder(config: OnnxModelConfig) -> Option<Box<dyn Embedder>> {
+    match OnnxEmbedder::load(&config) {
+        Ok(embedder) => Some(Box::new(embedder)),
+        Err(err) => {
+            eprintln!(
+                "kora-core: onnx embedder load failed ({err}); falling back to {}",
+                LocalBilingualEmbedder::MODEL
+            );
+            None
+        }
+    }
 }
 
 #[cfg(not(feature = "onnx"))]
 fn load_onnx_embedder(_config: OnnxModelConfig) -> Option<Box<dyn Embedder>> {
     None
+}
+
+/// Pure-Rust tract-onnx BERT / BGE embedder. Requires the `onnx` Cargo feature.
+#[cfg(feature = "onnx")]
+pub struct OnnxEmbedder {
+    name: String,
+    dim: usize,
+    max_seq_len: usize,
+    tokenizer: WordPieceTokenizer,
+    session: std::sync::Mutex<OnnxSession>,
+}
+
+#[cfg(feature = "onnx")]
+struct OnnxSession {
+    model: tract_onnx::prelude::TypedRunnableModel<tract_onnx::prelude::TypedModel>,
+    n_inputs: usize,
+    ids_ix: usize,
+    mask_ix: usize,
+    types_ix: Option<usize>,
+    padded_len: Option<usize>,
+}
+
+#[cfg(feature = "onnx")]
+impl OnnxEmbedder {
+    /// Load `config.model_path` with tract-onnx and the paired WordPiece vocab.
+    pub fn load(config: &OnnxModelConfig) -> crate::KoraResult<Self> {
+        config.validate()?;
+        let tokenizer = WordPieceTokenizer::load(&config.vocab_path)?;
+        let max_seq_len = config.max_seq_len.clamp(2, 512);
+        let session = compile_onnx_session(&config.model_path, max_seq_len)?;
+        Ok(Self {
+            name: config.model_name.clone(),
+            dim: config.dim,
+            max_seq_len,
+            tokenizer,
+            session: std::sync::Mutex::new(session),
+        })
+    }
+
+    fn embed_neural(&self, text: &str) -> crate::KoraResult<Vec<f32>> {
+        let mut ids = self.tokenizer.encode_with_specials(text, self.max_seq_len);
+        if ids.is_empty() {
+            ids = self.tokenizer.encode_with_specials("", self.max_seq_len);
+        }
+        let session = self
+            .session
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let real_len = ids.len();
+        let (ids, mask, types) = if let Some(pad) = session.padded_len {
+            let mut padded_ids = vec![0i64; pad];
+            let mut padded_mask = vec![0i64; pad];
+            let n = real_len.min(pad);
+            padded_ids[..n].copy_from_slice(&ids[..n]);
+            padded_mask[..n].fill(1);
+            (padded_ids, padded_mask, vec![0i64; pad])
+        } else {
+            (ids, vec![1i64; real_len], vec![0i64; real_len])
+        };
+        let seq_len = ids.len();
+        let inputs = pack_session_inputs(&session, &ids, &mask, &types, seq_len)?;
+        let outputs = session
+            .model
+            .run(inputs)
+            .map_err(|err| crate::KoraError::invalid(format!("onnx inference: {err}")))?;
+        drop(session);
+        let Some(first) = outputs.into_iter().next() else {
+            return Err(crate::KoraError::invalid("onnx model produced no outputs"));
+        };
+        let mut vector = pool_cls_vector(&first, self.dim)?;
+        if vector.len() != self.dim {
+            return Err(crate::KoraError::invalid(format!(
+                "onnx output dim {} != {}",
+                vector.len(),
+                self.dim
+            )));
+        }
+        crate::embedder::l2_normalize(&mut vector);
+        Ok(vector)
+    }
+}
+
+#[cfg(feature = "onnx")]
+impl Embedder for OnnxEmbedder {
+    fn model_name(&self) -> &str {
+        &self.name
+    }
+
+    fn dim(&self) -> usize {
+        self.dim
+    }
+
+    fn embed(&self, text: &str) -> Vec<f32> {
+        match self.embed_neural(text) {
+            Ok(vector) => vector,
+            Err(err) => {
+                eprintln!("kora-core: onnx embedder inference failed: {err}");
+                vec![0.0; self.dim]
+            }
+        }
+    }
+}
+
+#[cfg(feature = "onnx")]
+fn compile_onnx_session(model_path: &Path, max_seq_len: usize) -> crate::KoraResult<OnnxSession> {
+    let mut errors = Vec::new();
+    match try_compile_session(model_path, Some(max_seq_len)) {
+        Ok(session) => return Ok(session),
+        Err(err) => errors.push(format!("fixed[{max_seq_len}]: {err}")),
+    }
+    match try_compile_session(model_path, None) {
+        Ok(session) => return Ok(session),
+        Err(err) => errors.push(format!("dynamic: {err}")),
+    }
+    Err(crate::KoraError::invalid(format!(
+        "failed to compile onnx embedder: {}",
+        errors.join(" | ")
+    )))
+}
+
+#[cfg(feature = "onnx")]
+fn try_compile_session(
+    model_path: &Path,
+    padded_len: Option<usize>,
+) -> crate::KoraResult<OnnxSession> {
+    use tract_onnx::prelude::*;
+
+    let mut framework = tract_onnx::onnx();
+    framework.use_output_shapes = false;
+    framework.ignore_output_types = true;
+    let mut model = framework
+        .model_for_path(model_path)
+        .map_err(|err| crate::KoraError::invalid(format!("onnx model_for_path: {err}")))?;
+    let slots = inspect_input_slots(&model)?;
+    let n_inputs = model
+        .input_outlets()
+        .map_err(|err| crate::KoraError::invalid(format!("onnx inputs: {err}")))?
+        .len();
+    if let Some(seq) = padded_len {
+        for index in 0..n_inputs {
+            model = model
+                .with_input_fact(
+                    index,
+                    InferenceFact::dt_shape(i64::datum_type(), tvec![1, seq]),
+                )
+                .map_err(|err| {
+                    crate::KoraError::invalid(format!("onnx input fact {index}: {err}"))
+                })?;
+        }
+    } else {
+        let symbol = model.sym("S");
+        for index in 0..n_inputs {
+            model = model
+                .with_input_fact(
+                    index,
+                    InferenceFact::dt_shape(i64::datum_type(), tvec![1.to_dim(), symbol.to_dim()]),
+                )
+                .map_err(|err| {
+                    crate::KoraError::invalid(format!("onnx symbolic input fact {index}: {err}"))
+                })?;
+        }
+    }
+    let typed = match model.into_optimized() {
+        Ok(typed) => typed,
+        Err(opt_err) => {
+            let mut retry = framework
+                .model_for_path(model_path)
+                .map_err(|err| crate::KoraError::invalid(format!("onnx reload: {err}")))?;
+            if let Some(seq) = padded_len {
+                for index in 0..n_inputs {
+                    retry = retry
+                        .with_input_fact(
+                            index,
+                            InferenceFact::dt_shape(i64::datum_type(), tvec![1, seq]),
+                        )
+                        .map_err(|err| {
+                            crate::KoraError::invalid(format!("onnx retry fact {index}: {err}"))
+                        })?;
+                }
+            }
+            retry.into_typed().map_err(|err| {
+                crate::KoraError::invalid(format!(
+                    "onnx into_typed after optimize error ({opt_err}): {err}"
+                ))
+            })?
+        }
+    };
+    let runnable = typed
+        .into_runnable()
+        .map_err(|err| crate::KoraError::invalid(format!("onnx into_runnable: {err}")))?;
+    Ok(OnnxSession {
+        model: runnable,
+        n_inputs,
+        ids_ix: slots.ids_ix,
+        mask_ix: slots.mask_ix,
+        types_ix: slots.types_ix,
+        padded_len,
+    })
+}
+
+#[cfg(feature = "onnx")]
+struct InputSlots {
+    ids_ix: usize,
+    mask_ix: usize,
+    types_ix: Option<usize>,
+}
+
+#[cfg(feature = "onnx")]
+fn inspect_input_slots(
+    model: &tract_onnx::prelude::InferenceModel,
+) -> crate::KoraResult<InputSlots> {
+    let outlets = model
+        .input_outlets()
+        .map_err(|err| crate::KoraError::invalid(format!("onnx input_outlets: {err}")))?;
+    let names: Vec<String> = outlets
+        .iter()
+        .map(|outlet| model.node(outlet.node).name.to_ascii_lowercase())
+        .collect();
+    let find = |needle: &str| names.iter().position(|name| name.contains(needle));
+    let ids_ix = find("input_ids").or_else(|| find("input.1")).unwrap_or(0);
+    let mask_ix = find("attention_mask")
+        .or_else(|| find("input.2"))
+        .unwrap_or(if names.len() > 1 { 1 } else { 0 });
+    let types_ix = find("token_type").or_else(|| {
+        if names.len() >= 3 {
+            Some(names.len() - 1)
+        } else {
+            None
+        }
+    });
+    if names.len() >= 3 && types_ix == Some(ids_ix) {
+        return Ok(InputSlots {
+            ids_ix: 0,
+            mask_ix: 1.min(names.len().saturating_sub(1)),
+            types_ix: Some(2.min(names.len().saturating_sub(1))),
+        });
+    }
+    Ok(InputSlots {
+        ids_ix,
+        mask_ix,
+        types_ix,
+    })
+}
+
+#[cfg(feature = "onnx")]
+fn pack_session_inputs(
+    session: &OnnxSession,
+    ids: &[i64],
+    mask: &[i64],
+    types: &[i64],
+    seq_len: usize,
+) -> crate::KoraResult<tract_onnx::prelude::TVec<tract_onnx::prelude::TValue>> {
+    use tract_onnx::prelude::*;
+
+    let id_tensor = i64_row_tensor(ids, seq_len)?;
+    let mask_tensor = i64_row_tensor(mask, seq_len)?;
+    let type_tensor = i64_row_tensor(types, seq_len)?;
+    let mut slots: Vec<Option<TValue>> = (0..session.n_inputs).map(|_| None).collect();
+    if session.ids_ix >= session.n_inputs
+        || session.mask_ix >= session.n_inputs
+        || session.types_ix.is_some_and(|ix| ix >= session.n_inputs)
+    {
+        return Err(crate::KoraError::invalid("onnx input index out of range"));
+    }
+    slots[session.ids_ix] = Some(id_tensor.into_tvalue());
+    slots[session.mask_ix] = Some(mask_tensor.into_tvalue());
+    if let Some(ix) = session.types_ix {
+        slots[ix] = Some(type_tensor.into_tvalue());
+    }
+    let packed: TVec<TValue> = slots.into_iter().flatten().collect();
+    if packed.len() != session.n_inputs {
+        return Err(crate::KoraError::invalid(format!(
+            "onnx expected {} inputs, packed {}",
+            session.n_inputs,
+            packed.len()
+        )));
+    }
+    Ok(packed)
+}
+
+#[cfg(feature = "onnx")]
+fn i64_row_tensor(
+    values: &[i64],
+    seq_len: usize,
+) -> crate::KoraResult<tract_onnx::prelude::Tensor> {
+    use tract_onnx::prelude::*;
+
+    if values.len() != seq_len {
+        return Err(crate::KoraError::invalid("onnx tensor length mismatch"));
+    }
+    Tensor::from_shape(&[1, seq_len], values)
+        .map_err(|err| crate::KoraError::invalid(format!("onnx tensor: {err}")))
+}
+
+#[cfg(feature = "onnx")]
+fn pool_cls_vector(
+    output: &tract_onnx::prelude::TValue,
+    dim: usize,
+) -> crate::KoraResult<Vec<f32>> {
+    let view = output
+        .to_array_view::<f32>()
+        .map_err(|err| crate::KoraError::invalid(format!("onnx output view: {err}")))?;
+    let shape = view.shape();
+    let vector = match *shape {
+        [1, 1, hidden] | [1, hidden] => view.iter().copied().take(hidden).collect(),
+        [1, _seq, hidden] => (0..hidden).map(|index| view[[0, 0, index]]).collect(),
+        [_seq, hidden] => (0..hidden).map(|index| view[[0, index]]).collect(),
+        [hidden] => view.iter().copied().take(hidden).collect(),
+        _ if shape.last() == Some(&dim) && shape.len() == 3 => {
+            (0..dim).map(|index| view[[0, 0, index]]).collect()
+        }
+        _ => {
+            return Err(crate::KoraError::invalid(format!(
+                "unexpected onnx output shape {shape:?}"
+            )));
+        }
+    };
+    Ok(vector)
 }
 
 fn json_usize(value: &serde_json::Value, keys: &[&str]) -> Option<usize> {
@@ -371,7 +710,7 @@ fn basic_tokens(text: &str) -> Vec<String> {
             flush_basic(&mut current, &mut tokens);
             tokens.push(ch.to_string());
         } else {
-            current.push(ch.to_ascii_lowercase());
+            current.push(ch);
         }
     }
     flush_basic(&mut current, &mut tokens);
@@ -422,7 +761,7 @@ mod tests {
     }
 
     #[test]
-    fn detects_and_validates_model_config_then_falls_back_without_onnx_runtime() {
+    fn detects_and_validates_model_config_then_falls_back_on_invalid_onnx() {
         let dir = TempDir::new().unwrap();
         write_embedder_files(dir.path(), 384, sample_vocab());
         let paths = KoraPaths::from_root(dir.path());
@@ -434,11 +773,20 @@ mod tests {
         let tokenizer = WordPieceTokenizer::load(&config.vocab_path).unwrap();
         assert!(tokenizer.len() >= 8);
         assert_eq!(tokenizer.encode("hello world"), vec!["hello", "world"]);
+        let specials = tokenizer.encode_with_specials("hello", 8);
+        assert_eq!(
+            specials.first().copied(),
+            Some(i64::from(tokenizer.id("[CLS]")))
+        );
+        assert_eq!(
+            specials.last().copied(),
+            Some(i64::from(tokenizer.id("[SEP]")))
+        );
         let embedder = auto_embedder(&paths);
         assert_eq!(
             embedder.model_name(),
             LocalBilingualEmbedder::MODEL,
-            "missing ONNX runtime must not change the default embedder"
+            "invalid ONNX weights must fall back to the hash embedder"
         );
     }
 

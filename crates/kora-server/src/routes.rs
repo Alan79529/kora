@@ -9,10 +9,10 @@ use axum::http::StatusCode;
 use axum::routing::{delete, get, post};
 use axum::Router;
 use kora_core::{
-    CreateMemoryInput, DomainGlossary, FolderImportReport, GlossaryEntry, GraphNeighborhood,
-    GraphRebuildReport, GraphSnapshot, InboxItem, KoraError, KoraStatus, MemoryBriefing, MemoryHit,
-    MemoryRecord, NoteDetail, NoteInput, NoteRecord, ProposeMemoryInput, SearchHit, SearchMode,
-    SearchQuery, SpaceSummary,
+    CreateMemoryInput, DomainGlossary, EmbeddingReindexReport, FolderImportReport, GlossaryEntry,
+    GraphNeighborhood, GraphRebuildReport, GraphSnapshot, InboxItem, KoraError, KoraStatus,
+    MemoryBriefing, MemoryHit, MemoryRecord, NoteDetail, NoteInput, NoteRecord, ProposeMemoryInput,
+    SearchHit, SearchMode, SearchQuery, SpaceSummary,
 };
 use serde::{Deserialize, Serialize};
 
@@ -30,6 +30,7 @@ pub(crate) fn router() -> Router<AppState> {
         .route("/v1/notes", get(list_notes).post(create_note))
         .route("/v1/notes/import", post(import_note))
         .route("/v1/notes/import-folder", post(import_folder))
+        .route("/v1/notes/clip-url", post(clip_url))
         .route(
             "/v1/notes/{id}",
             get(get_note).put(update_note).delete(delete_note),
@@ -47,6 +48,7 @@ pub(crate) fn router() -> Router<AppState> {
         .route("/v1/graph", get(graph))
         .route("/v1/graph/rebuild", post(rebuild_graph))
         .route("/v1/graph/neighbors", get(graph_neighbors))
+        .route("/v1/embeddings/reindex", post(reindex_embeddings))
         .route("/v1/asr/config", get(get_asr_config).put(put_asr_config))
 }
 
@@ -180,6 +182,63 @@ async fn import_note(
     })
     .await?;
     Ok((StatusCode::CREATED, Json(detail)))
+}
+
+async fn clip_url(
+    State(state): State<AppState>,
+    body: Result<Json<ClipUrlBody>, JsonRejection>,
+) -> Result<(StatusCode, Json<ClipUrlResponse>), ApiError> {
+    let body = json_body(body)?;
+    let url = crate::clipper::validate_http_url(&body.url).map_err(ApiError::bad_request)?;
+    let html = crate::clipper::fetch_html(&state.http, &url).await?;
+    let date = crate::clipper::today_utc();
+    let parse_url = url.clone();
+    let clipped =
+        tokio::task::spawn_blocking(move || crate::clipper::html_to_note(&html, &parse_url, &date))
+            .await
+            .map_err(|err| ApiError::internal(format!("clip parse failed: {err}")))?;
+    let title = blank_owned(body.title).unwrap_or(clipped.title);
+    let space = blank_owned(body.space).unwrap_or_else(|| "general".to_string());
+    let mut tags = vec!["web-clip".to_string()];
+    for tag in body.tags {
+        let tag = tag.trim();
+        if tag.is_empty() {
+            continue;
+        }
+        if !tags.iter().any(|existing| existing == tag) {
+            tags.push(tag.to_string());
+        }
+    }
+    let input = NoteInput {
+        title: title.clone(),
+        body: clipped.markdown,
+        space,
+        tags,
+        source: url.clone(),
+    };
+    let note = block(move || {
+        let record = state.engine.create_note(&input)?;
+        state.engine.get_note(&record.id)
+    })
+    .await?;
+    let char_count = usize::try_from(note.meta.char_count.max(0)).unwrap_or(0);
+    Ok((
+        StatusCode::CREATED,
+        Json(ClipUrlResponse {
+            note,
+            url,
+            title,
+            char_count,
+        }),
+    ))
+}
+
+async fn reindex_embeddings(
+    State(state): State<AppState>,
+) -> Result<Json<EmbeddingReindexReport>, ApiError> {
+    Ok(Json(
+        block(move || state.engine.reindex_embeddings()).await?,
+    ))
 }
 
 async fn import_folder(
@@ -582,6 +641,25 @@ struct ImportFolderBody {
     space: Option<String>,
     #[serde(default)]
     max_files: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ClipUrlBody {
+    url: String,
+    #[serde(default)]
+    space: Option<String>,
+    #[serde(default)]
+    tags: Vec<String>,
+    #[serde(default)]
+    title: Option<String>,
+}
+
+#[derive(Serialize)]
+struct ClipUrlResponse {
+    note: NoteDetail,
+    url: String,
+    title: String,
+    char_count: usize,
 }
 
 #[derive(Debug, Deserialize)]

@@ -214,7 +214,7 @@ async fn health_notes_search_and_import() {
 
     let (status, health) = get_json(app, "/health").await;
     assert_eq!(status, StatusCode::OK, "{health}");
-    assert_eq!(health["version"], "0.4.0");
+    assert_eq!(health["version"], "0.5.0");
     assert_eq!(health["asr_server_url"], "http://127.0.0.1:9");
     assert_eq!(health["asr_ws_url"], "ws://127.0.0.1:9/v1/audio/stream");
     assert_eq!(health["note_count"], 0);
@@ -958,7 +958,7 @@ async fn asr_config_rebuild_graph_and_note_snapshot() {
     assert_eq!(status, StatusCode::OK, "{health}");
     assert_eq!(health["asr_server_url"], "http://127.0.0.1:9001");
     assert_eq!(health["asr_ws_url"], "ws://127.0.0.1:9001/v1/audio/stream");
-    assert_eq!(health["version"], "0.4.0");
+    assert_eq!(health["version"], "0.5.0");
 
     let persisted = std::fs::read_to_string(home.path().join("asr_config.json")).expect("asr json");
     assert!(persisted.contains("http://127.0.0.1:9001"), "{persisted}");
@@ -1019,4 +1019,151 @@ async fn asr_config_rebuild_graph_and_note_snapshot() {
             .any(|edge| edge["relation"] == "mentions"),
         "{graph}"
     );
+}
+
+const CLIP_HTML: &str = r#"<html>
+<head>
+<title>UAV Energy Paper</title>
+<meta property="og:title" content="OG UAV">
+<script>evilTokenShouldVanish()</script>
+<style>.x{color:red}</style>
+</head>
+<body>
+<nav>Home nav chrome</nav>
+<header>Site header chrome</header>
+<article>
+<h1>UAV Energy Paper</h1>
+<p>CLIPONLYTOKEN trajectory optimization for drones.</p>
+<pre><code>fn clip_main() {}</code></pre>
+<p>Read the <a href="https://example.com/uav">source paper</a>.</p>
+<ul><li>energy</li></ul>
+</article>
+<footer>copyright chrome</footer>
+</body>
+</html>"#;
+
+async fn spawn_mock_html() -> String {
+    let app = Router::new().route(
+        "/paper",
+        get(|| async {
+            (
+                [(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")],
+                CLIP_HTML,
+            )
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock html");
+    let port = listener.local_addr().expect("html addr").port();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.expect("mock html");
+    });
+    format!("http://127.0.0.1:{port}")
+}
+
+#[tokio::test]
+async fn clip_url_strips_chrome_and_note_is_searchable() {
+    let html_base = spawn_mock_html().await;
+    let harness = harness("http://127.0.0.1:9");
+    let app = &harness.app;
+    let url = format!("{html_base}/paper");
+
+    let (status, bad) = send_json(
+        app,
+        "POST",
+        "/v1/notes/clip-url",
+        json!({"url": "ftp://example.com"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+
+    let (status, clipped) = send_json(
+        app,
+        "POST",
+        "/v1/notes/clip-url",
+        json!({
+            "url": url,
+            "space": "uav-mec-rl",
+            "tags": ["uav"]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{clipped}");
+    assert_eq!(clipped["url"], url);
+    assert_eq!(clipped["title"], "UAV Energy Paper");
+    assert!(clipped["char_count"].as_u64().unwrap() > 20, "{clipped}");
+    let body = clipped["note"]["body"].as_str().unwrap();
+    assert!(body.contains(&format!("> Source: {url}")), "{body}");
+    assert!(body.contains("> Clipped:"), "{body}");
+    assert!(body.contains("# UAV Energy Paper"), "{body}");
+    assert!(body.contains("CLIPONLYTOKEN"), "{body}");
+    assert!(body.contains("```"), "{body}");
+    assert!(body.contains("fn clip_main() {}"), "{body}");
+    assert!(
+        body.contains("[source paper](https://example.com/uav)"),
+        "{body}"
+    );
+    assert!(!body.contains("evilTokenShouldVanish"), "{body}");
+    assert!(!body.contains("Home nav chrome"), "{body}");
+    assert!(!body.contains("copyright chrome"), "{body}");
+    assert_eq!(clipped["note"]["meta"]["source"], url);
+    assert_eq!(clipped["note"]["meta"]["space"], "uav-mec-rl");
+    let tags = clipped["note"]["meta"]["tags"].as_array().unwrap();
+    assert!(tags.iter().any(|tag| tag == "web-clip"), "{clipped}");
+    assert!(tags.iter().any(|tag| tag == "uav"), "{clipped}");
+
+    let (status, found) = get_json(app, "/v1/search?q=CLIPONLYTOKEN&mode=hybrid&limit=10").await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    assert!(
+        found["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|hit| hit["title"] == "UAV Energy Paper"),
+        "{found}"
+    );
+}
+
+#[tokio::test]
+async fn embeddings_reindex_rewrites_vectors() {
+    let harness = harness("http://127.0.0.1:9");
+    let app = &harness.app;
+    let (status, created) = send_json(
+        app,
+        "POST",
+        "/v1/notes",
+        note(
+            "Reindex Target",
+            "ZXCVBN reindex token lives here.",
+            "general",
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let (status, memory) = send_json(
+        app,
+        "POST",
+        "/v1/memories",
+        json!({
+            "text": "ZXCVBN memory for reindex",
+            "kind": "fact",
+            "space": "general"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{memory}");
+
+    let (status, report) = send_json(app, "POST", "/v1/embeddings/reindex", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    assert!(
+        report["chunks_reindexed"].as_u64().unwrap() >= 1,
+        "{report}"
+    );
+    assert!(
+        report["memories_reindexed"].as_u64().unwrap() >= 1,
+        "{report}"
+    );
+    assert_eq!(report["dim"], 384);
+    assert_eq!(report["embedder_model"], "local-bilingual-hash-384");
 }
