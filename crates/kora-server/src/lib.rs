@@ -9,7 +9,7 @@ mod routes;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::extract::{DefaultBodyLimit, Multipart};
@@ -22,7 +22,37 @@ use serde_json::json;
 use tower_http::cors::CorsLayer;
 
 /// HTTP API version reported by `GET /health`.
-pub const SERVER_VERSION: &str = "0.2.0";
+pub const SERVER_VERSION: &str = "0.4.0";
+
+/// Live, process-wide whisper-cs-asr base URL.
+#[derive(Clone)]
+pub struct AsrUrlHandle {
+    inner: Arc<RwLock<String>>,
+}
+
+impl AsrUrlHandle {
+    fn new(url: String) -> Self {
+        Self {
+            inner: Arc::new(RwLock::new(url)),
+        }
+    }
+
+    /// Current ASR HTTP base URL (no trailing slash).
+    pub fn get(&self) -> String {
+        self.inner
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Replace the in-memory ASR HTTP base URL.
+    pub fn set(&self, url: String) {
+        *self
+            .inner
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = url;
+    }
+}
 
 const MAX_UPLOAD_BYTES: usize = 128 * 1024 * 1024;
 
@@ -55,12 +85,25 @@ impl ServerConfig {
 #[derive(Clone)]
 pub(crate) struct AppState {
     pub(crate) engine: Arc<KoraEngine>,
+    #[allow(dead_code)]
     pub(crate) config: ServerConfig,
     pub(crate) http: reqwest::Client,
+    pub(crate) asr_url: AsrUrlHandle,
+    pub(crate) kora_home: PathBuf,
 }
 
 /// Build the HTTP router used by `kora-server` and the Tauri desktop app.
 pub fn build_router(engine: Arc<KoraEngine>, config: ServerConfig) -> Router {
+    build_router_with_asr_handle(engine, config).0
+}
+
+/// Build the router and return the live ASR URL handle for in-process updates.
+pub fn build_router_with_asr_handle(
+    engine: Arc<KoraEngine>,
+    config: ServerConfig,
+) -> (Router, AsrUrlHandle) {
+    let kora_home = engine.kora_home().to_path_buf();
+    let asr_url = AsrUrlHandle::new(initial_asr_url(&kora_home, &config));
     let http = reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(3))
         .timeout(std::time::Duration::from_secs(120))
@@ -72,25 +115,28 @@ pub fn build_router(engine: Arc<KoraEngine>, config: ServerConfig) -> Router {
         engine,
         config,
         http,
+        asr_url: asr_url.clone(),
+        kora_home,
     };
-    Router::new()
+    let router = Router::new()
         .merge(routes::router())
         .merge(asr_bridge::router())
         .fallback(routes::not_found)
         .layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES))
         .layer(CorsLayer::permissive())
-        .with_state(state)
+        .with_state(state);
+    (router, asr_url)
 }
 
 /// Bind `config.host:config.port` and serve until Ctrl-C.
 pub async fn serve(engine: Arc<KoraEngine>, config: ServerConfig) -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind((config.host.as_str(), config.port)).await?;
     let local = listener.local_addr()?;
+    let (app, asr_url) = build_router_with_asr_handle(engine, config);
     eprintln!(
         "kora-server listening on http://{local} (asr {})",
-        config.asr_server_url
+        asr_url.get()
     );
-    let app = build_router(engine, config);
     axum::serve(listener, app)
         .with_graceful_shutdown(async {
             if let Err(err) = tokio::signal::ctrl_c().await {
@@ -258,6 +304,72 @@ pub(crate) fn blank_ref(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|item| !item.is_empty())
 }
 
+pub(crate) fn live_asr_url(state: &AppState) -> String {
+    state.asr_url.get()
+}
+
+pub(crate) fn persist_asr_url(kora_home: &Path, url: &str) -> Result<(), ApiError> {
+    let path = kora_home.join("asr_config.json");
+    let body = serde_json::json!({ "asr_server_url": url });
+    let bytes = serde_json::to_vec_pretty(&body)
+        .map_err(|err| ApiError::internal(format!("failed to encode asr config: {err}")))?;
+    let tmp = kora_home.join(format!("asr_config.{}.tmp", std::process::id()));
+    std::fs::write(&tmp, &bytes)
+        .map_err(|err| ApiError::internal(format!("failed to write asr config: {err}")))?;
+    if let Err(err) = std::fs::rename(&tmp, &path) {
+        let fallback = std::fs::write(&path, &bytes);
+        let _ = std::fs::remove_file(&tmp);
+        fallback.map_err(|write_err| {
+            ApiError::internal(format!(
+                "failed to write asr config (rename {err}; write {write_err})"
+            ))
+        })?;
+    }
+    Ok(())
+}
+
+pub(crate) fn normalize_asr_url(raw: &str) -> Result<String, ApiError> {
+    let trimmed = raw.trim().trim_end_matches('/').to_string();
+    let lower = trimmed.to_ascii_lowercase();
+    if (lower.starts_with("http://") && trimmed.len() > "http://".len())
+        || (lower.starts_with("https://") && trimmed.len() > "https://".len())
+    {
+        Ok(trimmed)
+    } else {
+        Err(ApiError::bad_request(
+            "asr_server_url must start with http:// or https://",
+        ))
+    }
+}
+
+fn initial_asr_url(kora_home: &Path, config: &ServerConfig) -> String {
+    if asr_env_explicit() {
+        return trim_asr_url(&config.asr_server_url);
+    }
+    if let Some(url) = load_persisted_asr_url(kora_home) {
+        return url;
+    }
+    trim_asr_url(&config.asr_server_url)
+}
+
+fn asr_env_explicit() -> bool {
+    std::env::var("ASR_SERVER_URL")
+        .map(|value| !value.trim().is_empty())
+        .unwrap_or(false)
+}
+
+fn load_persisted_asr_url(kora_home: &Path) -> Option<String> {
+    let path = kora_home.join("asr_config.json");
+    let bytes = std::fs::read(path).ok()?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let url = value.get("asr_server_url")?.as_str()?;
+    normalize_asr_url(url).ok()
+}
+
+fn trim_asr_url(url: &str) -> String {
+    normalize_asr_url(url).unwrap_or_else(|_| url.trim().trim_end_matches('/').to_string())
+}
+
 /// Derive `ws://host:port/v1/audio/stream` from `ASR_SERVER_URL`.
 pub(crate) fn asr_websocket_url(asr_server_url: &str) -> String {
     let trimmed = asr_server_url.trim();
@@ -375,5 +487,16 @@ mod tests {
             "wss://127.0.0.1:8000/v1/audio/stream"
         );
         assert_eq!(asr_websocket_url(""), "ws://127.0.0.1:8000/v1/audio/stream");
+    }
+
+    #[test]
+    fn normalize_asr_url_requires_http_scheme() {
+        assert_eq!(
+            normalize_asr_url("http://127.0.0.1:8000/").unwrap(),
+            "http://127.0.0.1:8000"
+        );
+        assert!(normalize_asr_url("ftp://127.0.0.1:8000").is_err());
+        assert!(normalize_asr_url("not-a-url").is_err());
+        assert!(normalize_asr_url("").is_err());
     }
 }

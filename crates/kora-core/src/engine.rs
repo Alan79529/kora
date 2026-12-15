@@ -8,8 +8,9 @@ use rusqlite::Connection;
 use crate::embedder::Embedder;
 use crate::glossary::{export_domain_glossary, DomainGlossary};
 use crate::graph::{
-    graph_neighbors, graph_snapshot, sync_document_graph, sync_memory_graph, unlink_target,
-    GraphNeighborhood, GraphSnapshot,
+    graph_neighbors, graph_snapshot_with_options as snapshot_with_options,
+    rebuild_graph as rebuild_graph_store, sync_document_graph, sync_memory_graph, unlink_target,
+    GraphNeighborhood, GraphRebuildReport, GraphSnapshot, GraphSnapshotOptions,
 };
 use crate::memory::{
     approve_inbox_item, compile_briefing, create_memory, delete_memory, find_conflict_candidates,
@@ -318,8 +319,37 @@ impl KoraEngine {
         space: Option<&str>,
         max_nodes: usize,
     ) -> KoraResult<GraphSnapshot> {
+        self.graph_snapshot_with_options(space, max_nodes, false, 1, None)
+    }
+
+    pub fn graph_snapshot_with_options(
+        &self,
+        space: Option<&str>,
+        max_nodes: usize,
+        include_notes: bool,
+        min_mentions: i64,
+        kinds: Option<&[String]>,
+    ) -> KoraResult<GraphSnapshot> {
         let conn = self.lock()?;
-        graph_snapshot(&conn, space, max_nodes)
+        snapshot_with_options(
+            &conn,
+            GraphSnapshotOptions {
+                space,
+                max_nodes,
+                include_notes,
+                min_mentions,
+                kinds,
+            },
+        )
+    }
+
+    pub fn rebuild_graph(&self) -> KoraResult<GraphRebuildReport> {
+        let conn = self.lock()?;
+        rebuild_graph_store(&conn, &self.paths)
+    }
+
+    pub fn kora_home(&self) -> &Path {
+        &self.paths.root
     }
 
     pub fn graph_neighbors(

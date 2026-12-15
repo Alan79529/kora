@@ -7,11 +7,12 @@ use rusqlite::{params, params_from_iter, Connection};
 use sha2::{Digest, Sha256};
 
 use crate::db::with_immediate_tx;
+use crate::paths::KoraPaths;
 use crate::tokenizer::is_cjk_han;
-use crate::vault::{extract_inline_tags, extract_wikilinks};
+use crate::vault::{extract_inline_tags, extract_wikilinks, get_note};
 use crate::{KoraError, KoraResult};
 
-const MAX_ENTITIES_PER_TARGET: usize = 16;
+const MAX_ENTITIES_PER_TARGET: usize = 10;
 
 const STOPWORDS: &[&str] = &[
     "a", "about", "above", "across", "after", "again", "all", "also", "among", "an", "and", "any",
@@ -24,6 +25,164 @@ const STOPWORDS: &[&str] = &[
     "this", "those", "through", "to", "too", "under", "until", "up", "use", "used", "using",
     "very", "via", "was", "we", "were", "what", "when", "where", "which", "while", "who", "whom",
     "why", "will", "with", "within", "without", "would", "you", "your",
+];
+
+const NOISE_STOPWORDS: &[&str] = &[
+    "alpine",
+    "args",
+    "async",
+    "await",
+    "base",
+    "bash",
+    "bat",
+    "bin",
+    "branch",
+    "celery",
+    "check",
+    "class",
+    "client",
+    "code",
+    "conf",
+    "config",
+    "const",
+    "control",
+    "css",
+    "ctrl",
+    "data",
+    "date",
+    "db",
+    "debug",
+    "default",
+    "delete",
+    "deploy",
+    "desktop",
+    "developer",
+    "docs",
+    "draft",
+    "edge",
+    "entry",
+    "env",
+    "error",
+    "export",
+    "extractor",
+    "false",
+    "file",
+    "files",
+    "final",
+    "fixme",
+    "folders",
+    "func",
+    "functions",
+    "get",
+    "html",
+    "http",
+    "https",
+    "id",
+    "impl",
+    "import",
+    "info",
+    "init",
+    "item",
+    "json",
+    "lib",
+    "list",
+    "main",
+    "manager",
+    "mod",
+    "module",
+    "na",
+    "name",
+    "node",
+    "none",
+    "notes",
+    "null",
+    "number",
+    "object",
+    "ok",
+    "option",
+    "parser",
+    "path",
+    "pkg",
+    "post",
+    "private",
+    "proc",
+    "public",
+    "put",
+    "query",
+    "redis",
+    "result",
+    "return",
+    "router",
+    "run",
+    "server",
+    "service",
+    "session",
+    "sop",
+    "spec",
+    "src",
+    "static",
+    "status",
+    "string",
+    "struct",
+    "temp",
+    "test",
+    "tests",
+    "text",
+    "time",
+    "tmp",
+    "todo",
+    "toml",
+    "true",
+    "type",
+    "uri",
+    "url",
+    "user",
+    "util",
+    "v1",
+    "v2",
+    "v3",
+    "warn",
+    "xml",
+    "xx",
+    "yaml",
+];
+
+const PRESERVE_TERMS: &[&str] = &[
+    "agent",
+    "aoi",
+    "api",
+    "bm25",
+    "cli",
+    "cuda",
+    "cursor",
+    "docker",
+    "dpo",
+    "gpu",
+    "graph",
+    "grpo",
+    "kora",
+    "kubernetes",
+    "llm",
+    "lora",
+    "mappo",
+    "matd3",
+    "mcp",
+    "mec",
+    "memory",
+    "multi-uav",
+    "onnx",
+    "pytorch",
+    "qwen",
+    "rag",
+    "rrf",
+    "rtx",
+    "rust",
+    "sdk",
+    "sft",
+    "sqlite",
+    "tauri",
+    "transformer",
+    "whisper",
 ];
 
 /// One graph node and the notes or memories that mention it.
@@ -54,6 +213,37 @@ pub struct GraphSnapshot {
     pub edges: Vec<GraphEdge>,
 }
 
+/// Counts after a full graph rebuild from notes and active memories.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct GraphRebuildReport {
+    pub notes_indexed: usize,
+    pub memories_indexed: usize,
+    pub entity_count: usize,
+    pub edge_count: usize,
+}
+
+/// Filters for [`graph_snapshot_with_options`].
+#[derive(Debug, Clone, Copy)]
+pub struct GraphSnapshotOptions<'a> {
+    pub space: Option<&'a str>,
+    pub max_nodes: usize,
+    pub include_notes: bool,
+    pub min_mentions: i64,
+    pub kinds: Option<&'a [String]>,
+}
+
+impl Default for GraphSnapshotOptions<'_> {
+    fn default() -> Self {
+        Self {
+            space: None,
+            max_nodes: 120,
+            include_notes: false,
+            min_mentions: 1,
+            kinds: None,
+        }
+    }
+}
+
 /// Neighborhood around one matched entity.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct GraphNeighborhood {
@@ -80,6 +270,12 @@ struct EntityRow {
     mention_count: i64,
 }
 
+struct NoteRow {
+    id: String,
+    title: String,
+    space: String,
+}
+
 type MentionMap = HashMap<String, (Vec<String>, Vec<String>)>;
 
 /// Extract wikilinks, tags, technical terms, and short CJK spans.
@@ -90,8 +286,10 @@ pub fn extract_entities(
 ) -> Vec<(String, String)> {
     let mut found: HashMap<String, Candidate> = HashMap::new();
     let mut next_index = 0usize;
-    scan_terms(text, &mut found, &mut next_index);
-    scan_cjk(text, &mut found, &mut next_index);
+    let prose = strip_non_prose(text);
+    let link_source = strip_inline_code(&strip_yaml_and_fences(text));
+    scan_terms(&prose, &mut found, &mut next_index);
+    scan_cjk(&prose, &mut found, &mut next_index);
     for tag in tags {
         consider(
             &mut found,
@@ -102,7 +300,7 @@ pub fn extract_entities(
             &mut next_index,
         );
     }
-    for tag in extract_inline_tags(text) {
+    for tag in extract_inline_tags(&link_source) {
         consider(&mut found, &tag, "tag", 1, next_index, &mut next_index);
     }
     for link in wikilinks {
@@ -115,7 +313,7 @@ pub fn extract_entities(
             &mut next_index,
         );
     }
-    for link in extract_wikilinks(text) {
+    for link in extract_wikilinks(&link_source) {
         consider(
             &mut found,
             &link,
@@ -172,21 +370,159 @@ pub fn graph_snapshot(
     space: Option<&str>,
     max_nodes: usize,
 ) -> KoraResult<GraphSnapshot> {
-    if max_nodes == 0 {
+    graph_snapshot_with_options(
+        conn,
+        GraphSnapshotOptions {
+            space,
+            max_nodes,
+            include_notes: false,
+            min_mentions: 1,
+            kinds: None,
+        },
+    )
+}
+
+/// Snapshot with optional note nodes, mention floor, and kind filters.
+pub fn graph_snapshot_with_options(
+    conn: &Connection,
+    options: GraphSnapshotOptions<'_>,
+) -> KoraResult<GraphSnapshot> {
+    if options.max_nodes == 0 {
         return Ok(GraphSnapshot {
             nodes: Vec::new(),
             edges: Vec::new(),
         });
     }
-    let entities = load_snapshot_entities(conn, space, max_nodes)?;
+    let min_mentions = options.min_mentions.max(1);
+    let kinds = options.kinds.filter(|list| !list.is_empty());
+    let include_notes = options.include_notes
+        || kinds
+            .map(|list| list.iter().any(|kind| kind.eq_ignore_ascii_case("note")))
+            .unwrap_or(false);
+    let entity_kinds: Option<Vec<String>> = kinds.map(|list| {
+        list.iter()
+            .filter(|kind| !kind.eq_ignore_ascii_case("note"))
+            .map(|kind| kind.to_ascii_lowercase())
+            .collect()
+    });
+    let notes = if include_notes {
+        load_snapshot_notes(conn, options.space, (options.max_nodes / 2).max(1))?
+    } else {
+        Vec::new()
+    };
+    let remaining = options.max_nodes.saturating_sub(notes.len());
+    let entities = load_snapshot_entities(
+        conn,
+        options.space,
+        remaining,
+        min_mentions,
+        entity_kinds.as_deref(),
+    )?;
     let ids: Vec<String> = entities.iter().map(|entity| entity.id.clone()).collect();
+    let included: HashSet<&str> = ids.iter().map(String::as_str).collect();
     let mentions = load_mentions_for(conn, &ids)?;
-    let nodes = entities
-        .iter()
-        .map(|entity| node_from_mentions(entity, &mentions))
-        .collect();
-    let edges = load_internal_edges(conn, &ids)?;
+    let doc_ids: Vec<String> = notes.iter().map(|note| note.id.clone()).collect();
+    let doc_mentions = load_doc_entity_ids(conn, &doc_ids)?;
+    let mut nodes = Vec::new();
+    let mut edges = Vec::new();
+    for note in &notes {
+        let note_id = format!("note:{}", note.id);
+        let linked = doc_mentions.get(&note.id).map(Vec::as_slice).unwrap_or(&[]);
+        let mut mention_edges = 0_i64;
+        for entity_id in linked {
+            if included.contains(entity_id.as_str()) {
+                edges.push(GraphEdge {
+                    src_id: note_id.clone(),
+                    dst_id: entity_id.clone(),
+                    relation: "mentions".to_string(),
+                    weight: 1.0,
+                });
+                mention_edges += 1;
+            }
+        }
+        nodes.push(GraphNode {
+            id: note_id,
+            name: note.title.clone(),
+            kind: "note".to_string(),
+            space: note.space.clone(),
+            mention_count: mention_edges,
+            doc_ids: vec![note.id.clone()],
+            memory_ids: Vec::new(),
+        });
+    }
+    nodes.extend(
+        entities
+            .iter()
+            .map(|entity| node_from_mentions(entity, &mentions)),
+    );
+    edges.extend(load_internal_edges(conn, &ids)?);
     Ok(GraphSnapshot { nodes, edges })
+}
+
+/// Clear the graph and re-index every stored note plus every active memory.
+pub fn rebuild_graph(conn: &Connection, paths: &KoraPaths) -> KoraResult<GraphRebuildReport> {
+    let doc_ids = {
+        let mut stmt = conn.prepare("SELECT id FROM documents ORDER BY id ASC")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+    let mut docs = Vec::new();
+    for id in &doc_ids {
+        let detail = get_note(conn, paths, id)?;
+        let mut tags = detail.meta.tags;
+        for tag in extract_inline_tags(&detail.body) {
+            if !tags.iter().any(|existing| existing == &tag) {
+                tags.push(tag);
+            }
+        }
+        let corpus = if detail.meta.title.trim().is_empty() {
+            detail.body
+        } else {
+            format!("{}\n{}", detail.meta.title, detail.body)
+        };
+        docs.push((
+            detail.meta.id,
+            detail.meta.space,
+            corpus,
+            tags,
+            detail.wikilinks,
+        ));
+    }
+    let memories = {
+        let mut stmt = conn.prepare(
+            "SELECT id, space, text FROM memories WHERE status = 'active' ORDER BY id ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+
+    with_immediate_tx(conn, |tx| {
+        tx.execute("DELETE FROM edges", [])?;
+        tx.execute("DELETE FROM entity_mentions", [])?;
+        tx.execute("DELETE FROM entities", [])?;
+        for (id, space, corpus, tags, wikilinks) in &docs {
+            index_target(tx, "doc", id, space, corpus, tags, wikilinks)?;
+        }
+        for (id, space, text) in &memories {
+            index_target(tx, "memory", id, space, text, &[], &[])?;
+        }
+        Ok(())
+    })?;
+
+    let entity_count = count_rows(conn, "SELECT COUNT(*) FROM entities")?;
+    let edge_count = count_rows(conn, "SELECT COUNT(*) FROM edges")?;
+    Ok(GraphRebuildReport {
+        notes_indexed: docs.len(),
+        memories_indexed: memories.len(),
+        entity_count,
+        edge_count,
+    })
 }
 
 /// 1-hop or 2-hop traversal from a case-insensitive name or substring match.
@@ -269,30 +605,42 @@ fn sync_target(
     tags: &[String],
     wikilinks: &[String],
 ) -> KoraResult<usize> {
+    with_immediate_tx(conn, |tx| {
+        index_target(tx, target_kind, target_id, space, text, tags, wikilinks)
+    })
+}
+
+fn index_target(
+    conn: &Connection,
+    target_kind: &str,
+    target_id: &str,
+    space: &str,
+    text: &str,
+    tags: &[String],
+    wikilinks: &[String],
+) -> KoraResult<usize> {
     let mut extracted = extract_entities(text, tags, wikilinks);
     extracted.truncate(MAX_ENTITIES_PER_TARGET);
     let space = space_or_general(space).to_string();
-    with_immediate_tx(conn, |tx| {
-        let mut affected = mention_ids(tx, target_kind, target_id)?;
-        remove_target_rows(tx, target_kind, target_id)?;
-        for (name, kind) in &extracted {
-            let entity_id = upsert_entity(tx, name, kind, &space)?;
-            tx.execute(
-                "INSERT OR IGNORE INTO entity_mentions (entity_id, target_kind, target_id)
-                 VALUES (?1, ?2, ?3)",
-                params![entity_id, target_kind, target_id],
-            )?;
+    let mut affected = mention_ids(conn, target_kind, target_id)?;
+    remove_target_rows(conn, target_kind, target_id)?;
+    for (name, kind) in &extracted {
+        let entity_id = upsert_entity(conn, name, kind, &space)?;
+        conn.execute(
+            "INSERT OR IGNORE INTO entity_mentions (entity_id, target_kind, target_id)
+             VALUES (?1, ?2, ?3)",
+            params![entity_id, target_kind, target_id],
+        )?;
+    }
+    let ids = mention_ids(conn, target_kind, target_id)?;
+    for id in &ids {
+        if !affected.iter().any(|existing| existing == id) {
+            affected.push(id.clone());
         }
-        let ids = mention_ids(tx, target_kind, target_id)?;
-        for id in &ids {
-            if !affected.iter().any(|existing| existing == id) {
-                affected.push(id.clone());
-            }
-        }
-        refresh_counts_for(tx, &affected)?;
-        insert_pairs(tx, target_id, &ids)?;
-        Ok(ids.len())
-    })
+    }
+    refresh_counts_for(conn, &affected)?;
+    insert_pairs(conn, target_id, &ids)?;
+    Ok(ids.len())
 }
 
 fn upsert_entity(conn: &Connection, name: &str, kind: &str, space: &str) -> KoraResult<String> {
@@ -400,13 +748,39 @@ fn load_snapshot_entities(
     conn: &Connection,
     space: Option<&str>,
     max_nodes: usize,
+    min_mentions: i64,
+    kinds: Option<&[String]>,
 ) -> KoraResult<Vec<EntityRow>> {
+    if max_nodes == 0 {
+        return Ok(Vec::new());
+    }
+    if let Some(kinds) = kinds {
+        if kinds.is_empty() {
+            return Ok(Vec::new());
+        }
+    }
     let limit = i64::try_from(max_nodes).unwrap_or(i64::MAX);
+    let mut sql = String::from(
+        "SELECT id, name, kind, space, mention_count
+         FROM entities e
+         WHERE e.mention_count >= ?1",
+    );
+    let mut values: Vec<rusqlite::types::Value> =
+        vec![rusqlite::types::Value::Integer(min_mentions)];
+    if let Some(kinds) = kinds {
+        let start = values.len() + 1;
+        sql.push_str(" AND lower(e.kind) IN (");
+        sql.push_str(&sql_placeholders_from(start, kinds.len()));
+        sql.push(')');
+        for kind in kinds {
+            values.push(rusqlite::types::Value::Text(kind.to_ascii_lowercase()));
+        }
+    }
     if let Some(space) = space {
-        let mut stmt = conn.prepare(
-            "SELECT id, name, kind, space, mention_count
-             FROM entities e
-             WHERE e.space = ?1
+        let idx = values.len() + 1;
+        sql.push_str(&format!(
+            " AND (
+                e.space = ?{idx}
                 OR EXISTS (
                     SELECT 1
                     FROM entity_mentions m
@@ -415,23 +789,79 @@ fn load_snapshot_entities(
                     LEFT JOIN memories mem
                       ON m.target_kind = 'memory' AND mem.id = m.target_id
                     WHERE m.entity_id = e.id
-                      AND (d.space = ?1 OR mem.space = ?1)
+                      AND (d.space = ?{idx} OR mem.space = ?{idx})
                 )
-             ORDER BY mention_count DESC, name ASC, id ASC
-             LIMIT ?2",
-        )?;
-        let rows = stmt.query_map(params![space, limit], entity_from_row)?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
-    } else {
-        let mut stmt = conn.prepare(
-            "SELECT id, name, kind, space, mention_count
-             FROM entities
-             ORDER BY mention_count DESC, name ASC, id ASC
-             LIMIT ?1",
-        )?;
-        let rows = stmt.query_map(params![limit], entity_from_row)?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+             )"
+        ));
+        values.push(rusqlite::types::Value::Text(space.to_string()));
     }
+    let limit_idx = values.len() + 1;
+    sql.push_str(&format!(
+        " ORDER BY mention_count DESC, name ASC, id ASC LIMIT ?{limit_idx}"
+    ));
+    values.push(rusqlite::types::Value::Integer(limit));
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(params_from_iter(values), entity_from_row)?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+}
+
+fn load_snapshot_notes(
+    conn: &Connection,
+    space: Option<&str>,
+    limit: usize,
+) -> KoraResult<Vec<NoteRow>> {
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
+    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+    let mut stmt = conn.prepare(
+        "SELECT d.id, d.title, d.space
+         FROM documents d
+         WHERE (?1 IS NULL OR d.space = ?1)
+         ORDER BY (
+             SELECT COUNT(*) FROM entity_mentions m
+             WHERE m.target_kind = 'doc' AND m.target_id = d.id
+         ) DESC, d.updated_at DESC, d.id ASC
+         LIMIT ?2",
+    )?;
+    let rows = stmt.query_map(params![space, limit], |row| {
+        Ok(NoteRow {
+            id: row.get(0)?,
+            title: row.get(1)?,
+            space: row.get(2)?,
+        })
+    })?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+}
+
+fn load_doc_entity_ids(
+    conn: &Connection,
+    doc_ids: &[String],
+) -> KoraResult<HashMap<String, Vec<String>>> {
+    let mut map: HashMap<String, Vec<String>> = HashMap::new();
+    if doc_ids.is_empty() {
+        return Ok(map);
+    }
+    let placeholders = sql_placeholders(doc_ids.len());
+    let mut stmt = conn.prepare(&format!(
+        "SELECT target_id, entity_id
+         FROM entity_mentions
+         WHERE target_kind = 'doc' AND target_id IN ({placeholders})
+         ORDER BY target_id ASC, entity_id ASC"
+    ))?;
+    let rows = stmt.query_map(params_from_iter(doc_ids.iter()), |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    for row in rows {
+        let (doc_id, entity_id) = row?;
+        map.entry(doc_id).or_default().push(entity_id);
+    }
+    Ok(map)
+}
+
+fn count_rows(conn: &Connection, sql: &str) -> KoraResult<usize> {
+    let count: i64 = conn.query_row(sql, [], |row| row.get(0))?;
+    Ok(usize::try_from(count.max(0)).unwrap_or(0))
 }
 
 fn load_mentions_for(conn: &Connection, ids: &[String]) -> KoraResult<MentionMap> {
@@ -677,7 +1107,11 @@ fn entity_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<EntityRow> {
 }
 
 fn sql_placeholders(count: usize) -> String {
-    (1..=count)
+    sql_placeholders_from(1, count)
+}
+
+fn sql_placeholders_from(start: usize, count: usize) -> String {
+    (start..start.saturating_add(count))
         .map(|index| format!("?{index}"))
         .collect::<Vec<_>>()
         .join(", ")
@@ -786,7 +1220,14 @@ fn term_rank(token: &str) -> Option<u8> {
         return None;
     }
     let lower = token.to_ascii_lowercase();
-    if is_stopword(&lower) || !token.chars().any(|ch| ch.is_ascii_alphabetic()) {
+    let preserved = is_preserved(&lower);
+    if !preserved && is_noisy_term(token, &lower) {
+        return None;
+    }
+    if (is_stopword(&lower) || is_noise_stopword(&lower)) && !preserved {
+        return None;
+    }
+    if !token.chars().any(|ch| ch.is_ascii_alphabetic()) {
         return None;
     }
     if token.contains('-') || token.contains('_') {
@@ -797,9 +1238,9 @@ fn term_rank(token: &str) -> Option<u8> {
         if parts.len() < 2 {
             return None;
         }
-        if parts
-            .iter()
-            .all(|part| is_stopword(&part.to_ascii_lowercase()))
+        if parts.iter().all(|part| {
+            is_stopword(&part.to_ascii_lowercase()) || is_noise_stopword(&part.to_ascii_lowercase())
+        }) && !preserved
         {
             return None;
         }
@@ -834,11 +1275,265 @@ fn term_rank(token: &str) -> Option<u8> {
     {
         return Some(3);
     }
+    if preserved {
+        return Some(2);
+    }
     None
 }
 
 fn is_stopword(word: &str) -> bool {
     STOPWORDS.binary_search(&word).is_ok()
+}
+
+fn is_noise_stopword(word: &str) -> bool {
+    NOISE_STOPWORDS.binary_search(&word).is_ok()
+}
+
+fn is_preserved(word: &str) -> bool {
+    PRESERVE_TERMS.binary_search(&word).is_ok()
+}
+
+fn is_noisy_term(token: &str, lower: &str) -> bool {
+    if is_preserved(lower) {
+        return false;
+    }
+    let mut chars = token.chars();
+    if chars.next().is_some_and(|ch| ch.is_ascii_digit()) {
+        return true;
+    }
+    if token.contains('_') {
+        return true;
+    }
+    if token.chars().filter(|ch| *ch == '-').count() >= 2 {
+        return true;
+    }
+    false
+}
+
+/// Drop YAML, fenced/inline code, URLs, file paths, and markdown-link URLs.
+pub fn strip_non_prose(text: &str) -> String {
+    strip_inline_code_urls_paths_and_md_links(&strip_yaml_and_fences(text))
+}
+
+fn strip_yaml_and_fences(text: &str) -> String {
+    strip_fenced_code(strip_leading_frontmatter(text))
+}
+
+fn strip_leading_frontmatter(text: &str) -> &str {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut lines = text.split_inclusive('\n');
+    let Some(first) = lines.next() else {
+        return text;
+    };
+    if first.trim_end_matches(['\r', '\n']) != "---" {
+        return text;
+    }
+    let mut consumed = first.len();
+    for line in lines {
+        consumed += line.len();
+        if line.trim_end_matches(['\r', '\n']) == "---" {
+            return text.get(consumed..).unwrap_or("");
+        }
+    }
+    text
+}
+
+fn strip_fenced_code(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::new();
+    let mut index = 0;
+    let mut at_line_start = true;
+    while index < chars.len() {
+        if at_line_start {
+            let mut cursor = index;
+            let mut indent = 0;
+            while cursor < chars.len() && chars[cursor] == ' ' && indent < 3 {
+                cursor += 1;
+                indent += 1;
+            }
+            if let Some(fence_char) = chars
+                .get(cursor)
+                .copied()
+                .filter(|ch| *ch == '`' || *ch == '~')
+            {
+                let mut fence_end = cursor;
+                while fence_end < chars.len() && chars[fence_end] == fence_char {
+                    fence_end += 1;
+                }
+                if fence_end - cursor >= 3 {
+                    let mut scan = fence_end;
+                    while scan < chars.len() && chars[scan] != '\n' {
+                        scan += 1;
+                    }
+                    if scan < chars.len() {
+                        scan += 1;
+                    }
+                    index = skip_closing_fence(&chars, scan, fence_char);
+                    at_line_start = true;
+                    out.push('\n');
+                    continue;
+                }
+            }
+        }
+        let ch = chars[index];
+        out.push(ch);
+        at_line_start = ch == '\n';
+        index += 1;
+    }
+    out
+}
+
+fn skip_closing_fence(chars: &[char], mut index: usize, fence_char: char) -> usize {
+    let mut at_line_start = true;
+    while index < chars.len() {
+        if at_line_start {
+            let mut cursor = index;
+            let mut indent = 0;
+            while cursor < chars.len() && chars[cursor] == ' ' && indent < 3 {
+                cursor += 1;
+                indent += 1;
+            }
+            let mut fence_end = cursor;
+            while fence_end < chars.len() && chars[fence_end] == fence_char {
+                fence_end += 1;
+            }
+            if fence_end - cursor >= 3 {
+                let mut rest = fence_end;
+                while rest < chars.len() && chars[rest] != '\n' {
+                    if !chars[rest].is_whitespace() {
+                        break;
+                    }
+                    rest += 1;
+                }
+                if rest >= chars.len() || chars[rest] == '\n' || rest == fence_end {
+                    while rest < chars.len() && chars[rest] != '\n' {
+                        rest += 1;
+                    }
+                    if rest < chars.len() {
+                        rest += 1;
+                    }
+                    return rest;
+                }
+            }
+        }
+        at_line_start = chars[index] == '\n';
+        index += 1;
+    }
+    chars.len()
+}
+
+fn strip_inline_code(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::new();
+    let mut index = 0;
+    while index < chars.len() {
+        if chars[index] == '`' {
+            index += 1;
+            while index < chars.len() && chars[index] != '`' && chars[index] != '\n' {
+                index += 1;
+            }
+            if index < chars.len() && chars[index] == '`' {
+                index += 1;
+            }
+            out.push(' ');
+            continue;
+        }
+        out.push(chars[index]);
+        index += 1;
+    }
+    out
+}
+
+fn strip_inline_code_urls_paths_and_md_links(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::new();
+    let mut index = 0;
+    while index < chars.len() {
+        if chars[index] == '[' && chars.get(index + 1) != Some(&'[') {
+            if let Some((label, end)) = parse_markdown_link(&chars, index) {
+                out.push_str(&label);
+                index = end;
+                continue;
+            }
+        }
+        if chars[index] == '`' {
+            index += 1;
+            while index < chars.len() && chars[index] != '`' && chars[index] != '\n' {
+                index += 1;
+            }
+            if index < chars.len() && chars[index] == '`' {
+                index += 1;
+            }
+            out.push(' ');
+            continue;
+        }
+        if starts_with_ci(&chars, index, "https://") || starts_with_ci(&chars, index, "http://") {
+            while index < chars.len() && !chars[index].is_whitespace() {
+                index += 1;
+            }
+            out.push(' ');
+            continue;
+        }
+        if is_path_token_start(&chars, index) {
+            let end = token_end(&chars, index);
+            let token: String = chars[index..end].iter().collect();
+            if token.contains('/') || token.contains('\\') {
+                index = end;
+                out.push(' ');
+                continue;
+            }
+        }
+        out.push(chars[index]);
+        index += 1;
+    }
+    out
+}
+
+fn parse_markdown_link(chars: &[char], start: usize) -> Option<(String, usize)> {
+    let mut index = start + 1;
+    while index < chars.len() && chars[index] != ']' && chars[index] != '\n' {
+        index += 1;
+    }
+    if index >= chars.len() || chars[index] != ']' {
+        return None;
+    }
+    let label: String = chars[start + 1..index].iter().collect();
+    index += 1;
+    if chars.get(index) != Some(&'(') {
+        return None;
+    }
+    index += 1;
+    while index < chars.len() && chars[index] != ')' && chars[index] != '\n' {
+        index += 1;
+    }
+    if index >= chars.len() || chars[index] != ')' {
+        return None;
+    }
+    Some((label, index + 1))
+}
+
+fn starts_with_ci(chars: &[char], start: usize, prefix: &str) -> bool {
+    let prefix: Vec<char> = prefix.chars().collect();
+    if start + prefix.len() > chars.len() {
+        return false;
+    }
+    chars[start..start + prefix.len()]
+        .iter()
+        .zip(prefix)
+        .all(|(ch, expected)| ch.eq_ignore_ascii_case(&expected))
+}
+
+fn is_path_token_start(chars: &[char], index: usize) -> bool {
+    !chars[index].is_whitespace()
+        && (index == 0 || chars[index - 1].is_whitespace() || matches!(chars[index - 1], '(' | '['))
+}
+
+fn token_end(chars: &[char], start: usize) -> usize {
+    let mut index = start;
+    while index < chars.len() && !chars[index].is_whitespace() {
+        index += 1;
+    }
+    index
 }
 
 fn is_token_char(ch: char) -> bool {
@@ -960,6 +1655,9 @@ fn utc_now() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::embedder::LocalBilingualEmbedder;
+    use crate::open_db;
+    use crate::vault::{create_note, NoteInput};
 
     #[test]
     fn stopwords_stay_sorted_for_binary_search() {
@@ -967,6 +1665,14 @@ mod tests {
         words.sort_unstable();
         words.dedup();
         assert_eq!(words, STOPWORDS);
+        let mut noise = NOISE_STOPWORDS.to_vec();
+        noise.sort_unstable();
+        noise.dedup();
+        assert_eq!(noise, NOISE_STOPWORDS);
+        let mut preserve = PRESERVE_TERMS.to_vec();
+        preserve.sort_unstable();
+        preserve.dedup();
+        assert_eq!(preserve, PRESERVE_TERMS);
     }
 
     #[test]
@@ -974,5 +1680,243 @@ mod tests {
         assert_eq!(sql_placeholders(0), "");
         assert_eq!(sql_placeholders(1), "?1");
         assert_eq!(sql_placeholders(3), "?1, ?2, ?3");
+        assert_eq!(sql_placeholders_from(3, 2), "?3, ?4");
+    }
+
+    #[test]
+    fn strip_non_prose_drops_frontmatter_fences_inline_code_and_urls() {
+        let text = "---\ntitle: Secret\n---\nHello `JSON_RULES` and https://example.com/foo\n```\n8-jdk-alpine MAPPO\n```\n~~~rust\nhuashan_deploy_folders\n~~~\nSee [Multi-UAV](https://papers.example/uav) plus crates/kora-core/src/graph.rs done.\n";
+        let prose = strip_non_prose(text);
+        assert!(!prose.contains("title:"), "{prose}");
+        assert!(!prose.contains("JSON_RULES"), "{prose}");
+        assert!(!prose.contains("https://"), "{prose}");
+        assert!(!prose.contains("8-jdk-alpine"), "{prose}");
+        assert!(!prose.contains("huashan_deploy_folders"), "{prose}");
+        assert!(!prose.contains("crates/kora-core"), "{prose}");
+        assert!(prose.contains("Hello"), "{prose}");
+        assert!(prose.contains("Multi-UAV"), "{prose}");
+        assert!(prose.contains("done."), "{prose}");
+    }
+
+    #[test]
+    fn scan_terms_rejects_noise_and_keeps_domain_terms() {
+        let extracted = extract_entities(
+            "8-jdk-alpine huashan_deploy_folders 4-clips JSON_RULES session_id Multi-UAV MEC MAPPO GRPO SQLite",
+            &[],
+            &[],
+        );
+        let names: Vec<&str> = extracted.iter().map(|(name, _)| name.as_str()).collect();
+        for banned in [
+            "8-jdk-alpine",
+            "huashan_deploy_folders",
+            "4-clips",
+            "JSON_RULES",
+            "session_id",
+        ] {
+            assert!(
+                !names.contains(&banned),
+                "expected {banned} rejected, got {names:?}"
+            );
+        }
+        for kept in ["Multi-UAV", "MEC", "MAPPO", "GRPO", "SQLite"] {
+            assert!(
+                names.contains(&kept),
+                "expected {kept} preserved, got {names:?}"
+            );
+        }
+        let from_inline = extract_entities("see `[[HiddenLink]]` and [[GRPO]]", &[], &[]);
+        let inline_names: Vec<&str> = from_inline.iter().map(|(name, _)| name.as_str()).collect();
+        assert!(
+            !inline_names.contains(&"HiddenLink"),
+            "inline-code wikilink leaked: {inline_names:?}"
+        );
+        assert!(inline_names.contains(&"GRPO"), "{inline_names:?}");
+    }
+
+    #[test]
+    fn rebuild_graph_clears_stale_entities_and_reindexes() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let paths = KoraPaths::from_root(dir.path());
+        let conn = open_db(&paths).expect("open");
+        let embedder = LocalBilingualEmbedder;
+        create_note(
+            &conn,
+            &paths,
+            &embedder,
+            &NoteInput {
+                title: "domain".to_string(),
+                body: "MAPPO coordinates Multi-UAV MEC.".to_string(),
+                space: "uav-mec-rl".to_string(),
+                tags: Vec::new(),
+                source: "human".to_string(),
+            },
+        )
+        .expect("note");
+        conn.execute(
+            "INSERT INTO entities (id, name, norm_name, kind, space, mention_count, updated_at)
+             VALUES ('ent_stale', 'JSON_RULES', 'json_rules', 'term', 'general', 99, '2020-01-01T00:00:00Z')",
+            [],
+        )
+        .expect("stale");
+        let report = rebuild_graph(&conn, &paths).expect("rebuild");
+        assert_eq!(report.notes_indexed, 1);
+        assert_eq!(report.memories_indexed, 0);
+        assert!(report.entity_count >= 2, "{report:?}");
+        let snapshot = graph_snapshot(&conn, None, 32).expect("snapshot");
+        let names: Vec<&str> = snapshot
+            .nodes
+            .iter()
+            .map(|node| node.name.as_str())
+            .collect();
+        assert!(!names.contains(&"JSON_RULES"), "{names:?}");
+        assert!(names.contains(&"MAPPO"), "{names:?}");
+        assert!(names.contains(&"MEC"), "{names:?}");
+        assert!(names.contains(&"Multi-UAV"), "{names:?}");
+    }
+
+    #[test]
+    fn rebuild_graph_leaves_store_untouched_if_a_note_file_is_missing() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let paths = KoraPaths::from_root(dir.path());
+        let conn = open_db(&paths).expect("open");
+        let embedder = LocalBilingualEmbedder;
+        create_note(
+            &conn,
+            &paths,
+            &embedder,
+            &NoteInput {
+                title: "domain".to_string(),
+                body: "MAPPO coordinates Multi-UAV MEC.".to_string(),
+                space: "uav-mec-rl".to_string(),
+                tags: Vec::new(),
+                source: "human".to_string(),
+            },
+        )
+        .expect("note");
+        conn.execute(
+            "INSERT INTO entities (id, name, norm_name, kind, space, mention_count, updated_at)
+             VALUES ('ent_stale', 'JSON_RULES', 'json_rules', 'term', 'general', 99, '2020-01-01T00:00:00Z')",
+            [],
+        )
+        .expect("stale");
+        conn.execute(
+            "INSERT INTO documents (id, title, space, kind, rel_path, content_hash, tags_json, source, char_count, created_at, updated_at)
+             VALUES ('doc_missing', 'gone', 'general', 'note', 'notes/doc_missing.md', 'deadbeef', '[]', 'human', 0, '2020-01-01T00:00:00Z', '2020-01-01T00:00:00Z')",
+            [],
+        )
+        .expect("orphan row");
+        assert!(rebuild_graph(&conn, &paths).is_err());
+        let stale: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM entities WHERE id = 'ent_stale'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("count");
+        assert_eq!(stale, 1);
+    }
+
+    #[test]
+    fn snapshot_with_notes_kinds_and_min_mentions() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let paths = KoraPaths::from_root(dir.path());
+        let conn = open_db(&paths).expect("open");
+        let embedder = LocalBilingualEmbedder;
+        let first = create_note(
+            &conn,
+            &paths,
+            &embedder,
+            &NoteInput {
+                title: "shared terms".to_string(),
+                body: "MAPPO and [[GRPO]] and UniqueOnce.".to_string(),
+                space: "small-model-rl".to_string(),
+                tags: Vec::new(),
+                source: "human".to_string(),
+            },
+        )
+        .expect("first");
+        create_note(
+            &conn,
+            &paths,
+            &embedder,
+            &NoteInput {
+                title: "repeat MAPPO".to_string(),
+                body: "MAPPO appears again.".to_string(),
+                space: "small-model-rl".to_string(),
+                tags: Vec::new(),
+                source: "human".to_string(),
+            },
+        )
+        .expect("second");
+        rebuild_graph(&conn, &paths).expect("rebuild");
+
+        let with_notes = graph_snapshot_with_options(
+            &conn,
+            GraphSnapshotOptions {
+                space: Some("small-model-rl"),
+                max_nodes: 16,
+                include_notes: true,
+                min_mentions: 1,
+                kinds: None,
+            },
+        )
+        .expect("notes snapshot");
+        let note_id = format!("note:{}", first.id);
+        let note_node = with_notes
+            .nodes
+            .iter()
+            .find(|node| node.id == note_id)
+            .expect("note node");
+        assert_eq!(note_node.kind, "note");
+        assert_eq!(note_node.name, "shared terms");
+        assert_eq!(note_node.doc_ids, vec![first.id.clone()]);
+        let mappo = with_notes
+            .nodes
+            .iter()
+            .find(|node| node.name == "MAPPO")
+            .expect("MAPPO");
+        assert!(
+            with_notes.edges.iter().any(|edge| {
+                edge.src_id == note_id
+                    && edge.dst_id == mappo.id
+                    && edge.relation == "mentions"
+                    && edge.weight == 1.0
+            }),
+            "edges={:?}",
+            with_notes.edges
+        );
+
+        let kinds = ["term".to_string()];
+        let terms_only = graph_snapshot_with_options(
+            &conn,
+            GraphSnapshotOptions {
+                space: None,
+                max_nodes: 16,
+                include_notes: false,
+                min_mentions: 1,
+                kinds: Some(&kinds),
+            },
+        )
+        .expect("kinds");
+        assert!(terms_only.nodes.iter().all(|node| node.kind == "term"));
+        assert!(terms_only.nodes.iter().any(|node| node.name == "MAPPO"));
+        assert!(terms_only.nodes.iter().all(|node| node.name != "GRPO"));
+
+        let filtered = graph_snapshot_with_options(
+            &conn,
+            GraphSnapshotOptions {
+                space: None,
+                max_nodes: 16,
+                include_notes: false,
+                min_mentions: 2,
+                kinds: None,
+            },
+        )
+        .expect("min mentions");
+        assert!(filtered.nodes.iter().any(|node| node.name == "MAPPO"));
+        assert!(filtered
+            .nodes
+            .iter()
+            .all(|node| node.name != "UniqueOnce" && node.mention_count >= 2));
     }
 }

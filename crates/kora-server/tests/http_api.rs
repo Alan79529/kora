@@ -214,7 +214,7 @@ async fn health_notes_search_and_import() {
 
     let (status, health) = get_json(app, "/health").await;
     assert_eq!(status, StatusCode::OK, "{health}");
-    assert_eq!(health["version"], "0.2.0");
+    assert_eq!(health["version"], "0.4.0");
     assert_eq!(health["asr_server_url"], "http://127.0.0.1:9");
     assert_eq!(health["asr_ws_url"], "ws://127.0.0.1:9/v1/audio/stream");
     assert_eq!(health["note_count"], 0);
@@ -911,4 +911,112 @@ async fn asr_transcribe_malformed_json_is_bad_gateway() {
     let message = failed["error"].as_str().unwrap();
     assert!(message.contains("malformed JSON"), "{message}");
     assert!(message.contains(&base), "{message}");
+}
+
+#[tokio::test]
+async fn asr_config_rebuild_graph_and_note_snapshot() {
+    let home = TempDir::new().expect("temp home");
+    let engine = Arc::new(
+        KoraEngine::open(Some(home.path()), Box::new(LocalBilingualEmbedder)).expect("engine"),
+    );
+    let app = build_router(
+        engine,
+        ServerConfig {
+            host: "127.0.0.1".to_string(),
+            port: 7788,
+            asr_server_url: "http://127.0.0.1:9".to_string(),
+        },
+    );
+
+    let (status, config) = get_json(&app, "/v1/asr/config").await;
+    assert_eq!(status, StatusCode::OK, "{config}");
+    assert_eq!(config["asr_server_url"], "http://127.0.0.1:9");
+    assert_eq!(config["asr_ws_url"], "ws://127.0.0.1:9/v1/audio/stream");
+
+    let (status, invalid) = send_json(
+        &app,
+        "PUT",
+        "/v1/asr/config",
+        json!({"asr_server_url": "ftp://127.0.0.1:8000"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{invalid}");
+    assert_eq!(invalid["code"], "bad_request");
+
+    let (status, updated) = send_json(
+        &app,
+        "PUT",
+        "/v1/asr/config",
+        json!({"asr_server_url": "http://127.0.0.1:9001/"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    assert_eq!(updated["asr_server_url"], "http://127.0.0.1:9001");
+    assert_eq!(updated["asr_ws_url"], "ws://127.0.0.1:9001/v1/audio/stream");
+
+    let (status, health) = get_json(&app, "/health").await;
+    assert_eq!(status, StatusCode::OK, "{health}");
+    assert_eq!(health["asr_server_url"], "http://127.0.0.1:9001");
+    assert_eq!(health["asr_ws_url"], "ws://127.0.0.1:9001/v1/audio/stream");
+    assert_eq!(health["version"], "0.4.0");
+
+    let persisted = std::fs::read_to_string(home.path().join("asr_config.json")).expect("asr json");
+    assert!(persisted.contains("http://127.0.0.1:9001"), "{persisted}");
+
+    if std::env::var("ASR_SERVER_URL")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .is_none()
+    {
+        let engine = Arc::new(
+            KoraEngine::open(Some(home.path()), Box::new(LocalBilingualEmbedder)).expect("reload"),
+        );
+        let reloaded = build_router(
+            engine,
+            ServerConfig {
+                host: "127.0.0.1".to_string(),
+                port: 7788,
+                asr_server_url: "http://127.0.0.1:9".to_string(),
+            },
+        );
+        let (status, health) = get_json(&reloaded, "/health").await;
+        assert_eq!(status, StatusCode::OK, "{health}");
+        assert_eq!(
+            health["asr_server_url"], "http://127.0.0.1:9001",
+            "{health}"
+        );
+    }
+
+    let (status, created) = send_json(
+        &app,
+        "POST",
+        "/v1/notes",
+        note("Graph Note", "MAPPO trains with GRPO", "general"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+
+    let (status, rebuilt) = send_json(&app, "POST", "/v1/graph/rebuild", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{rebuilt}");
+    assert!(rebuilt["notes_indexed"].as_u64().unwrap() >= 1, "{rebuilt}");
+    assert!(rebuilt["entity_count"].as_u64().unwrap() >= 1, "{rebuilt}");
+
+    let (status, graph) = get_json(&app, "/v1/graph?include_notes=true&min_mentions=1").await;
+    assert_eq!(status, StatusCode::OK, "{graph}");
+    let nodes = graph["nodes"].as_array().unwrap();
+    assert!(
+        nodes
+            .iter()
+            .any(|node| node["kind"] == "note" && node["name"] == "Graph Note"),
+        "{graph}"
+    );
+    assert!(nodes.iter().any(|node| node["name"] == "MAPPO"), "{graph}");
+    assert!(
+        graph["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|edge| edge["relation"] == "mentions"),
+        "{graph}"
+    );
 }

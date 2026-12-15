@@ -10,9 +10,9 @@ use axum::routing::{delete, get, post};
 use axum::Router;
 use kora_core::{
     CreateMemoryInput, DomainGlossary, FolderImportReport, GlossaryEntry, GraphNeighborhood,
-    GraphSnapshot, InboxItem, KoraError, KoraStatus, MemoryBriefing, MemoryHit, MemoryRecord,
-    NoteDetail, NoteInput, NoteRecord, ProposeMemoryInput, SearchHit, SearchMode, SearchQuery,
-    SpaceSummary,
+    GraphRebuildReport, GraphSnapshot, InboxItem, KoraError, KoraStatus, MemoryBriefing, MemoryHit,
+    MemoryRecord, NoteDetail, NoteInput, NoteRecord, ProposeMemoryInput, SearchHit, SearchMode,
+    SearchQuery, SpaceSummary,
 };
 use serde::{Deserialize, Serialize};
 
@@ -45,7 +45,9 @@ pub(crate) fn router() -> Router<AppState> {
         .route("/v1/inbox/{id}/approve", post(approve_inbox))
         .route("/v1/inbox/{id}/reject", post(reject_inbox))
         .route("/v1/graph", get(graph))
+        .route("/v1/graph/rebuild", post(rebuild_graph))
         .route("/v1/graph/neighbors", get(graph_neighbors))
+        .route("/v1/asr/config", get(get_asr_config).put(put_asr_config))
 }
 
 #[allow(clippy::unused_async)]
@@ -66,7 +68,7 @@ where
 }
 
 async fn health(State(state): State<AppState>) -> Result<Json<HealthBody>, ApiError> {
-    let asr_server_url = state.config.asr_server_url.clone();
+    let asr_server_url = crate::live_asr_url(&state);
     let status = block(move || state.engine.status()).await?;
     Ok(Json(HealthBody {
         status,
@@ -357,8 +359,41 @@ async fn graph(
     let query = query_params(query)?;
     let space = blank_owned(query.space);
     let max_nodes = query.max_nodes.unwrap_or(120) as usize;
-    let snapshot = block(move || state.engine.graph_snapshot(space.as_deref(), max_nodes)).await?;
+    let include_notes = query.include_notes.unwrap_or(false);
+    let min_mentions = query.min_mentions.unwrap_or(1);
+    let kinds = parse_kinds(query.kinds);
+    let snapshot = block(move || {
+        state.engine.graph_snapshot_with_options(
+            space.as_deref(),
+            max_nodes,
+            include_notes,
+            min_mentions,
+            kinds.as_deref(),
+        )
+    })
+    .await?;
     Ok(Json(snapshot))
+}
+
+async fn rebuild_graph(
+    State(state): State<AppState>,
+) -> Result<Json<GraphRebuildReport>, ApiError> {
+    Ok(Json(block(move || state.engine.rebuild_graph()).await?))
+}
+
+#[allow(clippy::unused_async)]
+async fn get_asr_config(State(state): State<AppState>) -> Json<AsrConfigBody> {
+    Json(asr_config_body(&crate::live_asr_url(&state)))
+}
+
+async fn put_asr_config(
+    State(state): State<AppState>,
+    body: Result<Json<AsrConfigUpdate>, JsonRejection>,
+) -> Result<Json<AsrConfigBody>, ApiError> {
+    let url = crate::normalize_asr_url(&json_body(body)?.asr_server_url)?;
+    crate::persist_asr_url(&state.kora_home, &url)?;
+    state.asr_url.set(url.clone());
+    Ok(Json(asr_config_body(&url)))
 }
 
 async fn graph_neighbors(
@@ -413,6 +448,27 @@ fn propose_input(body: CreateMemoryBody) -> ProposeMemoryInput {
 
 fn present_text(value: Option<String>) -> Option<String> {
     value.filter(|item| !item.trim().is_empty())
+}
+
+fn parse_kinds(raw: Option<String>) -> Option<Vec<String>> {
+    let kinds: Vec<String> = raw?
+        .split(',')
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .map(ToOwned::to_owned)
+        .collect();
+    if kinds.is_empty() {
+        None
+    } else {
+        Some(kinds)
+    }
+}
+
+fn asr_config_body(asr_server_url: &str) -> AsrConfigBody {
+    AsrConfigBody {
+        asr_server_url: asr_server_url.to_string(),
+        asr_ws_url: crate::asr_websocket_url(asr_server_url),
+    }
 }
 
 fn parse_mode(mode: Option<&str>) -> Result<SearchMode, ApiError> {
@@ -587,6 +643,23 @@ struct GraphQuery {
     space: Option<String>,
     #[serde(default)]
     max_nodes: Option<u32>,
+    #[serde(default)]
+    include_notes: Option<bool>,
+    #[serde(default)]
+    min_mentions: Option<i64>,
+    #[serde(default)]
+    kinds: Option<String>,
+}
+
+#[derive(Serialize)]
+struct AsrConfigBody {
+    asr_server_url: String,
+    asr_ws_url: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct AsrConfigUpdate {
+    asr_server_url: String,
 }
 
 #[derive(Debug, Deserialize)]

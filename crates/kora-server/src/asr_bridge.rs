@@ -25,7 +25,8 @@ pub(crate) fn router() -> Router<AppState> {
 }
 
 async fn asr_health(State(state): State<AppState>) -> Json<AsrHealthBody> {
-    let base = asr_base(&state.config.asr_server_url);
+    let asr_server_url = crate::live_asr_url(&state);
+    let base = asr_base(&asr_server_url);
     let url = format!("{base}/health");
     match state.http.get(&url).timeout(HEALTH_TIMEOUT).send().await {
         Ok(response) => {
@@ -33,15 +34,15 @@ async fn asr_health(State(state): State<AppState>) -> Json<AsrHealthBody> {
             let bytes = response.bytes().await.unwrap_or_default();
             Json(AsrHealthBody {
                 reachable,
-                asr_server_url: state.config.asr_server_url.clone(),
-                asr_ws_url: crate::asr_websocket_url(&state.config.asr_server_url),
+                asr_ws_url: crate::asr_websocket_url(&asr_server_url),
+                asr_server_url,
                 upstream: Some(parse_upstream(&bytes)),
             })
         }
         Err(_) => Json(AsrHealthBody {
             reachable: false,
-            asr_server_url: state.config.asr_server_url.clone(),
-            asr_ws_url: crate::asr_websocket_url(&state.config.asr_server_url),
+            asr_ws_url: crate::asr_websocket_url(&asr_server_url),
+            asr_server_url,
             upstream: None,
         }),
     }
@@ -49,9 +50,10 @@ async fn asr_health(State(state): State<AppState>) -> Json<AsrHealthBody> {
 
 #[allow(clippy::unused_async)]
 async fn asr_stream_url(State(state): State<AppState>) -> Json<StreamUrlBody> {
+    let asr_server_url = crate::live_asr_url(&state);
     Json(StreamUrlBody {
-        asr_ws_url: crate::asr_websocket_url(&state.config.asr_server_url),
-        asr_server_url: state.config.asr_server_url.clone(),
+        asr_ws_url: crate::asr_websocket_url(&asr_server_url),
+        asr_server_url,
     })
 }
 
@@ -78,7 +80,7 @@ async fn transcribe(
     let denoise = blank_ref(form.fields.get("denoise").map(String::as_str)).map(ToOwned::to_owned);
     let language =
         blank_ref(form.fields.get("language").map(String::as_str)).map(ToOwned::to_owned);
-    let base = asr_base(&state.config.asr_server_url);
+    let base = asr_base(&crate::live_asr_url(&state));
     let upstream = forward_transcription(
         &state,
         &base,
@@ -115,7 +117,7 @@ async fn feedback(
     body: Result<Json<FeedbackBody>, JsonRejection>,
 ) -> Result<Json<FeedbackResponse>, ApiError> {
     let Json(body) = body.map_err(|err| ApiError::bad_request(err.to_string()))?;
-    let base = asr_base(&state.config.asr_server_url);
+    let base = asr_base(&crate::live_asr_url(&state));
     let url = format!("{base}/v1/feedback");
     let response = state
         .http

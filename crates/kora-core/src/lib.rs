@@ -24,8 +24,9 @@ pub use glossary::{
     export_domain_glossary, DomainGlossary, GlossaryEntry, DEFAULT_GLOSSARY_TOKENS,
 };
 pub use graph::{
-    extract_entities, graph_neighbors, graph_snapshot, sync_document_graph, sync_memory_graph,
-    GraphEdge, GraphNeighborhood, GraphNode, GraphSnapshot,
+    extract_entities, graph_neighbors, graph_snapshot, graph_snapshot_with_options, rebuild_graph,
+    strip_non_prose, GraphEdge, GraphNeighborhood, GraphNode, GraphRebuildReport, GraphSnapshot,
+    GraphSnapshotOptions,
 };
 pub use memory::{
     approve_inbox_item, compile_briefing, create_memory, delete_memory, effective_strength,

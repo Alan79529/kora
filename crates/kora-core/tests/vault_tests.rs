@@ -293,10 +293,7 @@ fn obsidian_folder_import_skips_hidden_preserves_links_and_is_idempotent() {
     assert!(titles.contains(&"inner"), "{titles:?}");
     assert!(titles.contains(&"readme"), "{titles:?}");
     assert!(titles.contains(&"plain"), "{titles:?}");
-    assert!(
-        !titles.contains(&"workspace"),
-        "{titles:?}"
-    );
+    assert!(!titles.contains(&"workspace"), "{titles:?}");
     assert!(!titles.contains(&"notes"), "{titles:?}");
     assert!(!titles.contains(&"out"), "{titles:?}");
 

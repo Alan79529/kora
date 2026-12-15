@@ -153,6 +153,23 @@ fn bilingual_notes_build_entities_edges_neighbors_and_glossary() {
     assert!(tight.token_estimate <= 1);
     assert_eq!(tight.prompt, "ZXCVBN");
     assert!(tight.terms.iter().all(|entry| entry.term == "ZXCVBN"));
+
+    let rebuilt = engine.rebuild_graph().unwrap();
+    assert!(rebuilt.notes_indexed >= 4);
+    assert!(rebuilt.entity_count > 0);
+    let with_notes = engine
+        .graph_snapshot_with_options(Some("uav-mec-rl"), 32, true, 1, None)
+        .unwrap();
+    assert!(with_notes.nodes.iter().any(|node| node.kind == "note"));
+    assert!(with_notes
+        .edges
+        .iter()
+        .any(|edge| edge.relation == "mentions"));
+    let term_kinds = ["term".to_string()];
+    let terms = engine
+        .graph_snapshot_with_options(None, 32, false, 1, Some(&term_kinds))
+        .unwrap();
+    assert!(terms.nodes.iter().all(|node| node.kind == "term"));
 }
 
 #[test]
