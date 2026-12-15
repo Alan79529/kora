@@ -31,22 +31,26 @@ const VOICE_MODE_KEY = "kora-voice-engine-mode";
 interface SettingsViewProps {
   client: KoraClient;
   health: HealthResponse | null;
+  desktopInfo?: DesktopInfo | null;
   theme: ThemeMode;
   onThemeChange: (theme: ThemeMode) => void;
   onReopenOnboarding: () => void;
   onChanged: () => void;
+  onAsrUpdated?: () => void;
 }
 
 export function SettingsView({
   client,
   health,
+  desktopInfo,
   theme,
   onThemeChange,
   onReopenOnboarding,
   onChanged,
+  onAsrUpdated,
 }: SettingsViewProps) {
   const { locale, setLocale, accent, setAccent, t } = useI18n();
-  const [desktop, setDesktop] = useState<DesktopInfo | null>(null);
+  const [desktop, setDesktop] = useState<DesktopInfo | null>(desktopInfo ?? null);
   const [voiceMode, setVoiceMode] = useState<VoiceMode>(() => readVoiceMode());
   const [models, setModels] = useState<DiscoveredModel[]>([]);
   const [modelPath, setModelPath] = useState("");
@@ -63,11 +67,15 @@ export function SettingsView({
   const [rebuilding, setRebuilding] = useState(false);
 
   useEffect(() => {
+    if (desktopInfo) setDesktop(desktopInfo);
+  }, [desktopInfo]);
+
+  useEffect(() => {
     let cancelled = false;
     Promise.all([getDesktopInfo(), discoverVoiceEngine(), getVoiceEngineStatus(), client.getAsrConfig().catch(() => null)]).then(
       ([info, discovery, status, asr]) => {
         if (cancelled) return;
-        setDesktop(info);
+        if (info) setDesktop(info);
         if (discovery) {
           setModels(discovery.models);
           setRepoPath(discovery.config.repo_path || discovery.default_repo_path);
@@ -149,6 +157,7 @@ export function SettingsView({
       });
       setEngine(status);
       onChanged();
+      onAsrUpdated?.();
     } catch (caught) {
       setError(errorMessage(caught));
     } finally {
@@ -164,6 +173,7 @@ export function SettingsView({
       const status = await stopVoiceEngine();
       setEngine(status);
       onChanged();
+      onAsrUpdated?.();
     } catch (caught) {
       setError(errorMessage(caught));
     } finally {
@@ -186,6 +196,7 @@ export function SettingsView({
           : t("settings.testFail", { url: asr.asr_server_url }),
       );
       onChanged();
+      onAsrUpdated?.();
     } catch (caught) {
       setError(errorMessage(caught));
     } finally {

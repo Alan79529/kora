@@ -18,6 +18,7 @@ interface VoiceViewProps {
   spaces: SpaceSummary[];
   onOpenNote: (id: string) => void;
   onChanged: () => void;
+  onOpenSettings?: () => void;
 }
 
 type CaptureMode = "live" | "batch";
@@ -31,7 +32,7 @@ interface Recorder {
   chunks: Float32Array[];
 }
 
-export function VoiceView({ client, space, spaces, onOpenNote, onChanged }: VoiceViewProps) {
+export function VoiceView({ client, space, spaces, onOpenNote, onChanged, onOpenSettings }: VoiceViewProps) {
   const { t } = useI18n();
   const [mode, setMode] = useState<CaptureMode>("live");
   const [vaultHealth, setVaultHealth] = useState<HealthResponse | null>(null);
@@ -350,6 +351,11 @@ export function VoiceView({ client, space, spaces, onOpenNote, onChanged }: Voic
               />
               {connection.text}
             </span>
+            {asrHealth && !asrHealth.reachable && onOpenSettings && (
+              <button type="button" className="btn-primary" onClick={onOpenSettings}>
+                {t("voice.openSettings")}
+              </button>
+            )}
           </div>
         </section>
         <div className="flex rounded-lg border border-line p-0.5 self-start" role="group" aria-label={t("voice.captureMode")}>

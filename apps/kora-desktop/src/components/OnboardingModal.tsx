@@ -20,6 +20,7 @@ import {
 
 interface OnboardingModalProps {
   client: KoraClient;
+  desktopInfo?: DesktopInfo | null;
   theme: ThemeMode;
   onThemeChange: (theme: ThemeMode) => void;
   onChanged: () => void;
@@ -28,6 +29,7 @@ interface OnboardingModalProps {
 
 export function OnboardingModal({
   client,
+  desktopInfo,
   theme,
   onThemeChange,
   onChanged,
@@ -35,7 +37,7 @@ export function OnboardingModal({
 }: OnboardingModalProps) {
   const { locale, setLocale, accent, setAccent, t } = useI18n();
   const [step, setStep] = useState(1);
-  const [desktop, setDesktop] = useState<DesktopInfo | null>(null);
+  const [desktop, setDesktop] = useState<DesktopInfo | null>(desktopInfo ?? null);
   const [folderPath, setFolderPath] = useState("");
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -44,6 +46,11 @@ export function OnboardingModal({
   const [importReport, setImportReport] = useState<FolderImportReport | null>(null);
 
   useEffect(() => {
+    if (desktopInfo) setDesktop(desktopInfo);
+  }, [desktopInfo]);
+
+  useEffect(() => {
+    if (desktopInfo) return;
     let cancelled = false;
     getDesktopInfo().then((info) => {
       if (!cancelled) setDesktop(info);
@@ -51,7 +58,7 @@ export function OnboardingModal({
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [desktopInfo]);
 
   const mcpSnippet = buildCursorMcpSnippet({
     kora_home: desktop?.kora_home || "D:\\kora_data",

@@ -485,7 +485,7 @@ function ImportFolderModal({
   onImported: () => void;
 }) {
   const { t } = useI18n();
-  const [path, setPath] = useState("");
+  const [importPath, setImportPath] = useState("");
   const [spaceOverride, setSpaceOverride] = useState(space ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -496,8 +496,16 @@ function ImportFolderModal({
     pathRef.current?.focus();
   }, []);
 
+  async function browseFolder() {
+    const picked = await pickFolder({
+      title: t("notes.browseFolder"),
+      defaultPath: importPath || undefined,
+    });
+    if (picked) setImportPath(picked);
+  }
+
   async function submit() {
-    const folder = path.trim();
+    const folder = importPath.trim();
     if (!folder || busy) return;
     setBusy(true);
     setError(null);
@@ -546,21 +554,13 @@ function ImportFolderModal({
               <input
                 ref={pathRef}
                 aria-label={t("notes.folderPath")}
-                value={path}
-                onChange={(event) => setPath(event.target.value)}
+                value={importPath}
+                onChange={(event) => setImportPath(event.target.value)}
                 placeholder="D:\Notes\ObsidianVault"
                 className="field"
               />
-              <button
-                type="button"
-                className="btn-quiet shrink-0"
-                onClick={() => {
-                  void pickFolder({ title: t("notes.importFolderTitle") }).then((picked) => {
-                    if (picked) setPath(picked);
-                  });
-                }}
-              >
-                {t("common.browse")}
+              <button type="button" className="btn-primary shrink-0" onClick={() => void browseFolder()}>
+                {t("notes.browseFolder")}
               </button>
             </div>
           </label>
@@ -620,7 +620,7 @@ function ImportFolderModal({
             <button type="button" className="btn-quiet" onClick={onClose}>
               {report ? t("common.done") : t("common.cancel")}
             </button>
-            <button type="submit" className="btn-primary" disabled={busy || !path.trim()}>
+            <button type="submit" className="btn-primary" disabled={busy || !importPath.trim()}>
               {busy ? t("notes.importing") : t("notes.import")}
             </button>
           </div>

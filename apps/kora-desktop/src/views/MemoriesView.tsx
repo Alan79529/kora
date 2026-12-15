@@ -327,7 +327,7 @@ function MemoryCard({
           }}
         >
           <textarea
-            aria-label={`Supersede ${memory.id}`}
+            aria-label={t("memories.supersedeAria", { id: memory.id })}
             value={supersedeText}
             onChange={(event) => setSupersedeText(event.target.value)}
             placeholder={t("memories.replacement")}

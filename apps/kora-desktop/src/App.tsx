@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { defaultApiBaseUrl, errorMessage, KoraClient, resolveApiBaseUrl } from "./api/client";
-import type { AsrHealth, HealthResponse, MemoryBriefing, SpaceSummary } from "./api/types";
+import { getDesktopInfo } from "./api/desktop";
+import type { AsrHealth, DesktopInfo, HealthResponse, MemoryBriefing, SpaceSummary } from "./api/types";
 import { OnboardingModal } from "./components/OnboardingModal";
 import { Sidebar, type WorkspaceView } from "./components/Sidebar";
 import { SpotlightModal } from "./components/SpotlightModal";
@@ -52,6 +53,7 @@ function AppWorkspace({
   const [spotlightOpen, setSpotlightOpen] = useState(false);
   const [onboardingOpen, setOnboardingOpen] = useState(() => !isOnboardingDone());
   const [health, setHealth] = useState<HealthResponse | null>(null);
+  const [desktopInfo, setDesktopInfo] = useState<DesktopInfo | null>(null);
   const [briefing, setBriefing] = useState<MemoryBriefing | null>(null);
   const [spaces, setSpaces] = useState<SpaceSummary[]>([]);
   const [asr, setAsr] = useState<AsrHealth | null>(null);
@@ -64,6 +66,16 @@ function AppWorkspace({
     let cancelled = false;
     resolveApiBaseUrl().then((url) => {
       if (!cancelled) setBaseUrl(url);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    getDesktopInfo().then((info) => {
+      if (!cancelled) setDesktopInfo(info);
     });
     return () => {
       cancelled = true;
@@ -151,7 +163,7 @@ function AppWorkspace({
         inboxCount={inboxCount}
         memoryCount={health?.active_memory_count ?? 0}
         asrReachable={asr ? asr.reachable : null}
-        vaultPath={health ? `${health.kora_home} · v${health.version}` : ""}
+        vaultPath={health ? `${health.kora_home} · v${desktopInfo?.version ?? health.version}` : ""}
         theme={theme}
         onToggleTheme={toggleTheme}
       />
@@ -198,16 +210,25 @@ function AppWorkspace({
             />
           )}
           {view === "voice" && (
-            <VoiceView client={client} space={space} spaces={spaces} onOpenNote={openNote} onChanged={refresh} />
+            <VoiceView
+              client={client}
+              space={space}
+              spaces={spaces}
+              onOpenNote={openNote}
+              onChanged={refresh}
+              onOpenSettings={() => setView("settings")}
+            />
           )}
           {view === "settings" && (
             <SettingsView
               client={client}
               health={health}
+              desktopInfo={desktopInfo}
               theme={theme}
               onThemeChange={onThemeChange}
               onReopenOnboarding={() => setOnboardingOpen(true)}
               onChanged={refresh}
+              onAsrUpdated={refresh}
             />
           )}
         </div>
@@ -224,6 +245,7 @@ function AppWorkspace({
       {onboardingOpen && (
         <OnboardingModal
           client={client}
+          desktopInfo={desktopInfo}
           theme={theme}
           onThemeChange={onThemeChange}
           onChanged={refresh}
