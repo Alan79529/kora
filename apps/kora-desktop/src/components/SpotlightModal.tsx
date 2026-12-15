@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { errorMessage, type KoraClient } from "../api/client";
 import type { MemoryHit, SearchHit, SearchMode } from "../api/types";
+import { useI18n } from "../i18n";
 
 interface SpotlightModalProps {
   client: KoraClient;
@@ -10,17 +11,14 @@ interface SpotlightModalProps {
   onOpenMemory: (id: string) => void;
 }
 
-const MODES: Array<{ id: SearchMode; label: string }> = [
-  { id: "hybrid", label: "Hybrid RRF" },
-  { id: "bm25", label: "BM25" },
-  { id: "vector", label: "Vector" },
-];
+const MODE_IDS: SearchMode[] = ["hybrid", "bm25", "vector"];
 
 type SpotlightRow =
   | { kind: "note"; hit: SearchHit }
   | { kind: "memory"; hit: MemoryHit };
 
 export function SpotlightModal({ client, space, onClose, onOpenNote, onOpenMemory }: SpotlightModalProps) {
+  const { t } = useI18n();
   const [query, setQuery] = useState("");
   const [mode, setMode] = useState<SearchMode>("hybrid");
   const [notes, setNotes] = useState<SearchHit[]>([]);
@@ -111,7 +109,7 @@ export function SpotlightModal({ client, space, onClose, onOpenNote, onOpenMemor
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="Spotlight search"
+        aria-label={t("spotlight.aria")}
         className="w-full max-w-[640px] overflow-hidden rounded-2xl border border-line bg-card shadow-[0_24px_80px_rgba(15,23,42,0.18)]"
         onMouseDown={(event) => event.stopPropagation()}
         onKeyDown={onKeyDown}
@@ -119,39 +117,39 @@ export function SpotlightModal({ client, space, onClose, onOpenNote, onOpenMemor
         <div className="border-b border-line px-4 py-3">
           <input
             ref={inputRef}
-            aria-label="Spotlight query"
+            aria-label={t("spotlight.query")}
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="Search notes and memories"
+            placeholder={t("spotlight.placeholder")}
             className="w-full bg-transparent text-[16px] outline-none placeholder:text-muted"
           />
-          <div className="mt-2 flex gap-1.5" role="group" aria-label="Search mode">
-            {MODES.map((item) => (
+          <div className="mt-2 flex gap-1.5" role="group" aria-label={t("spotlight.searchMode")}>
+            {MODE_IDS.map((id) => (
               <button
-                key={item.id}
+                key={id}
                 type="button"
-                aria-pressed={mode === item.id}
-                onClick={() => setMode(item.id)}
+                aria-pressed={mode === id}
+                onClick={() => setMode(id)}
                 className={`rounded-full px-2.5 py-1 text-[12px] ${
-                  mode === item.id ? "bg-accent text-white" : "bg-canvas text-muted"
+                  mode === id ? "bg-accent text-white" : "bg-canvas text-muted"
                 }`}
               >
-                {item.label}
+                {t(`spotlight.${id}`)}
               </button>
             ))}
           </div>
         </div>
-        <div className="max-h-[420px] overflow-y-auto p-2" role="listbox" aria-label="Search results">
-          {!query.trim() && <p className="px-3 py-6 text-center text-[13px] text-muted">Search the local vault. Hybrid RRF fuses BM25 and vectors.</p>}
+        <div className="max-h-[420px] overflow-y-auto p-2" role="listbox" aria-label={t("spotlight.results")}>
+          {!query.trim() && <p className="px-3 py-6 text-center text-[13px] text-muted">{t("spotlight.hint")}</p>}
           {error && (
             <p role="alert" className="px-3 py-4 text-[13px] text-amber">
               {error}
             </p>
           )}
           {query.trim() && !error && rows.length === 0 && (
-            <p className="px-3 py-6 text-center text-[13px] text-muted">No matches.</p>
+            <p className="px-3 py-6 text-center text-[13px] text-muted">{t("spotlight.noMatches")}</p>
           )}
-          {notes.length > 0 && <SectionLabel>Notes</SectionLabel>}
+          {notes.length > 0 && <SectionLabel>{t("spotlight.notes")}</SectionLabel>}
           {notes.map((hit, index) => (
             <ResultButton
               key={`note-${hit.doc_id}-${hit.chunk_index}`}
@@ -163,22 +161,22 @@ export function SpotlightModal({ client, space, onClose, onOpenNote, onOpenMemor
               onClick={() => choose({ kind: "note", hit })}
             />
           ))}
-          {memories.length > 0 && <SectionLabel>Memories</SectionLabel>}
+          {memories.length > 0 && <SectionLabel>{t("spotlight.memories")}</SectionLabel>}
           {memories.map((hit, index) => (
             <ResultButton
               key={`memory-${hit.memory.id}`}
               active={activeIndex === notes.length + index}
               title={hit.memory.text}
               meta={`${hit.memory.kind} · ${hit.memory.space}`}
-              detail={`score ${hit.score.toFixed(2)}`}
+              detail={t("spotlight.score", { score: hit.score.toFixed(2) })}
               onMouseEnter={() => setActiveIndex(notes.length + index)}
               onClick={() => choose({ kind: "memory", hit })}
             />
           ))}
         </div>
         <div className="flex justify-between border-t border-line px-4 py-2 text-[11px] text-muted">
-          <span>↑↓ navigate</span>
-          <span>Enter open · Esc close</span>
+          <span>{t("spotlight.navigate")}</span>
+          <span>{t("spotlight.openClose")}</span>
         </div>
       </div>
     </div>

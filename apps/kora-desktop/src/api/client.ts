@@ -2,6 +2,7 @@
 
 import type {
   ApproveInboxBody,
+  AsrConfigResponse,
   AsrFeedbackBody,
   AsrFeedbackResponse,
   AsrHealth,
@@ -10,6 +11,8 @@ import type {
   FolderImportReport,
   GlossaryResponse,
   GraphNeighborhood,
+  GraphQuery,
+  GraphRebuildReport,
   GraphSnapshot,
   HealthResponse,
   ImportFolderRequest,
@@ -273,8 +276,31 @@ export class KoraClient {
     return this.request(`/v1/inbox/${encodeURIComponent(id)}/reject`, { method: "POST" });
   }
 
-  getGraph(query: { space?: string; max_nodes?: number } = {}): Promise<GraphSnapshot> {
-    return this.request(`/v1/graph${toQuery(query)}`);
+  getGraph(query: GraphQuery = {}): Promise<GraphSnapshot> {
+    return this.request(
+      `/v1/graph${toQuery({
+        space: query.space,
+        max_nodes: query.max_nodes,
+        include_notes: query.include_notes,
+        min_mentions: query.min_mentions,
+        kinds: query.kinds?.join(","),
+      })}`,
+    );
+  }
+
+  getAsrConfig(): Promise<AsrConfigResponse> {
+    return this.request("/v1/asr/config");
+  }
+
+  updateAsrConfig(asr_server_url: string): Promise<AsrConfigResponse> {
+    return this.request("/v1/asr/config", {
+      method: "PUT",
+      body: JSON.stringify({ asr_server_url }),
+    });
+  }
+
+  rebuildGraph(): Promise<GraphRebuildReport> {
+    return this.request("/v1/graph/rebuild", { method: "POST" });
   }
 
   getGraphNeighbors(query: {

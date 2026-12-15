@@ -2,6 +2,7 @@ import { Mic, Square, Upload } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { errorMessage, type KoraClient } from "../api/client";
 import type { AsrHealth, DenoiseMode, HealthResponse, NoteDetail, SpaceSummary } from "../api/types";
+import { useI18n, type TranslateFn } from "../i18n";
 import {
   AsrWebSocketClient,
   buildAsrWsUrl,
@@ -31,6 +32,7 @@ interface Recorder {
 }
 
 export function VoiceView({ client, space, spaces, onOpenNote, onChanged }: VoiceViewProps) {
+  const { t } = useI18n();
   const [mode, setMode] = useState<CaptureMode>("live");
   const [vaultHealth, setVaultHealth] = useState<HealthResponse | null>(null);
   const [asrHealth, setAsrHealth] = useState<AsrHealth | null>(null);
@@ -91,13 +93,16 @@ export function VoiceView({ client, space, spaces, onOpenNote, onChanged }: Voic
   const reachable = asrHealth?.reachable === true;
   const liveConnected =
     liveState.phase === "ready" || liveState.phase === "partial" || liveState.phase === "final";
-  const connection = liveConnectionStatus({
-    reachable,
-    checking: asrHealth === null,
-    connecting: liveState.phase === "connecting",
-    connected: liveConnected || (reachable && liveState.phase !== "error"),
-    wsUrl: wsDisplay,
-  });
+  const connection = liveConnectionStatus(
+    {
+      reachable,
+      checking: asrHealth === null,
+      connecting: liveState.phase === "connecting",
+      connected: liveConnected || (reachable && liveState.phase !== "error"),
+      wsUrl: wsDisplay,
+    },
+    t,
+  );
 
   function applyTranscript(text: string) {
     const next = text.trim();
@@ -200,7 +205,7 @@ export function VoiceView({ client, space, spaces, onOpenNote, onChanged }: Voic
       const merged = concatFloat32(active.chunks);
       stopRecorder(active);
       if (merged.length === 0) {
-        setError("No audio captured.");
+        setError(t("voice.noAudio"));
         return;
       }
       const samples = downsample(merged, rate, 16000);
@@ -211,7 +216,7 @@ export function VoiceView({ client, space, spaces, onOpenNote, onChanged }: Voic
       window.AudioContext ??
       (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx || !navigator.mediaDevices?.getUserMedia) {
-      setError("Microphone is unavailable in this environment.");
+      setError(t("voice.micUnavailable"));
       return;
     }
     try {
@@ -272,7 +277,7 @@ export function VoiceView({ client, space, spaces, onOpenNote, onChanged }: Voic
         source: "voice",
       });
       setSavedNote(created);
-      setNotice("Saved as a voice note.");
+      setNotice(t("voice.savedNote"));
       setError(null);
       onChanged();
     } catch (caught) {
@@ -292,7 +297,7 @@ export function VoiceView({ client, space, spaces, onOpenNote, onChanged }: Voic
         speaker_profile: speaker.trim() || undefined,
         domain: voiceSpace.trim() || undefined,
       });
-      setNotice("Correction sent to the M4 flywheel.");
+      setNotice(t("voice.correctionSent"));
       setOriginal(transcript.trim());
       setError(null);
     } catch (caught) {
@@ -318,9 +323,9 @@ export function VoiceView({ client, space, spaces, onOpenNote, onChanged }: Voic
     <div className="h-full overflow-y-auto px-8 py-7">
       <div className="mx-auto flex max-w-3xl flex-col gap-5">
         <header>
-          <h1 className="text-[26px] font-semibold tracking-[-0.03em]">Voice Capture</h1>
+          <h1 className="text-[26px] font-semibold tracking-[-0.03em]">{t("voice.title")}</h1>
           <p className="mt-1 text-[13px] text-muted">
-            Local whisper-cs-asr over WebSocket or batch upload, with the Kora glossary injected as the prompt.
+            {t("voice.subtitle")}
           </p>
         </header>
         <section className="card flex flex-wrap items-center justify-between gap-3 px-4 py-3">
@@ -330,7 +335,7 @@ export function VoiceView({ client, space, spaces, onOpenNote, onChanged }: Voic
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             {vaultHealth?.embedder_model && (
-              <span className="pill" aria-label="embedder model">
+              <span className="pill" aria-label={t("voice.embedderModel")}>
                 {vaultHealth.embedder_model}
               </span>
             )}
@@ -347,25 +352,25 @@ export function VoiceView({ client, space, spaces, onOpenNote, onChanged }: Voic
             </span>
           </div>
         </section>
-        <div className="flex rounded-lg border border-line p-0.5 self-start" role="group" aria-label="Capture mode">
+        <div className="flex rounded-lg border border-line p-0.5 self-start" role="group" aria-label={t("voice.captureMode")}>
           <ModeToggle current={mode} id="live" onClick={switchMode} disabled={recording || busy}>
-            Live Stream (WS)
+            {t("voice.liveStream")}
           </ModeToggle>
           <ModeToggle current={mode} id="batch" onClick={switchMode} disabled={recording || busy}>
-            Batch Upload
+            {t("voice.batchUpload")}
           </ModeToggle>
         </div>
         <section>
-          <h2 className="text-[13px] font-semibold">Kora Glossary Prompt</h2>
+          <h2 className="text-[13px] font-semibold">{t("voice.glossary")}</h2>
           <pre className="mt-2 whitespace-pre-wrap rounded-xl border border-line bg-card px-3 py-3 text-[13px] leading-6">
-            {prompt || "No glossary terms for this space yet."}
+            {prompt || t("voice.glossaryEmpty")}
           </pre>
         </section>
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="text-[12px] text-muted">
-            Space
+            {t("voice.space")}
             <input
-              aria-label="Voice space"
+              aria-label={t("voice.voiceSpace")}
               list="kora-voice-spaces"
               value={voiceSpace}
               onChange={(event) => setVoiceSpace(event.target.value)}
@@ -378,9 +383,9 @@ export function VoiceView({ client, space, spaces, onOpenNote, onChanged }: Voic
             </datalist>
           </label>
           <label className="text-[12px] text-muted">
-            Speaker profile
+            {t("voice.speaker")}
             <input
-              aria-label="Speaker profile"
+              aria-label={t("voice.speaker")}
               value={speaker}
               onChange={(event) => setSpeaker(event.target.value)}
               placeholder="author"
@@ -388,9 +393,9 @@ export function VoiceView({ client, space, spaces, onOpenNote, onChanged }: Voic
             />
           </label>
           <label className="text-[12px] text-muted">
-            Denoise
+            {t("voice.denoise")}
             <select
-              aria-label="Denoise"
+              aria-label={t("voice.denoise")}
               value={denoise}
               onChange={(event) => setDenoise(event.target.value as DenoiseMode)}
               className="field mt-1"
@@ -403,20 +408,20 @@ export function VoiceView({ client, space, spaces, onOpenNote, onChanged }: Voic
         <div className="flex flex-wrap gap-2">
           <button type="button" className="btn-primary" onClick={() => void toggleRecording()} disabled={busy}>
             {recording ? <Square size={14} strokeWidth={1.5} aria-hidden /> : <Mic size={14} strokeWidth={1.5} aria-hidden />}
-            {recording ? "Stop recording" : "Record from Microphone"}
+            {recording ? t("voice.stopRecording") : t("voice.recordMic")}
           </button>
           {mode === "batch" && (
             <>
               <button type="button" className="btn-quiet" onClick={() => fileRef.current?.click()} disabled={busy}>
                 <Upload size={14} strokeWidth={1.5} aria-hidden />
-                Upload Audio File
+                {t("voice.uploadAudio")}
               </button>
               <input
                 ref={fileRef}
                 type="file"
                 accept=".wav,.m4a,.mp3,audio/wav,audio/mpeg,audio/mp4"
                 className="hidden"
-                aria-label="Upload audio file"
+                aria-label={t("voice.uploadAudioAria")}
                 onChange={(event) => {
                   const file = event.target.files?.[0];
                   event.target.value = "";
@@ -436,12 +441,12 @@ export function VoiceView({ client, space, spaces, onOpenNote, onChanged }: Voic
               if (file) void transcribe(file, file.name);
             }}
           >
-            Drop a .wav, .m4a, or .mp3 file
+            {t("voice.dropAudio")}
           </div>
         )}
         {showLivePane && (
           <section className="card p-4" aria-live="polite">
-            <h2 className="text-[13px] font-semibold">Live transcript</h2>
+            <h2 className="text-[13px] font-semibold">{t("voice.liveTranscript")}</h2>
             <p className="mt-2 min-h-[72px] text-[15px] leading-7">
               <span data-testid="asr-committed" className="text-ink">
                 {liveState.committed}
@@ -452,8 +457,8 @@ export function VoiceView({ client, space, spaces, onOpenNote, onChanged }: Voic
               {!liveState.committed && !liveState.tentative && (
                 <span className="text-muted">
                   {recording || liveState.phase === "connecting"
-                    ? "Listening…"
-                    : "Start recording to stream 16 kHz PCM to whisper-cs-asr."}
+                    ? t("voice.listening")
+                    : t("voice.liveHint")}
                 </span>
               )}
             </p>
@@ -466,9 +471,9 @@ export function VoiceView({ client, space, spaces, onOpenNote, onChanged }: Voic
         )}
         {(transcript || original) && (
           <section className="card p-4">
-            <h2 className="text-[13px] font-semibold">Transcript</h2>
+            <h2 className="text-[13px] font-semibold">{t("voice.transcript")}</h2>
             <textarea
-              aria-label="Transcript"
+              aria-label={t("voice.transcript")}
               value={transcript}
               onChange={(event) => {
                 setTranscript(event.target.value);
@@ -478,12 +483,12 @@ export function VoiceView({ client, space, spaces, onOpenNote, onChanged }: Voic
             />
             {savedNote && (
               <button type="button" className="mt-2 text-[13px] text-accent" onClick={() => onOpenNote(savedNote.meta.id)}>
-                Open saved note
+                {t("voice.openSaved")}
               </button>
             )}
             <div className="mt-4 flex flex-wrap gap-2">
               <button type="button" className="btn-primary" disabled={busy || !transcript.trim()} onClick={() => void saveAsNote()}>
-                Save as Note
+                {t("voice.saveAsNote")}
               </button>
               <button
                 type="button"
@@ -491,7 +496,7 @@ export function VoiceView({ client, space, spaces, onOpenNote, onChanged }: Voic
                 disabled={busy || !correctionReady}
                 onClick={() => void sendCorrection()}
               >
-                Send Correction to M4 Flywheel
+                {t("voice.sendCorrection")}
               </button>
             </div>
             {notice && (
@@ -533,26 +538,31 @@ function ModeToggle({
   );
 }
 
-function liveConnectionStatus(input: {
-  reachable: boolean;
-  checking: boolean;
-  connecting: boolean;
-  connected: boolean;
-  wsUrl: string;
-}): { text: string; aria: string; online: boolean } {
+function liveConnectionStatus(
+  input: {
+    reachable: boolean;
+    checking: boolean;
+    connecting: boolean;
+    connected: boolean;
+    wsUrl: string;
+  },
+  t: TranslateFn,
+): { text: string; aria: string; online: boolean } {
   if (input.connecting) {
-    return { text: "Connecting…", aria: "Connecting to ASR WebSocket", online: false };
+    return { text: t("voice.connecting"), aria: t("voice.connectingAria"), online: false };
   }
   if (input.connected) {
-    return { text: `Connected: ${input.wsUrl}`, aria: `Connected: ${input.wsUrl}`, online: true };
+    const connected = t("voice.connected", { url: input.wsUrl });
+    return { text: connected, aria: connected, online: true };
   }
   if (input.checking) {
-    return { text: "Checking", aria: "Checking whisper-cs-asr", online: false };
+    return { text: t("voice.checking"), aria: t("voice.checkingAria"), online: false };
   }
   if (input.reachable) {
-    return { text: `Connected: ${input.wsUrl}`, aria: `Connected: ${input.wsUrl}`, online: true };
+    const connected = t("voice.connected", { url: input.wsUrl });
+    return { text: connected, aria: connected, online: true };
   }
-  return { text: "Offline", aria: "whisper-cs-asr offline", online: false };
+  return { text: t("voice.offline"), aria: t("voice.offlineAria"), online: false };
 }
 
 function stopRecorder(recorder: Recorder | null) {

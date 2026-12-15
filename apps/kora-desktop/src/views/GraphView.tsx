@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { errorMessage, type KoraClient } from "../api/client";
 import type { GraphEdge, GraphNeighborhood, GraphNode, GraphSnapshot, SpaceSummary } from "../api/types";
 import { SpaceFilterBar } from "../components/Sidebar";
+import { useI18n } from "../i18n";
 
 const WIDTH = 920;
 const HEIGHT = 620;
@@ -38,6 +39,7 @@ export function GraphView({
   onOpenNote,
   onOpenMemory,
 }: GraphViewProps) {
+  const { t } = useI18n();
   const [snapshot, setSnapshot] = useState<GraphSnapshot>({ nodes: [], edges: [] });
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<GraphNode | null>(null);
@@ -117,23 +119,23 @@ export function GraphView({
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex flex-wrap items-center gap-3 border-b border-line px-5 py-3">
-        <h1 className="text-[16px] font-semibold tracking-[-0.02em]">Knowledge Graph</h1>
+        <h1 className="text-[16px] font-semibold tracking-[-0.02em]">{t("graph.title")}</h1>
         <SpaceFilterBar spaces={spaces} space={space} onSpaceChange={onSpaceChange} />
         <input
-          aria-label="Highlight entity"
+          aria-label={t("graph.highlightEntity")}
           value={query}
           onChange={(event) => setQuery(event.target.value)}
-          placeholder="Highlight an entity"
+          placeholder={t("graph.highlightPlaceholder")}
           className="field ml-auto max-w-[220px]"
         />
         <div className="flex items-center gap-1">
-          <button type="button" aria-label="Zoom out" className="btn-quiet px-2" onClick={() => setScale((value) => clamp(value - 0.15, 0.45, 2.4))}>
+          <button type="button" aria-label={t("graph.zoomOut")} className="btn-quiet px-2" onClick={() => setScale((value) => clamp(value - 0.15, 0.45, 2.4))}>
             <Minus size={14} strokeWidth={1.5} aria-hidden />
           </button>
-          <button type="button" aria-label="Zoom in" className="btn-quiet px-2" onClick={() => setScale((value) => clamp(value + 0.15, 0.45, 2.4))}>
+          <button type="button" aria-label={t("graph.zoomIn")} className="btn-quiet px-2" onClick={() => setScale((value) => clamp(value + 0.15, 0.45, 2.4))}>
             <Plus size={14} strokeWidth={1.5} aria-hidden />
           </button>
-          <button type="button" aria-label="Reset view" className="btn-quiet px-2" onClick={resetView}>
+          <button type="button" aria-label={t("graph.resetView")} className="btn-quiet px-2" onClick={resetView}>
             <RotateCcw size={14} strokeWidth={1.5} aria-hidden />
           </button>
         </div>
@@ -146,7 +148,7 @@ export function GraphView({
       <div className="relative min-h-0 flex-1">
         <svg
           role="img"
-          aria-label="Knowledge graph"
+          aria-label={t("graph.aria")}
           viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
           className="h-full w-full bg-canvas text-ink"
           onWheel={(event) => {
@@ -182,7 +184,7 @@ export function GraphView({
                   y1={from.y}
                   x2={to.x}
                   y2={to.y}
-                  stroke={hot ? "#4F46E5" : "currentColor"}
+                  stroke={hot ? "var(--color-accent)" : "currentColor"}
                   strokeOpacity={hot ? 0.7 : 0.16}
                   strokeWidth={hot ? 1.6 : 1}
                 />
@@ -206,7 +208,7 @@ export function GraphView({
                   style={{ cursor: "pointer" }}
                 >
                   {(active || (needle && matches)) && (
-                    <circle r={radius + 5} fill="none" stroke="#4F46E5" strokeWidth={active ? 2 : 1.25} />
+                    <circle r={radius + 5} fill="none" stroke="var(--color-accent)" strokeWidth={active ? 2 : 1.25} />
                   )}
                   <circle r={radius} fill={kindColor(node.kind)} />
                   <text x={radius + 8} y={4} fontSize="12" fill="currentColor">
@@ -219,7 +221,7 @@ export function GraphView({
         </svg>
         {snapshot.nodes.length === 0 && !error && (
           <p className="pointer-events-none absolute inset-0 grid place-items-center text-[13px] text-muted">
-            No entities in this space yet.
+            {t("graph.empty")}
           </p>
         )}
         <ul className="absolute bottom-3 left-4 flex gap-3 text-[11px] text-muted">
@@ -237,33 +239,33 @@ export function GraphView({
                 <div>
                   <h2 className="text-[15px] font-semibold">{selected.name}</h2>
                   <p className="mt-1 text-[12px] text-muted">
-                    {selected.kind} · {selected.mention_count} mentions
+                    {t("graph.mentions", { kind: selected.kind, count: selected.mention_count })}
                   </p>
                 </div>
                 <button type="button" className="text-[12px] text-muted" onClick={() => setSelected(null)}>
-                  Close
+                  {t("common.close")}
                 </button>
               </div>
             </div>
             <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3 text-[13px]">
-              <DrawerList title="Connected">
-                {connected.length === 0 && <p className="text-muted">No neighbors yet.</p>}
+              <DrawerList title={t("graph.connected")}>
+                {connected.length === 0 && <p className="text-muted">{t("graph.noNeighbors")}</p>}
                 {connected.map((node) => (
                   <button key={node.id} type="button" className="block py-0.5 text-left text-accent" onClick={() => setSelected(node)}>
                     {node.name}
                   </button>
                 ))}
               </DrawerList>
-              <DrawerList title="Notes">
-                {drawerDocs.length === 0 && <p className="text-muted">No linked notes.</p>}
+              <DrawerList title={t("graph.notes")}>
+                {drawerDocs.length === 0 && <p className="text-muted">{t("graph.noNotes")}</p>}
                 {drawerDocs.map((id) => (
                   <button key={id} type="button" className="block py-0.5 text-left text-accent" onClick={() => onOpenNote(id)}>
                     {id}
                   </button>
                 ))}
               </DrawerList>
-              <DrawerList title="Memories">
-                {drawerMemories.length === 0 && <p className="text-muted">No linked memories.</p>}
+              <DrawerList title={t("graph.memories")}>
+                {drawerMemories.length === 0 && <p className="text-muted">{t("graph.noMemories")}</p>}
                 {drawerMemories.map((id) => (
                   <button key={id} type="button" className="block py-0.5 text-left text-accent" onClick={() => onOpenMemory(id)}>
                     {id}
@@ -274,7 +276,7 @@ export function GraphView({
           </aside>
         )}
       </div>
-      <span className="sr-only">{hovered && linked.size > 0 ? "Neighbors highlighted" : ""}</span>
+      <span className="sr-only">{hovered && linked.size > 0 ? t("graph.neighborsHighlighted") : ""}</span>
     </div>
   );
 }

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { errorMessage, type KoraClient } from "../api/client";
 import type { InboxItem } from "../api/types";
+import { useI18n } from "../i18n";
 
 interface InboxViewProps {
   client: KoraClient;
@@ -11,6 +12,7 @@ interface InboxViewProps {
 }
 
 export function InboxView({ client, space, revision, onOpenNote, onChanged }: InboxViewProps) {
+  const { t } = useI18n();
   const [items, setItems] = useState<InboxItem[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -39,9 +41,10 @@ export function InboxView({ client, space, revision, onOpenNote, onChanged }: In
   return (
     <div className="h-full overflow-y-auto px-8 py-7">
       <header className="mx-auto max-w-3xl">
-        <h1 className="text-[26px] font-semibold tracking-[-0.03em]">Memory Inbox</h1>
+        <h1 className="text-[26px] font-semibold tracking-[-0.03em]">{t("inbox.title")}</h1>
         <p className="mt-1 max-w-2xl text-[13.5px] leading-6 text-muted">
-          Agents propose memories with <code>kora_propose_memory</code>. Nothing enters the active vault until you approve it.
+          {t("inbox.subtitleBefore")} <code>kora_propose_memory</code>
+          {t("inbox.subtitleAfter")}
         </p>
       </header>
       {error && (
@@ -50,12 +53,14 @@ export function InboxView({ client, space, revision, onOpenNote, onChanged }: In
         </p>
       )}
       <div className="mx-auto mt-6 flex max-w-3xl flex-col gap-4">
-        {loading && items.length === 0 && <p className="text-[13px] text-muted">Loading inbox…</p>}
+        {loading && items.length === 0 && <p className="text-[13px] text-muted">{t("inbox.loading")}</p>}
         {!loading && items.length === 0 && (
           <div className="card px-6 py-10 text-center">
-            <p className="text-[15px] font-medium">Inbox is clear</p>
+            <p className="text-[15px] font-medium">{t("inbox.emptyTitle")}</p>
             <p className="mx-auto mt-2 max-w-md text-[13px] leading-6 text-muted">
-              Cursor and Antigravity read a note with <code>kora_read_note</code>, check <code>kora_recall_memory</code>, and propose durable principles here. Rejected and pending cards never leak into the briefing.
+              {t("inbox.emptyBefore")} <code>kora_read_note</code>
+              {t("inbox.emptyMid")} <code>kora_recall_memory</code>
+              {t("inbox.emptyAfter")}
             </p>
           </div>
         )}
@@ -87,6 +92,7 @@ function InboxCard({
   onChanged: () => void;
   onError: (message: string | null) => void;
 }) {
+  const { t } = useI18n();
   const [text, setText] = useState(item.memory.text);
   const [pinned, setPinned] = useState(item.memory.pinned);
   const [selectedId, setSelectedId] = useState(item.conflict_candidates[0]?.memory.id ?? "");
@@ -140,7 +146,7 @@ function InboxCard({
         <span className="pill">{item.memory.space}</span>
       </div>
       <label className="mt-3 block text-[12px] text-muted" htmlFor={`inbox-${item.memory.id}`}>
-        Memory text
+        {t("inbox.memoryText")}
       </label>
       <textarea
         id={`inbox-${item.memory.id}`}
@@ -150,7 +156,7 @@ function InboxCard({
       />
       {item.memory.source_doc_ids.length > 0 && (
         <div className="mt-3 flex flex-wrap items-center gap-1.5">
-          <span className="text-[12px] text-muted">Sources</span>
+          <span className="text-[12px] text-muted">{t("inbox.sources")}</span>
           {item.memory.source_doc_ids.map((id) => (
             <button key={id} type="button" className="wikilink" onClick={() => onOpenNote(id)}>
               {id}
@@ -160,11 +166,11 @@ function InboxCard({
       )}
       <label className="mt-3 inline-flex items-center gap-2 text-[13px]">
         <input type="checkbox" checked={pinned} onChange={(event) => setPinned(event.target.checked)} />
-        Pin
+        {t("common.pin")}
       </label>
       {item.conflict_candidates.length > 0 && (
         <div className="mt-4 rounded-xl border border-line bg-canvas px-3 py-3">
-          <h2 className="text-[13px] font-semibold">Conflict candidates</h2>
+          <h2 className="text-[13px] font-semibold">{t("inbox.conflicts")}</h2>
           <div className="mt-2 flex flex-col gap-2">
             {item.conflict_candidates.map((candidate) => (
               <label key={candidate.memory.id} className="flex items-start gap-2 text-[13px] leading-5">
@@ -191,14 +197,14 @@ function InboxCard({
             disabled={pending || !selectedId}
             onClick={() => void approve(selectedId)}
           >
-            Approve & Supersede
+            {t("inbox.approveSupersede")}
           </button>
         )}
         <button type="button" className="btn-quiet" disabled={pending} onClick={() => void approve()}>
-          Approve as New
+          {t("inbox.approveNew")}
         </button>
         <button type="button" className="btn-quiet" disabled={pending} onClick={() => void reject()}>
-          Reject
+          {t("inbox.reject")}
         </button>
       </div>
     </article>

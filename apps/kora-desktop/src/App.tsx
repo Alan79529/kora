@@ -1,25 +1,56 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { defaultApiBaseUrl, errorMessage, KoraClient, resolveApiBaseUrl } from "./api/client";
 import type { AsrHealth, HealthResponse, MemoryBriefing, SpaceSummary } from "./api/types";
+import { OnboardingModal } from "./components/OnboardingModal";
 import { Sidebar, type WorkspaceView } from "./components/Sidebar";
 import { SpotlightModal } from "./components/SpotlightModal";
+import { I18nProvider, isOnboardingDone, useI18n, type ThemeMode } from "./i18n";
 import { GraphView } from "./views/GraphView";
 import { InboxView } from "./views/InboxView";
 import { MemoriesView } from "./views/MemoriesView";
 import { NotesView } from "./views/NotesView";
+import { SettingsView } from "./views/SettingsView";
 import { VoiceView } from "./views/VoiceView";
-
-type Theme = "light" | "dark";
 
 const THEME_KEY = "kora-theme";
 
 export function App() {
+  const [theme, setTheme] = useState<ThemeMode>(() => loadTheme());
+
+  useEffect(() => {
+    applyTheme(theme);
+  }, [theme]);
+
+  const persistTheme = useCallback((next: ThemeMode) => {
+    setTheme(next);
+    try {
+      localStorage.setItem(THEME_KEY, next);
+    } catch {
+      // Persistence is best-effort when storage is blocked.
+    }
+  }, []);
+
+  return (
+    <I18nProvider theme={theme}>
+      <AppWorkspace theme={theme} onThemeChange={persistTheme} />
+    </I18nProvider>
+  );
+}
+
+function AppWorkspace({
+  theme,
+  onThemeChange,
+}: {
+  theme: ThemeMode;
+  onThemeChange: (theme: ThemeMode) => void;
+}) {
+  const { t } = useI18n();
   const [baseUrl, setBaseUrl] = useState(defaultApiBaseUrl);
   const client = useMemo(() => new KoraClient(baseUrl), [baseUrl]);
-  const [theme, setTheme] = useState<Theme>(() => loadTheme());
   const [view, setView] = useState<WorkspaceView>("notes");
   const [space, setSpace] = useState<string | null>(null);
   const [spotlightOpen, setSpotlightOpen] = useState(false);
+  const [onboardingOpen, setOnboardingOpen] = useState(() => !isOnboardingDone());
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [briefing, setBriefing] = useState<MemoryBriefing | null>(null);
   const [spaces, setSpaces] = useState<SpaceSummary[]>([]);
@@ -28,10 +59,6 @@ export function App() {
   const [focusMemoryId, setFocusMemoryId] = useState<string | null>(null);
   const [revision, setRevision] = useState(0);
   const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    applyTheme(theme);
-  }, [theme]);
 
   useEffect(() => {
     let cancelled = false;
@@ -63,7 +90,7 @@ export function App() {
         setBriefing(nextBriefing);
         setSpaces(nextSpaces.length > 0 ? nextSpaces : (nextHealth?.spaces ?? []));
         setAsr(nextAsr);
-        setError(nextHealth ? null : "Local vault is unreachable");
+        setError(nextHealth ? null : t("app.vaultUnreachable"));
       })
       .catch((caught: unknown) => {
         if (!cancelled) setError(errorMessage(caught));
@@ -71,7 +98,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [client, revision]);
+  }, [client, revision, t]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -91,15 +118,7 @@ export function App() {
   }, []);
 
   function toggleTheme() {
-    setTheme((current) => {
-      const next = current === "dark" ? "light" : "dark";
-      try {
-        localStorage.setItem(THEME_KEY, next);
-      } catch {
-        // Persistence is best-effort when storage is blocked.
-      }
-      return next;
-    });
+    onThemeChange(theme === "dark" ? "light" : "dark");
   }
 
   function openNote(id: string) {
@@ -143,44 +162,54 @@ export function App() {
           </p>
         )}
         <div className="min-h-0 flex-1">
-        {view === "notes" && (
-          <NotesView
-            client={client}
-            space={space}
-            spaces={spaces}
-            revision={revision}
-            jumpNoteId={jumpNoteId}
-            onChanged={refresh}
-          />
-        )}
-        {view === "inbox" && (
-          <InboxView client={client} space={space} revision={revision} onOpenNote={openNote} onChanged={refresh} />
-        )}
-        {view === "memories" && (
-          <MemoriesView
-            client={client}
-            space={space}
-            spaces={spaces}
-            revision={revision}
-            focusMemoryId={focusMemoryId}
-            onSpaceChange={setSpace}
-            onChanged={refresh}
-          />
-        )}
-        {view === "graph" && (
-          <GraphView
-            client={client}
-            space={space}
-            spaces={spaces}
-            revision={revision}
-            onSpaceChange={setSpace}
-            onOpenNote={openNote}
-            onOpenMemory={openMemory}
-          />
-        )}
-        {view === "voice" && (
-          <VoiceView client={client} space={space} spaces={spaces} onOpenNote={openNote} onChanged={refresh} />
-        )}
+          {view === "notes" && (
+            <NotesView
+              client={client}
+              space={space}
+              spaces={spaces}
+              revision={revision}
+              jumpNoteId={jumpNoteId}
+              onChanged={refresh}
+            />
+          )}
+          {view === "inbox" && (
+            <InboxView client={client} space={space} revision={revision} onOpenNote={openNote} onChanged={refresh} />
+          )}
+          {view === "memories" && (
+            <MemoriesView
+              client={client}
+              space={space}
+              spaces={spaces}
+              revision={revision}
+              focusMemoryId={focusMemoryId}
+              onSpaceChange={setSpace}
+              onChanged={refresh}
+            />
+          )}
+          {view === "graph" && (
+            <GraphView
+              client={client}
+              space={space}
+              spaces={spaces}
+              revision={revision}
+              onSpaceChange={setSpace}
+              onOpenNote={openNote}
+              onOpenMemory={openMemory}
+            />
+          )}
+          {view === "voice" && (
+            <VoiceView client={client} space={space} spaces={spaces} onOpenNote={openNote} onChanged={refresh} />
+          )}
+          {view === "settings" && (
+            <SettingsView
+              client={client}
+              health={health}
+              theme={theme}
+              onThemeChange={onThemeChange}
+              onReopenOnboarding={() => setOnboardingOpen(true)}
+              onChanged={refresh}
+            />
+          )}
         </div>
       </main>
       {spotlightOpen && (
@@ -192,11 +221,20 @@ export function App() {
           onOpenMemory={openMemory}
         />
       )}
+      {onboardingOpen && (
+        <OnboardingModal
+          client={client}
+          theme={theme}
+          onThemeChange={onThemeChange}
+          onChanged={refresh}
+          onClose={() => setOnboardingOpen(false)}
+        />
+      )}
     </div>
   );
 }
 
-function loadTheme(): Theme {
+function loadTheme(): ThemeMode {
   try {
     return localStorage.getItem(THEME_KEY) === "dark" ? "dark" : "light";
   } catch {
@@ -204,7 +242,7 @@ function loadTheme(): Theme {
   }
 }
 
-function applyTheme(theme: Theme) {
+function applyTheme(theme: ThemeMode) {
   document.documentElement.classList.toggle("dark", theme === "dark");
   document.documentElement.style.colorScheme = theme;
 }

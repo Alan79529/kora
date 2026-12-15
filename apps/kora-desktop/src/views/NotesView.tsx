@@ -1,8 +1,10 @@
 import { Copy, Eye, Columns2, FolderInput, Pencil, Plus, Save, Trash2, Upload } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { copyToClipboard, errorMessage, type KoraClient } from "../api/client";
+import { pickFolder } from "../api/desktop";
 import type { FolderImportReport, NoteBody, NoteDetail, NoteRecord, SpaceSummary } from "../api/types";
 import { MarkdownPreview, wikilinkTargets } from "../components/MarkdownPreview";
+import { useI18n } from "../i18n";
 
 interface NotesViewProps {
   client: KoraClient;
@@ -26,6 +28,7 @@ interface Draft {
 }
 
 export function NotesView({ client, space, spaces, revision, jumpNoteId, onChanged }: NotesViewProps) {
+  const { t } = useI18n();
   const [notes, setNotes] = useState<NoteRecord[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<NoteDetail | null>(null);
@@ -145,7 +148,7 @@ export function NotesView({ client, space, spaces, revision, jumpNoteId, onChang
   async function createNote() {
     try {
       const created = await client.createNote({
-        title: "Untitled",
+        title: t("notes.untitled"),
         body: "",
         space: space ?? "general",
         tags: [],
@@ -226,7 +229,7 @@ export function NotesView({ client, space, spaces, revision, jumpNoteId, onChang
       const result = await client.search({ q: target, mode: "hybrid", limit: 8 });
       const hit = result.hits.find((item) => item.title.toLowerCase() === normalized) ?? result.hits[0];
       if (hit) setSelectedId(hit.doc_id);
-      else setError(`No note matches [[${target}]]`);
+      else setError(t("notes.noWikilink", { target }));
     } catch (caught) {
       setError(errorMessage(caught));
     }
@@ -263,25 +266,25 @@ export function NotesView({ client, space, spaces, revision, jumpNoteId, onChang
       >
         <div className="flex items-center gap-2 px-3 pb-2 pt-3">
           <input
-            aria-label="Filter notes"
+            aria-label={t("notes.filterNotes")}
             value={filter}
             onChange={(event) => setFilter(event.target.value)}
-            placeholder="Filter"
+            placeholder={t("notes.filterPlaceholder")}
             className="field"
           />
         </div>
         <div className="flex flex-wrap gap-1.5 px-3 pb-3">
           <button type="button" onClick={() => void createNote()} className="btn-primary">
             <Plus size={14} strokeWidth={1.5} aria-hidden />
-            New Note
+            {t("notes.newNote")}
           </button>
           <button type="button" onClick={() => fileRef.current?.click()} className="btn-quiet">
             <Upload size={14} strokeWidth={1.5} aria-hidden />
-            Import File
+            {t("notes.importFile")}
           </button>
           <button type="button" onClick={() => setImportOpen(true)} className="btn-quiet">
             <FolderInput size={14} strokeWidth={1.5} aria-hidden />
-            Import Folder
+            {t("notes.importFolder")}
           </button>
           <input
             ref={fileRef}
@@ -289,7 +292,7 @@ export function NotesView({ client, space, spaces, revision, jumpNoteId, onChang
             accept=".md,.markdown,.pdf,text/markdown,application/pdf"
             multiple
             className="hidden"
-            aria-label="Import MD/PDF file"
+            aria-label={t("notes.importFileAria")}
             onChange={(event) => {
               if (event.target.files) void importFiles(event.target.files);
               event.target.value = "";
@@ -299,11 +302,11 @@ export function NotesView({ client, space, spaces, revision, jumpNoteId, onChang
         <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
           {visible.length === 0 && (
             <p className="px-2 py-8 text-center text-[13px] text-muted">
-              {dragging ? "Drop a Markdown or PDF file" : "No notes in this space yet."}
+              {dragging ? t("notes.dropFile") : t("notes.noNotes")}
             </p>
           )}
           {visible.map((note) => {
-            const title = draft && draft.id === note.id ? draft.title || "Untitled" : note.title;
+            const title = draft && draft.id === note.id ? draft.title || t("notes.untitled") : note.title;
             const active = note.id === selectedId;
             return (
               <button
@@ -315,7 +318,7 @@ export function NotesView({ client, space, spaces, revision, jumpNoteId, onChang
                   active ? "bg-card shadow-[0_1px_2px_rgba(15,23,42,0.05)]" : "hover:bg-card/70"
                 }`}
               >
-                <div className="truncate text-[13.5px] font-medium">{title || "Untitled"}</div>
+                <div className="truncate text-[13.5px] font-medium">{title || t("notes.untitled")}</div>
                 <div className="mt-0.5 truncate text-[11px] text-muted">
                   {note.space} · {note.updated_at.slice(0, 10)}
                 </div>
@@ -329,38 +332,38 @@ export function NotesView({ client, space, spaces, revision, jumpNoteId, onChang
         {!draft && (
           <div className="grid h-full place-items-center px-8 text-center text-muted">
             <div>
-              <p className="text-[15px] text-ink">Select a note or create one.</p>
-              <p className="mt-1 text-[13px]">Import Markdown and PDF, or drop a file on the list.</p>
+              <p className="text-[15px] text-ink">{t("notes.emptyTitle")}</p>
+              <p className="mt-1 text-[13px]">{t("notes.emptyHint")}</p>
             </div>
           </div>
         )}
         {draft && (
           <>
             <div className="flex flex-wrap items-center gap-2 border-b border-line px-5 py-2.5">
-              <div className="flex rounded-lg border border-line p-0.5" role="group" aria-label="Editor mode">
+              <div className="flex rounded-lg border border-line p-0.5" role="group" aria-label={t("notes.editorMode")}>
                 <ModeButton current={mode} id="edit" icon={<Pencil size={13} strokeWidth={1.5} aria-hidden />} onClick={setMode}>
-                  Edit
+                  {t("notes.edit")}
                 </ModeButton>
                 <ModeButton current={mode} id="split" icon={<Columns2 size={13} strokeWidth={1.5} aria-hidden />} onClick={setMode}>
-                  Split
+                  {t("notes.split")}
                 </ModeButton>
                 <ModeButton current={mode} id="preview" icon={<Eye size={13} strokeWidth={1.5} aria-hidden />} onClick={setMode}>
-                  Preview
+                  {t("notes.preview")}
                 </ModeButton>
               </div>
               <div className="ml-auto flex flex-wrap items-center gap-1.5">
                 <button type="button" onClick={() => void copyPrompt()} className="btn-quiet">
                   <Copy size={14} strokeWidth={1.5} aria-hidden />
-                  Copy Distill Prompt
+                  {t("notes.copyDistill")}
                 </button>
-                {copied && <span role="status" className="text-[12px] text-emerald">Copied</span>}
+                {copied && <span role="status" className="text-[12px] text-emerald">{t("common.copied")}</span>}
                 <button type="button" onClick={() => void save()} disabled={saving} className="btn-primary">
                   <Save size={14} strokeWidth={1.5} aria-hidden />
-                  Save
+                  {t("common.save")}
                 </button>
                 <button type="button" onClick={() => void removeNote()} className="btn-quiet text-amber">
                   <Trash2 size={14} strokeWidth={1.5} aria-hidden />
-                  {confirmDelete ? "Confirm delete" : "Delete"}
+                  {confirmDelete ? t("common.confirmDelete") : t("common.delete")}
                 </button>
               </div>
             </div>
@@ -373,7 +376,7 @@ export function NotesView({ client, space, spaces, revision, jumpNoteId, onChang
               {mode !== "preview" && (
                 <div className="flex min-h-0 flex-col overflow-y-auto px-8 py-6">
                   <input
-                    aria-label="Note title"
+                    aria-label={t("notes.noteTitle")}
                     value={draft.title}
                     onChange={(event) => update({ title: event.target.value })}
                     onKeyDown={(event) => {
@@ -382,12 +385,12 @@ export function NotesView({ client, space, spaces, revision, jumpNoteId, onChang
                         bodyRef.current?.focus();
                       }
                     }}
-                    placeholder="Untitled"
+                    placeholder={t("notes.untitled")}
                     className="w-full bg-transparent text-[28px] font-semibold tracking-[-0.03em] outline-none placeholder:text-muted"
                   />
                   <div className="mt-4 flex flex-wrap items-center gap-2">
                     <input
-                      aria-label="Note space"
+                      aria-label={t("notes.noteSpace")}
                       list="kora-note-spaces"
                       value={draft.space}
                       onChange={(event) => update({ space: event.target.value })}
@@ -409,7 +412,7 @@ export function NotesView({ client, space, spaces, revision, jumpNoteId, onChang
                       </button>
                     ))}
                     <input
-                      aria-label="Add tag"
+                      aria-label={t("notes.addTag")}
                       value={tagDraft}
                       onChange={(event) => setTagDraft(event.target.value)}
                       onKeyDown={(event) => {
@@ -418,7 +421,7 @@ export function NotesView({ client, space, spaces, revision, jumpNoteId, onChang
                           commitTag();
                         }
                       }}
-                      placeholder="Add tag"
+                      placeholder={t("notes.addTagPlaceholder")}
                       className="field max-w-[140px]"
                     />
                   </div>
@@ -433,13 +436,15 @@ export function NotesView({ client, space, spaces, revision, jumpNoteId, onChang
                   )}
                   <textarea
                     ref={bodyRef}
-                    aria-label="Note body"
+                    aria-label={t("notes.noteBody")}
                     value={draft.body}
                     onChange={(event) => update({ body: event.target.value })}
-                    placeholder="Write in Markdown. Link notes with [[wikilinks]]."
+                    placeholder={t("notes.bodyPlaceholder")}
                     className="mt-4 min-h-[320px] flex-1 resize-none bg-transparent text-[15px] leading-7 outline-none placeholder:text-muted"
                   />
-                  <p className="pt-2 text-[11px] text-muted">{draft.dirty ? "Unsaved" : "Saved"} · Ctrl+S</p>
+                  <p className="pt-2 text-[11px] text-muted">
+                    {t("notes.saveHint", { status: draft.dirty ? t("notes.unsaved") : t("notes.saved") })}
+                  </p>
                 </div>
               )}
               {mode !== "edit" && (
@@ -479,6 +484,7 @@ function ImportFolderModal({
   onClose: () => void;
   onImported: () => void;
 }) {
+  const { t } = useI18n();
   const [path, setPath] = useState("");
   const [spaceOverride, setSpaceOverride] = useState(space ?? "");
   const [busy, setBusy] = useState(false);
@@ -517,14 +523,14 @@ function ImportFolderModal({
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="Import Folder"
+        aria-label={t("notes.importFolderTitle")}
         className="w-full max-w-[460px] overflow-hidden rounded-2xl border border-line bg-card shadow-[0_24px_80px_rgba(15,23,42,0.18)]"
         onMouseDown={(event) => event.stopPropagation()}
       >
         <div className="border-b border-line px-5 py-3">
-          <h2 className="text-[15px] font-semibold tracking-[-0.02em]">Import Folder</h2>
+          <h2 className="text-[15px] font-semibold tracking-[-0.02em]">{t("notes.importFolderTitle")}</h2>
           <p className="mt-1 text-[12px] leading-5 text-muted">
-            Import a local Markdown vault. Blank Space auto-detects from subfolder names.
+            {t("notes.importFolderHint")}
           </p>
         </div>
         <form
@@ -535,24 +541,37 @@ function ImportFolderModal({
           }}
         >
           <label className="text-[12px] text-muted">
-            Folder path
-            <input
-              ref={pathRef}
-              aria-label="Folder path"
-              value={path}
-              onChange={(event) => setPath(event.target.value)}
-              placeholder="D:\Notes\ObsidianVault"
-              className="field mt-1"
-            />
+            {t("notes.folderPath")}
+            <div className="mt-1 flex gap-2">
+              <input
+                ref={pathRef}
+                aria-label={t("notes.folderPath")}
+                value={path}
+                onChange={(event) => setPath(event.target.value)}
+                placeholder="D:\Notes\ObsidianVault"
+                className="field"
+              />
+              <button
+                type="button"
+                className="btn-quiet shrink-0"
+                onClick={() => {
+                  void pickFolder({ title: t("notes.importFolderTitle") }).then((picked) => {
+                    if (picked) setPath(picked);
+                  });
+                }}
+              >
+                {t("common.browse")}
+              </button>
+            </div>
           </label>
           <label className="text-[12px] text-muted">
-            Space override
+            {t("notes.spaceOverride")}
             <input
-              aria-label="Space override"
+              aria-label={t("notes.spaceOverride")}
               list="kora-import-spaces"
               value={spaceOverride}
               onChange={(event) => setSpaceOverride(event.target.value)}
-              placeholder="Blank = auto-detect from subfolder names"
+              placeholder={t("notes.spaceOverridePlaceholder")}
               className="field mt-1"
             />
             <datalist id="kora-import-spaces">
@@ -570,19 +589,19 @@ function ImportFolderModal({
             <div role="status" data-testid="import-folder-report" className="rounded-xl bg-canvas px-3 py-3 text-[13px]">
               <dl className="grid grid-cols-3 gap-2 text-center">
                 <div>
-                  <dt className="text-[11px] uppercase tracking-[0.04em] text-muted">imported</dt>
+                  <dt className="text-[11px] uppercase tracking-[0.04em] text-muted">{t("notes.imported")}</dt>
                   <dd className="mt-0.5 font-semibold tabular-nums" data-testid="imported">
                     {report.imported}
                   </dd>
                 </div>
                 <div>
-                  <dt className="text-[11px] uppercase tracking-[0.04em] text-muted">skipped_unchanged</dt>
+                  <dt className="text-[11px] uppercase tracking-[0.04em] text-muted">{t("notes.skipped")}</dt>
                   <dd className="mt-0.5 font-semibold tabular-nums" data-testid="skipped_unchanged">
                     {report.skipped_unchanged}
                   </dd>
                 </div>
                 <div>
-                  <dt className="text-[11px] uppercase tracking-[0.04em] text-muted">failed</dt>
+                  <dt className="text-[11px] uppercase tracking-[0.04em] text-muted">{t("notes.failed")}</dt>
                   <dd className="mt-0.5 font-semibold tabular-nums" data-testid="failed">
                     {report.failed}
                   </dd>
@@ -599,10 +618,10 @@ function ImportFolderModal({
           )}
           <div className="mt-1 flex justify-end gap-2">
             <button type="button" className="btn-quiet" onClick={onClose}>
-              {report ? "Done" : "Cancel"}
+              {report ? t("common.done") : t("common.cancel")}
             </button>
             <button type="submit" className="btn-primary" disabled={busy || !path.trim()}>
-              {busy ? "Importing…" : "Import"}
+              {busy ? t("notes.importing") : t("notes.import")}
             </button>
           </div>
         </form>

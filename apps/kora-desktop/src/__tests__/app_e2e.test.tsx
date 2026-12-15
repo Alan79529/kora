@@ -20,6 +20,8 @@ beforeEach(() => {
     configurable: true,
     value: { writeText },
   });
+  localStorage.setItem("kora-onboarding-done", "1");
+  localStorage.setItem("kora-locale", "en");
 });
 
 afterEach(() => {

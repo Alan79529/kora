@@ -1,8 +1,9 @@
-import { Brain, FileText, Inbox, Mic, Moon, Network, Search, Sun } from "lucide-react";
+import { Brain, FileText, Inbox, Mic, Moon, Network, Search, Settings, Sun } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import type { SpaceSummary } from "../api/types";
+import { useI18n } from "../i18n";
 
-export type WorkspaceView = "notes" | "inbox" | "memories" | "graph" | "voice";
+export type WorkspaceView = "notes" | "inbox" | "memories" | "graph" | "voice" | "settings";
 
 interface SidebarProps {
   view: WorkspaceView;
@@ -35,6 +36,7 @@ export function Sidebar({
   theme,
   onToggleTheme,
 }: SidebarProps) {
+  const { t } = useI18n();
   const [spaceDraft, setSpaceDraft] = useState("");
   const [addingSpace, setAddingSpace] = useState(false);
 
@@ -53,18 +55,18 @@ export function Sidebar({
                 className={`h-1.5 w-1.5 rounded-full ${vaultPath ? "bg-emerald" : "bg-slate-400"}`}
                 aria-hidden
               />
-              Local
+              {t("common.local")}
             </div>
           </div>
         </div>
         <button
           type="button"
           onClick={onOpenSpotlight}
-          aria-label="Search, Ctrl+K"
+          aria-label={t("sidebar.searchAria")}
           className="mt-4 flex w-full items-center gap-2 rounded-lg border border-line bg-card px-2.5 py-1.5 text-left text-[13px] text-muted shadow-[0_1px_1px_rgba(15,23,42,0.03)]"
         >
           <Search size={14} strokeWidth={1.5} aria-hidden />
-          <span className="flex-1">Search</span>
+          <span className="flex-1">{t("sidebar.search")}</span>
           <kbd>Ctrl K</kbd>
         </button>
       </div>
@@ -72,57 +74,67 @@ export function Sidebar({
       <nav aria-label="Primary" className="mt-2 flex flex-col gap-0.5 px-2">
         <NavButton
           current={view === "notes"}
-          label={`All Notes, ${noteCount}`}
+          label={t("sidebar.notesLabel", { count: noteCount })}
           icon={<FileText size={15} strokeWidth={1.5} aria-hidden />}
           onClick={() => onViewChange("notes")}
           count={noteCount}
         >
-          All Notes
+          {t("sidebar.notes")}
         </NavButton>
         <NavButton
           current={view === "inbox"}
-          label={`Memory Inbox, ${inboxCount} pending`}
+          label={t("sidebar.inboxLabel", { count: inboxCount })}
           icon={<Inbox size={15} strokeWidth={1.5} aria-hidden />}
           onClick={() => onViewChange("inbox")}
           badge={inboxCount}
         >
-          Memory Inbox
+          {t("sidebar.inbox")}
         </NavButton>
         <NavButton
           current={view === "memories"}
-          label={`Memories, ${memoryCount}`}
+          label={t("sidebar.memoriesLabel", { count: memoryCount })}
           icon={<Brain size={15} strokeWidth={1.5} aria-hidden />}
           onClick={() => onViewChange("memories")}
           count={memoryCount}
         >
-          Memories
+          {t("sidebar.memories")}
         </NavButton>
         <NavButton
           current={view === "graph"}
-          label="Knowledge Graph"
+          label={t("sidebar.graph")}
           icon={<Network size={15} strokeWidth={1.5} aria-hidden />}
           onClick={() => onViewChange("graph")}
         >
-          Knowledge Graph
+          {t("sidebar.graph")}
         </NavButton>
         <NavButton
           current={view === "voice"}
-          label="Voice Capture"
+          label={t("sidebar.voice")}
           icon={<Mic size={15} strokeWidth={1.5} aria-hidden />}
           onClick={() => onViewChange("voice")}
           dot={asrReachable}
-          dotLabel={asrReachable ? "Local ASR reachable" : "Local ASR unreachable"}
+          dotLabel={asrReachable ? t("sidebar.asrReachable") : t("sidebar.asrUnreachable")}
         >
-          Voice Capture
+          {t("sidebar.voice")}
+        </NavButton>
+        <NavButton
+          current={view === "settings"}
+          label={t("sidebar.settings")}
+          icon={<Settings size={15} strokeWidth={1.5} aria-hidden />}
+          onClick={() => onViewChange("settings")}
+        >
+          {t("sidebar.settings")}
         </NavButton>
       </nav>
 
       <div className="mt-5 min-h-0 flex-1 overflow-y-auto px-2">
         <div className="mb-1 flex items-center justify-between px-2">
-          <span className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted">Spaces</span>
+          <span className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted">
+            {t("sidebar.spaces")}
+          </span>
           <button
             type="button"
-            aria-label="Filter by space"
+            aria-label={t("sidebar.filterBySpace")}
             aria-expanded={addingSpace}
             onClick={() => setAddingSpace((open) => !open)}
             className="grid h-5 w-5 place-items-center rounded-md text-muted hover:bg-card hover:text-ink"
@@ -142,16 +154,16 @@ export function Sidebar({
             }}
           >
             <input
-              aria-label="Space filter"
+              aria-label={t("sidebar.spaceFilter")}
               className="field"
               value={spaceDraft}
-              placeholder="Filter a space"
+              placeholder={t("sidebar.filterASpace")}
               onChange={(event) => setSpaceDraft(event.target.value)}
             />
           </form>
         )}
         <SpaceButton active={space === null} onClick={() => onSpaceChange(null)}>
-          All spaces
+          {t("sidebar.allSpaces")}
         </SpaceButton>
         {spaces.map((item) => (
           <SpaceButton
@@ -169,14 +181,14 @@ export function Sidebar({
         <button
           type="button"
           onClick={onToggleTheme}
-          aria-label={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
+          aria-label={theme === "dark" ? t("sidebar.switchToLight") : t("sidebar.switchToDark")}
           className="mb-2 flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-[13px] text-muted hover:bg-card hover:text-ink"
         >
           {theme === "dark" ? <Sun size={14} strokeWidth={1.5} aria-hidden /> : <Moon size={14} strokeWidth={1.5} aria-hidden />}
-          {theme === "dark" ? "Light mode" : "Dark mode"}
+          {theme === "dark" ? t("sidebar.lightMode") : t("sidebar.darkMode")}
         </button>
-        <p className="truncate px-2 text-[11px] text-muted" title={vaultPath || "Local vault"}>
-          {vaultPath || "Local vault"}
+        <p className="truncate px-2 text-[11px] text-muted" title={vaultPath || t("sidebar.localVault")}>
+          {vaultPath || t("sidebar.localVault")}
         </p>
       </footer>
     </aside>
@@ -192,10 +204,11 @@ export function SpaceFilterBar({
   space: string | null;
   onSpaceChange: (space: string | null) => void;
 }) {
+  const { t } = useI18n();
   return (
-    <div className="flex flex-wrap gap-1.5" role="toolbar" aria-label="Space filter">
+    <div className="flex flex-wrap gap-1.5" role="toolbar" aria-label={t("sidebar.spaceFilter")}>
       <FilterChip active={space === null} onClick={() => onSpaceChange(null)}>
-        All
+        {t("sidebar.all")}
       </FilterChip>
       {spaces.map((item) => (
         <FilterChip key={item.space} active={space === item.space} onClick={() => onSpaceChange(item.space)}>
@@ -308,7 +321,7 @@ function NavButton({
 function KoraMark() {
   return (
     <svg viewBox="0 0 32 32" aria-hidden className="h-7 w-7 shrink-0">
-      <rect width="32" height="32" rx="8" fill="#4F46E5" />
+      <rect width="32" height="32" rx="8" fill="var(--color-accent)" />
       <path
         fill="white"
         d="M10 8.5h2.2v6.1l6.2-6.1H21l-6.6 6.3L21.4 23.5h-2.7l-5.5-6.4v6.4H10V8.5z"

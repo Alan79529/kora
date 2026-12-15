@@ -3,6 +3,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { copyToClipboard, errorMessage, type KoraClient } from "../api/client";
 import type { MemoryBriefing, MemoryKind, MemoryRecord, SpaceSummary } from "../api/types";
 import { SpaceFilterBar } from "../components/Sidebar";
+import { useI18n } from "../i18n";
 
 const KINDS: MemoryKind[] = ["profile", "preference", "principle", "conclusion", "fact"];
 
@@ -25,6 +26,7 @@ export function MemoriesView({
   onSpaceChange,
   onChanged,
 }: MemoriesViewProps) {
+  const { t } = useI18n();
   const [briefing, setBriefing] = useState<MemoryBriefing | null>(null);
   const [briefingOpen, setBriefingOpen] = useState(true);
   const [memories, setMemories] = useState<MemoryRecord[]>([]);
@@ -103,17 +105,17 @@ export function MemoriesView({
       <div className="mx-auto flex max-w-3xl flex-col gap-5">
         <header className="flex flex-wrap items-end justify-between gap-3">
           <div>
-            <h1 className="text-[26px] font-semibold tracking-[-0.03em]">Memories</h1>
-            <p className="mt-1 text-[13px] text-muted">Pinned profile, active memories, and the evolution timeline.</p>
+            <h1 className="text-[26px] font-semibold tracking-[-0.03em]">{t("memories.title")}</h1>
+            <p className="mt-1 text-[13px] text-muted">{t("memories.subtitle")}</p>
           </div>
           <button type="button" className="btn-primary" onClick={() => setAdding((open) => !open)}>
-            + Add Memory
+            {t("memories.addMemory")}
           </button>
         </header>
         <SpaceFilterBar spaces={spaces} space={space} onSpaceChange={onSpaceChange} />
         <label className="inline-flex items-center gap-2 text-[13px] text-muted">
           <input type="checkbox" checked={showHistory} onChange={(event) => setShowHistory(event.target.checked)} />
-          Show Superseded History
+          {t("memories.showHistory")}
         </label>
         {error && (
           <p role="alert" className="text-[13px] text-amber">
@@ -128,16 +130,16 @@ export function MemoriesView({
             onClick={() => setBriefingOpen((open) => !open)}
           >
             <ChevronDown size={15} strokeWidth={1.5} className={briefingOpen ? "" : "-rotate-90"} aria-hidden />
-            <span className="font-medium">Agent Briefing</span>
-            <span className="text-[12px] text-muted">under 500 tokens</span>
-            {briefing && <span className="pill ml-auto">{briefing.token_estimate} tokens</span>}
+            <span className="font-medium">{t("memories.briefing")}</span>
+            <span className="text-[12px] text-muted">{t("memories.under500")}</span>
+            {briefing && <span className="pill ml-auto">{t("memories.tokens", { count: briefing.token_estimate })}</span>}
           </button>
           {briefingOpen && briefing && (
             <div className="border-t border-line px-4 py-3">
               <div className="mb-2 flex justify-end">
                 <button type="button" className="btn-quiet" onClick={() => void copyBriefing()}>
                   <Copy size={13} strokeWidth={1.5} aria-hidden />
-                  {copied ? "Copied" : "Copy"}
+                  {copied ? t("common.copied") : t("common.copy")}
                 </button>
               </div>
               <pre className="whitespace-pre-wrap font-sans text-[13px] leading-6 text-ink">{briefing.markdown}</pre>
@@ -153,15 +155,15 @@ export function MemoriesView({
             }}
           >
             <textarea
-              aria-label="New memory"
+              aria-label={t("memories.newMemory")}
               value={draftText}
               onChange={(event) => setDraftText(event.target.value)}
-              placeholder="A durable preference, principle, or fact"
+              placeholder={t("memories.newMemoryPlaceholder")}
               className="field min-h-[72px]"
             />
             <div className="flex gap-2">
               <select
-                aria-label="Memory kind"
+                aria-label={t("memories.memoryKind")}
                 value={draftKind}
                 onChange={(event) => setDraftKind(event.target.value as MemoryKind)}
                 className="field max-w-[180px]"
@@ -173,23 +175,23 @@ export function MemoriesView({
                 ))}
               </select>
               <button type="submit" className="btn-primary">
-                Add Memory
+                {t("memories.addMemorySubmit")}
               </button>
             </div>
           </form>
         )}
-        <MemorySection title="Pinned Core Profile & Preferences" empty="No pinned memories yet.">
+        <MemorySection title={t("memories.pinnedSection")} empty={t("memories.pinnedEmpty")}>
           {pinned.map((memory) => (
             <MemoryCard key={memory.id} client={client} memory={memory} highlight={memory.id === focusMemoryId} onChanged={onChanged} onError={setError} />
           ))}
         </MemorySection>
-        <MemorySection title="Active Evolving Memories" empty="No active memories in this space.">
+        <MemorySection title={t("memories.activeSection")} empty={t("memories.activeEmpty")}>
           {active.map((memory) => (
             <MemoryCard key={memory.id} client={client} memory={memory} highlight={memory.id === focusMemoryId} onChanged={onChanged} onError={setError} />
           ))}
         </MemorySection>
         {showHistory && (
-          <MemorySection title="Superseded History" empty="No superseded memories.">
+          <MemorySection title={t("memories.historySection")} empty={t("memories.historyEmpty")}>
             {superseded.map((memory) => (
               <MemoryCard key={memory.id} client={client} memory={memory} highlight={memory.id === focusMemoryId} onChanged={onChanged} onError={setError} />
             ))}
@@ -224,6 +226,7 @@ function MemoryCard({
   onChanged: () => void;
   onError: (message: string | null) => void;
 }) {
+  const { t } = useI18n();
   const [supersedeText, setSupersedeText] = useState("");
   const [openSupersede, setOpenSupersede] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -277,7 +280,7 @@ function MemoryCard({
         <span className="pill">{memory.kind}</span>
         <span className="pill">{memory.space}</span>
         <span className="pill">{memory.source_agent}</span>
-        {superseded && <span className="pill">superseded</span>}
+        {superseded && <span className="pill">{t("memories.superseded")}</span>}
       </div>
       <p className={`mt-2 text-[14px] leading-6 ${superseded ? "text-muted line-through decoration-slate-400" : ""}`}>
         {memory.text}
@@ -288,12 +291,12 @@ function MemoryCard({
           className="mt-1 text-[12px] text-accent"
           onClick={() => document.getElementById(`memory-${memory.superseded_by}`)?.scrollIntoView({ block: "center" })}
         >
-          Superseded by {memory.superseded_by}
+          {t("memories.supersededBy", { id: memory.superseded_by })}
         </button>
       )}
       <div className="mt-3">
         <div className="mb-1 flex justify-between text-[11px] text-muted">
-          <span>Strength</span>
+          <span>{t("memories.strength")}</span>
           <span>{Math.round(strength * 100)}%</span>
         </div>
         <div className="h-1 overflow-hidden rounded-full bg-canvas" aria-hidden>
@@ -304,14 +307,14 @@ function MemoryCard({
         <div className="mt-3 flex flex-wrap gap-1.5">
           <button type="button" className="btn-quiet" onClick={() => void togglePin()}>
             {memory.pinned ? <PinOff size={13} strokeWidth={1.5} aria-hidden /> : <Pin size={13} strokeWidth={1.5} aria-hidden />}
-            {memory.pinned ? "Unpin" : "Pin"}
+            {memory.pinned ? t("common.unpin") : t("common.pin")}
           </button>
           <button type="button" className="btn-quiet" onClick={() => setOpenSupersede((open) => !open)}>
-            Supersede
+            {t("memories.supersede")}
           </button>
           <button type="button" className="btn-quiet" onClick={() => void remove()}>
             <Trash2 size={13} strokeWidth={1.5} aria-hidden />
-            {confirmDelete ? "Confirm delete" : "Delete"}
+            {confirmDelete ? t("common.confirmDelete") : t("common.delete")}
           </button>
         </div>
       )}
@@ -327,11 +330,11 @@ function MemoryCard({
             aria-label={`Supersede ${memory.id}`}
             value={supersedeText}
             onChange={(event) => setSupersedeText(event.target.value)}
-            placeholder="Replacement memory"
+            placeholder={t("memories.replacement")}
             className="field min-h-[64px]"
           />
           <button type="submit" className="btn-primary self-start">
-            Supersede
+            {t("memories.supersede")}
           </button>
         </form>
       )}
