@@ -257,6 +257,27 @@ export interface GraphRebuildReport {
   edge_count: number;
 }
 
+export interface ClipUrlInput {
+  url: string;
+  space?: string;
+  tags?: string[];
+  title?: string;
+}
+
+export interface ClipUrlResponse {
+  note: NoteDetail;
+  url: string;
+  title: string;
+  char_count: number;
+}
+
+export interface EmbeddingReindexReport {
+  chunks_reindexed: number;
+  memories_reindexed: number;
+  embedder_model: string;
+  dim: number;
+}
+
 export interface DesktopInfo {
   api_base_url: string;
   kora_home: string;

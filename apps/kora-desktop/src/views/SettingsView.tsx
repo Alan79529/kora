@@ -12,6 +12,7 @@ import {
 import type {
   DesktopInfo,
   DiscoveredModel,
+  EmbeddingReindexReport,
   GraphRebuildReport,
   HealthResponse,
   VoiceEngineStatus,
@@ -65,6 +66,8 @@ export function SettingsView({
   const [notice, setNotice] = useState<string | null>(null);
   const [rebuild, setRebuild] = useState<GraphRebuildReport | null>(null);
   const [rebuilding, setRebuilding] = useState(false);
+  const [reindex, setReindex] = useState<EmbeddingReindexReport | null>(null);
+  const [reindexing, setReindexing] = useState(false);
 
   useEffect(() => {
     if (desktopInfo) setDesktop(desktopInfo);
@@ -231,6 +234,27 @@ export function SettingsView({
       setRebuilding(false);
     }
   }
+
+  async function reindexEmbeddings() {
+    if (busy) return;
+    setBusy(true);
+    setReindexing(true);
+    setError(null);
+    try {
+      const report = await client.reindexEmbeddings();
+      setReindex(report);
+      setNotice(null);
+      onChanged();
+    } catch (caught) {
+      setError(errorMessage(caught));
+    } finally {
+      setBusy(false);
+      setReindexing(false);
+    }
+  }
+
+  const embedderModel = health?.embedder_model ?? "—";
+  const neuralEmbedder = isNeuralEmbedder(health?.embedder_model);
 
   const running = engine?.running === true;
   const logTail = (engine?.logs ?? []).slice(-24);
@@ -468,17 +492,40 @@ export function SettingsView({
             <Stat label={t("settings.entities")} value={health?.entity_count ?? "—"} />
             <Stat label={t("settings.edges")} value={health?.edge_count ?? "—"} />
           </dl>
-          <p className="mt-3 text-[12px] text-muted">
-            {t("settings.embedder")}: {health?.embedder_model ?? "—"}
-          </p>
-          <button
-            type="button"
-            className="btn-primary mt-4"
-            disabled={busy}
-            onClick={() => void rebuildGraph()}
-          >
-            {rebuilding ? t("settings.rebuilding") : t("settings.rebuild")}
-          </button>
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <span className="text-[12px] text-muted">{t("settings.embedder")}</span>
+            <span
+              data-testid="embedder-badge"
+              className={`pill ${neuralEmbedder ? "text-emerald" : "text-muted"}`}
+            >
+              {neuralEmbedder ? (
+                <>
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald" aria-hidden />
+                  {embedderModel} · {t("settings.offlineNeural")}
+                </>
+              ) : (
+                embedderModel
+              )}
+            </span>
+          </div>
+          <div className="mt-4 flex flex-wrap gap-2">
+            <button
+              type="button"
+              className="btn-primary"
+              disabled={busy}
+              onClick={() => void rebuildGraph()}
+            >
+              {rebuilding ? t("settings.rebuilding") : t("settings.rebuild")}
+            </button>
+            <button
+              type="button"
+              className="btn-quiet"
+              disabled={busy}
+              onClick={() => void reindexEmbeddings()}
+            >
+              {reindexing ? t("settings.reindexing") : t("settings.reindex")}
+            </button>
+          </div>
           {rebuild && (
             <p role="status" className="mt-2 text-[12px] text-muted">
               {t("settings.rebuilt", {
@@ -486,6 +533,15 @@ export function SettingsView({
                 memories: rebuild.memories_indexed,
                 entities: rebuild.entity_count,
                 edges: rebuild.edge_count,
+              })}
+            </p>
+          )}
+          {reindex && (
+            <p role="status" data-testid="reindex-report" className="mt-2 text-[12px] text-muted">
+              {t("settings.reindexed", {
+                chunks: reindex.chunks_reindexed,
+                memories: reindex.memories_reindexed,
+                dim: reindex.dim,
               })}
             </p>
           )}
@@ -568,4 +624,10 @@ function readVoiceMode(): VoiceMode {
   } catch {
     return "local";
   }
+}
+
+function isNeuralEmbedder(model: string | undefined): boolean {
+  if (!model) return false;
+  const needle = model.toLowerCase();
+  return needle.includes("onnx") || needle.includes("bge");
 }

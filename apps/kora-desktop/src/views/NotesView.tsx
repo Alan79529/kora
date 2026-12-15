@@ -1,4 +1,4 @@
-import { Copy, Eye, Columns2, FolderInput, Pencil, Plus, Save, Trash2, Upload } from "lucide-react";
+import { Copy, Eye, Columns2, FolderInput, Globe, Pencil, Plus, Save, Trash2, Upload } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { copyToClipboard, errorMessage, type KoraClient } from "../api/client";
 import { pickFolder } from "../api/desktop";
@@ -42,6 +42,7 @@ export function NotesView({ client, space, spaces, revision, jumpNoteId, onChang
   const [dragging, setDragging] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  const [clipOpen, setClipOpen] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const bodyRef = useRef<HTMLTextAreaElement>(null);
   const copyTimer = useRef<number | null>(null);
@@ -286,6 +287,10 @@ export function NotesView({ client, space, spaces, revision, jumpNoteId, onChang
             <FolderInput size={14} strokeWidth={1.5} aria-hidden />
             {t("notes.importFolder")}
           </button>
+          <button type="button" onClick={() => setClipOpen(true)} className="btn-quiet">
+            <Globe size={14} strokeWidth={1.5} aria-hidden />
+            {t("notes.clipUrl")}
+          </button>
           <input
             ref={fileRef}
             type="file"
@@ -467,6 +472,23 @@ export function NotesView({ client, space, spaces, revision, jumpNoteId, onChang
           }}
         />
       )}
+      {clipOpen && (
+        <ClipUrlModal
+          client={client}
+          space={space}
+          spaces={spaces}
+          onClose={() => setClipOpen(false)}
+          onClipped={(note) => {
+            setSelectedId(note.meta.id);
+            setDetail(note);
+            setDraft(toDraft(note));
+            setMode("edit");
+            setError(null);
+            setClipOpen(false);
+            onChanged();
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -628,6 +650,150 @@ function ImportFolderModal({
       </div>
     </div>
   );
+}
+
+function ClipUrlModal({
+  client,
+  space,
+  spaces,
+  onClose,
+  onClipped,
+}: {
+  client: KoraClient;
+  space: string | null;
+  spaces: SpaceSummary[];
+  onClose: () => void;
+  onClipped: (note: NoteDetail) => void;
+}) {
+  const { t } = useI18n();
+  const [url, setUrl] = useState("");
+  const [title, setTitle] = useState("");
+  const [spaceOverride, setSpaceOverride] = useState(space ?? "general");
+  const [tags, setTags] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const urlRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    urlRef.current?.focus();
+  }, []);
+
+  async function submit() {
+    const nextUrl = url.trim();
+    if (!nextUrl || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const clipped = await client.clipUrl({
+        url: nextUrl,
+        title: title.trim() || undefined,
+        space: spaceOverride.trim() || undefined,
+        tags: parseTagList(tags),
+      });
+      onClipped(clipped.note);
+    } catch (caught) {
+      setError(errorMessage(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-40 flex items-start justify-center bg-[rgba(15,23,42,0.28)] px-4 pt-[16vh] backdrop-blur-[2px]"
+      onMouseDown={onClose}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={t("notes.clipUrlTitle")}
+        className="w-full max-w-[460px] overflow-hidden rounded-2xl border border-line bg-card shadow-[0_24px_80px_rgba(15,23,42,0.18)]"
+        onMouseDown={(event) => event.stopPropagation()}
+      >
+        <div className="border-b border-line px-5 py-3">
+          <h2 className="text-[15px] font-semibold tracking-[-0.02em]">{t("notes.clipUrlTitle")}</h2>
+          <p className="mt-1 text-[12px] leading-5 text-muted">{t("notes.clipUrlHint")}</p>
+        </div>
+        <form
+          className="flex flex-col gap-3 px-5 py-4"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void submit();
+          }}
+        >
+          <label className="text-[12px] text-muted">
+            {t("notes.clipUrlField")}
+            <input
+              ref={urlRef}
+              aria-label={t("notes.clipUrlField")}
+              value={url}
+              onChange={(event) => setUrl(event.target.value)}
+              placeholder={t("notes.clipUrlPlaceholder")}
+              className="field mt-1"
+              inputMode="url"
+              autoComplete="url"
+            />
+          </label>
+          <label className="text-[12px] text-muted">
+            {t("notes.clipTitle")}
+            <input
+              aria-label={t("notes.clipTitle")}
+              value={title}
+              onChange={(event) => setTitle(event.target.value)}
+              placeholder={t("notes.clipTitlePlaceholder")}
+              className="field mt-1"
+            />
+          </label>
+          <label className="text-[12px] text-muted">
+            {t("notes.clipSpace")}
+            <input
+              aria-label={t("notes.clipSpace")}
+              list="kora-clip-spaces"
+              value={spaceOverride}
+              onChange={(event) => setSpaceOverride(event.target.value)}
+              placeholder={t("notes.clipSpace")}
+              className="field mt-1"
+            />
+            <datalist id="kora-clip-spaces">
+              {spaces.map((item) => (
+                <option key={item.space} value={item.space} />
+              ))}
+            </datalist>
+          </label>
+          <label className="text-[12px] text-muted">
+            {t("notes.clipTags")}
+            <input
+              aria-label={t("notes.clipTags")}
+              value={tags}
+              onChange={(event) => setTags(event.target.value)}
+              placeholder={t("notes.clipTagsPlaceholder")}
+              className="field mt-1"
+            />
+          </label>
+          {error && (
+            <p role="alert" className="text-[13px] text-amber">
+              {error}
+            </p>
+          )}
+          <div className="mt-1 flex justify-end gap-2">
+            <button type="button" className="btn-quiet" onClick={onClose}>
+              {t("common.cancel")}
+            </button>
+            <button type="submit" className="btn-primary" disabled={busy || !url.trim()}>
+              {busy ? t("notes.clipping") : t("notes.clipSubmit")}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+function parseTagList(value: string): string[] {
+  return value
+    .split(/[,，]/)
+    .map((item) => item.trim())
+    .filter(Boolean);
 }
 
 function ModeButton({

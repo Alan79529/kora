@@ -6,8 +6,11 @@ import type {
   AsrFeedbackBody,
   AsrFeedbackResponse,
   AsrHealth,
+  ClipUrlInput,
+  ClipUrlResponse,
   CreateMemoryBody,
   DeletedBody,
+  EmbeddingReindexReport,
   FolderImportReport,
   GlossaryResponse,
   GraphNeighborhood,
@@ -183,6 +186,22 @@ export class KoraClient {
       method: "POST",
       body: JSON.stringify(body),
     });
+  }
+
+  clipUrl(input: ClipUrlInput): Promise<ClipUrlResponse> {
+    const body: ClipUrlInput = { url: input.url.trim() };
+    if (input.space?.trim()) body.space = input.space.trim();
+    if (input.title?.trim()) body.title = input.title.trim();
+    const tags = (input.tags ?? []).map((tag) => tag.trim()).filter(Boolean);
+    if (tags.length > 0) body.tags = tags;
+    return this.request("/v1/notes/clip-url", {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+  }
+
+  reindexEmbeddings(): Promise<EmbeddingReindexReport> {
+    return this.request("/v1/embeddings/reindex", { method: "POST" });
   }
 
   search(query: {

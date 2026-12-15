@@ -133,6 +133,12 @@ kbd,
   color: var(--color-muted);
 }
 
+.pill.text-emerald {
+  color: var(--color-emerald);
+  border-color: color-mix(in srgb, var(--color-emerald) 32%, transparent);
+  background: color-mix(in srgb, var(--color-emerald) 12%, var(--color-card));
+}
+
 .btn-primary,
 .btn-quiet {
   display: inline-flex;

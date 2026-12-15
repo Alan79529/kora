@@ -22,7 +22,7 @@ use voice_engine::{
 };
 
 /// Desktop app version reported to the webview.
-pub const DESKTOP_VERSION: &str = "0.4.0";
+pub const DESKTOP_VERSION: &str = "0.5.0";
 
 /// Addresses the webview uses to reach the embedded API and the open vault.
 pub struct AppState {
