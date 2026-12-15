@@ -4,32 +4,58 @@
 // MSVC link.exe prints "Creating library" while emitting the cdylib Tauri expects.
 #![allow(linker_messages)]
 
+mod voice_engine;
+
 use std::net::{Ipv4Addr, SocketAddr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::Duration;
 
 use kora_core::{KoraEngine, KoraPaths};
-use kora_server::{build_router, ServerConfig};
+use kora_server::ServerConfig;
+use serde::Serialize;
+use tauri::Manager;
+
+use voice_engine::{
+    StartVoiceEngineRequest, VoiceEngineDiscovery, VoiceEngineManager, VoiceEngineStatus,
+};
+
+/// Desktop app version reported to the webview.
+pub const DESKTOP_VERSION: &str = "0.4.0";
 
 /// Addresses the webview uses to reach the embedded API and the open vault.
 pub struct AppState {
     pub api_base_url: String,
     pub kora_home: String,
+    pub mcp_exe_path: String,
+    pub asr_url_handle: kora_server::AsrUrlHandle,
+    pub voice_engine: VoiceEngineManager,
+}
+
+/// Snapshot of paths and versions for the React shell.
+#[derive(Debug, Clone, Serialize)]
+pub struct DesktopInfo {
+    pub api_base_url: String,
+    pub kora_home: String,
+    pub mcp_exe_path: String,
+    pub version: String,
 }
 
 /// Open `kora_home` (or the resolved default) and serve `kora-server` on loopback.
 ///
 /// Prefers `127.0.0.1:<KORA_PORT>` (default 7788). If that port is taken, binds
 /// `127.0.0.1:0` so a second `Kora.exe` or a standalone `kora-server` can coexist.
-pub fn start_embedded_server(kora_home: Option<PathBuf>) -> Result<(String, String), String> {
+pub fn start_embedded_server(
+    kora_home: Option<PathBuf>,
+) -> Result<(String, String, kora_server::AsrUrlHandle), String> {
     let paths = KoraPaths::resolve(kora_home.as_deref()).map_err(|err| err.to_string())?;
     let actual_home = paths.root.display().to_string();
     let engine =
         Arc::new(KoraEngine::open_auto(Some(paths.root.as_path())).map_err(|err| err.to_string())?);
     let cfg = ServerConfig::from_env();
     let preferred_port = cfg.port;
+    let (router, asr_handle) = kora_server::build_router_with_asr_handle(engine, cfg);
     let (tx, rx) = mpsc::sync_channel(1);
 
     tauri::async_runtime::spawn(async move {
@@ -44,8 +70,7 @@ pub fn start_embedded_server(kora_home: Option<PathBuf>) -> Result<(String, Stri
         if tx.send(Ok(actual_port)).is_err() {
             return;
         }
-        let app = build_router(engine, cfg);
-        if let Err(err) = axum::serve(listener, app).await {
+        if let Err(err) = axum::serve(listener, router).await {
             eprintln!("kora desktop: embedded server stopped: {err}");
         }
     });
@@ -62,7 +87,11 @@ pub fn start_embedded_server(kora_home: Option<PathBuf>) -> Result<(String, Stri
     };
 
     eprintln!("kora desktop: api http://127.0.0.1:{actual_port} home {actual_home}");
-    Ok((format!("http://127.0.0.1:{actual_port}"), actual_home))
+    Ok((
+        format!("http://127.0.0.1:{actual_port}"),
+        actual_home,
+        asr_handle,
+    ))
 }
 
 async fn bind_listener(port: u16) -> Result<(tokio::net::TcpListener, u16), String> {
@@ -82,6 +111,23 @@ async fn bind_listener(port: u16) -> Result<(tokio::net::TcpListener, u16), Stri
     Ok((listener, actual_port))
 }
 
+fn detect_mcp_exe_path() -> String {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let sibling = dir.join("kora-mcp.exe");
+            if sibling.is_file() {
+                return sibling.display().to_string();
+            }
+        }
+    }
+    let workspace_release =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../target/release/kora-mcp.exe");
+    if workspace_release.is_file() {
+        return workspace_release.display().to_string();
+    }
+    "kora-mcp.exe".to_string()
+}
+
 #[tauri::command]
 fn get_api_base_url(state: tauri::State<'_, AppState>) -> String {
     state.api_base_url.clone()
@@ -92,18 +138,93 @@ fn get_kora_home(state: tauri::State<'_, AppState>) -> String {
     state.kora_home.clone()
 }
 
+#[tauri::command]
+fn get_desktop_info(state: tauri::State<'_, AppState>) -> DesktopInfo {
+    DesktopInfo {
+        api_base_url: state.api_base_url.clone(),
+        kora_home: state.kora_home.clone(),
+        mcp_exe_path: state.mcp_exe_path.clone(),
+        version: DESKTOP_VERSION.to_string(),
+    }
+}
+
+#[tauri::command]
+async fn pick_folder(
+    title: Option<String>,
+    default_path: Option<String>,
+) -> Result<Option<String>, String> {
+    let title = title.filter(|value| !value.trim().is_empty());
+    let default_path = default_path.filter(|value| Path::new(value).is_dir());
+    tokio::task::spawn_blocking(move || {
+        let mut dialog = rfd::FileDialog::new();
+        if let Some(title) = title.as_deref() {
+            dialog = dialog.set_title(title);
+        }
+        if let Some(path) = default_path.as_deref() {
+            dialog = dialog.set_directory(path);
+        }
+        Ok(dialog.pick_folder().map(|path| path.display().to_string()))
+    })
+    .await
+    .map_err(|err| format!("folder picker task failed: {err}"))?
+}
+
+#[tauri::command]
+fn discover_voice_engine(state: tauri::State<'_, AppState>) -> VoiceEngineDiscovery {
+    state.voice_engine.discover()
+}
+
+#[tauri::command]
+fn get_voice_engine_status(state: tauri::State<'_, AppState>) -> VoiceEngineStatus {
+    state.voice_engine.status()
+}
+
+#[tauri::command]
+fn start_voice_engine(
+    state: tauri::State<'_, AppState>,
+    req: StartVoiceEngineRequest,
+) -> Result<VoiceEngineStatus, String> {
+    state.voice_engine.start(req, &state.asr_url_handle)
+}
+
+#[tauri::command]
+fn stop_voice_engine(state: tauri::State<'_, AppState>) -> VoiceEngineStatus {
+    state.voice_engine.stop()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let (api_base_url, kora_home) =
+    let (api_base_url, kora_home, asr_url_handle) =
         start_embedded_server(None).expect("kora desktop: failed to start embedded server");
+    let voice_engine = VoiceEngineManager::new(PathBuf::from(&kora_home));
+    let mcp_exe_path = detect_mcp_exe_path();
     tauri::Builder::default()
         .manage(AppState {
             api_base_url,
             kora_home,
+            mcp_exe_path,
+            asr_url_handle,
+            voice_engine,
         })
-        .invoke_handler(tauri::generate_handler![get_api_base_url, get_kora_home])
-        .run(tauri::generate_context!())
-        .expect("error while running Kora");
+        .invoke_handler(tauri::generate_handler![
+            get_api_base_url,
+            get_kora_home,
+            get_desktop_info,
+            pick_folder,
+            discover_voice_engine,
+            get_voice_engine_status,
+            start_voice_engine,
+            stop_voice_engine,
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building Kora")
+        .run(|app_handle, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                if let Some(state) = app_handle.try_state::<AppState>() {
+                    state.voice_engine.stop();
+                }
+            }
+        });
 }
 
 #[cfg(test)]
@@ -124,7 +245,7 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).expect("temp home");
 
-        let (base, home) = start_embedded_server(Some(dir.clone())).expect("embedded server");
+        let (base, home, _asr) = start_embedded_server(Some(dir.clone())).expect("embedded server");
         assert_eq!(PathBuf::from(&home), dir);
         assert!(base.starts_with("http://127.0.0.1:"), "{base}");
 
