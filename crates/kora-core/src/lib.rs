@@ -18,7 +18,7 @@ pub use db::{configure_connection, init_schema, open_db};
 pub use embedder::{
     cosine_similarity, decode_f32_le, encode_f32_le, Embedder, LocalBilingualEmbedder,
 };
-pub use engine::{EmbeddingReindexReport, KoraEngine, KoraStatus};
+pub use engine::{EmbeddingReindexReport, KoraEngine, KoraStatus, ReindexProgress};
 pub use error::{KoraError, KoraResult};
 pub use glossary::{
     export_domain_glossary, DomainGlossary, GlossaryEntry, DEFAULT_GLOSSARY_TOKENS,

@@ -267,10 +267,10 @@ impl WordPieceTokenizer {
             .collect()
     }
 
-    /// BERT-style `[CLS] tokens [SEP]` ids, truncated to `max_seq_len.min(512)`.
+    /// BERT-style `[CLS] tokens [SEP]` ids, truncated to `max_seq_len.min(256)`.
     #[must_use]
     pub fn encode_with_specials(&self, text: &str, max_seq_len: usize) -> Vec<i64> {
-        let max_seq_len = max_seq_len.clamp(2, 512);
+        let max_seq_len = max_seq_len.clamp(2, 256);
         let mut pieces = self.encode_ids(text);
         let budget = max_seq_len.saturating_sub(2);
         if pieces.len() > budget {
@@ -366,7 +366,13 @@ pub struct OnnxEmbedder {
     dim: usize,
     max_seq_len: usize,
     tokenizer: WordPieceTokenizer,
-    session: std::sync::Mutex<OnnxSession>,
+    sessions: std::sync::Mutex<CompiledSessions>,
+}
+
+#[cfg(feature = "onnx")]
+enum CompiledSessions {
+    Dynamic(Box<OnnxSession>),
+    Fixed(Vec<(usize, OnnxSession)>),
 }
 
 #[cfg(feature = "onnx")]
@@ -376,7 +382,6 @@ struct OnnxSession {
     ids_ix: usize,
     mask_ix: usize,
     types_ix: Option<usize>,
-    padded_len: Option<usize>,
 }
 
 #[cfg(feature = "onnx")]
@@ -385,14 +390,14 @@ impl OnnxEmbedder {
     pub fn load(config: &OnnxModelConfig) -> crate::KoraResult<Self> {
         config.validate()?;
         let tokenizer = WordPieceTokenizer::load(&config.vocab_path)?;
-        let max_seq_len = config.max_seq_len.clamp(2, 512);
-        let session = compile_onnx_session(&config.model_path, max_seq_len)?;
+        let max_seq_len = config.max_seq_len.clamp(2, 256);
+        let sessions = compile_onnx_sessions(&config.model_path, max_seq_len)?;
         Ok(Self {
             name: config.model_name.clone(),
             dim: config.dim,
             max_seq_len,
             tokenizer,
-            session: std::sync::Mutex::new(session),
+            sessions: std::sync::Mutex::new(sessions),
         })
     }
 
@@ -401,41 +406,35 @@ impl OnnxEmbedder {
         if ids.is_empty() {
             ids = self.tokenizer.encode_with_specials("", self.max_seq_len);
         }
-        let session = self
-            .session
+        let real_len = ids.len();
+        let mut sessions = self
+            .sessions
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let real_len = ids.len();
-        let (ids, mask, types) = if let Some(pad) = session.padded_len {
-            let mut padded_ids = vec![0i64; pad];
-            let mut padded_mask = vec![0i64; pad];
-            let n = real_len.min(pad);
-            padded_ids[..n].copy_from_slice(&ids[..n]);
-            padded_mask[..n].fill(1);
-            (padded_ids, padded_mask, vec![0i64; pad])
-        } else {
-            (ids, vec![1i64; real_len], vec![0i64; real_len])
-        };
-        let seq_len = ids.len();
-        let inputs = pack_session_inputs(&session, &ids, &mask, &types, seq_len)?;
-        let outputs = session
-            .model
-            .run(inputs)
-            .map_err(|err| crate::KoraError::invalid(format!("onnx inference: {err}")))?;
-        drop(session);
-        let Some(first) = outputs.into_iter().next() else {
-            return Err(crate::KoraError::invalid("onnx model produced no outputs"));
-        };
-        let mut vector = pool_cls_vector(&first, self.dim)?;
-        if vector.len() != self.dim {
-            return Err(crate::KoraError::invalid(format!(
-                "onnx output dim {} != {}",
-                vector.len(),
-                self.dim
-            )));
+        match &mut *sessions {
+            CompiledSessions::Dynamic(session) => {
+                let mask = vec![1i64; real_len];
+                let types = vec![0i64; real_len];
+                run_onnx_session(session, &ids, &mask, &types, real_len, self.dim)
+            }
+            CompiledSessions::Fixed(buckets) => {
+                let idx = buckets
+                    .iter()
+                    .position(|(len, _)| *len >= real_len)
+                    .unwrap_or_else(|| buckets.len().saturating_sub(1));
+                let (pad, session) = buckets.get_mut(idx).ok_or_else(|| {
+                    crate::KoraError::invalid("onnx embedder has no compiled sequence buckets")
+                })?;
+                let pad = *pad;
+                let mut padded_ids = vec![0i64; pad];
+                let mut padded_mask = vec![0i64; pad];
+                let n = real_len.min(pad);
+                padded_ids[..n].copy_from_slice(&ids[..n]);
+                padded_mask[..n].fill(1);
+                let types = vec![0i64; pad];
+                run_onnx_session(session, &padded_ids, &padded_mask, &types, pad, self.dim)
+            }
         }
-        crate::embedder::l2_normalize(&mut vector);
-        Ok(vector)
     }
 }
 
@@ -461,16 +460,61 @@ impl Embedder for OnnxEmbedder {
 }
 
 #[cfg(feature = "onnx")]
-fn compile_onnx_session(model_path: &Path, max_seq_len: usize) -> crate::KoraResult<OnnxSession> {
+fn compile_onnx_sessions(
+    model_path: &Path,
+    max_seq_len: usize,
+) -> crate::KoraResult<CompiledSessions> {
+    match try_compile_session(model_path, None, true) {
+        Ok(session) => {
+            eprintln!("kora-core: onnx into_optimized() succeeded (dynamic S)");
+            return Ok(CompiledSessions::Dynamic(Box::new(session)));
+        }
+        Err(err) => {
+            eprintln!(
+                "kora-core: onnx dynamic into_optimized() failed ({err}); trying optimized fixed buckets"
+            );
+        }
+    }
+
+    let buckets = embedding_sequence_buckets(max_seq_len);
+    let mut compiled = Vec::new();
     let mut errors = Vec::new();
-    match try_compile_session(model_path, Some(max_seq_len)) {
-        Ok(session) => return Ok(session),
-        Err(err) => errors.push(format!("fixed[{max_seq_len}]: {err}")),
+    for bucket in &buckets {
+        match try_compile_session(model_path, Some(*bucket), true) {
+            Ok(session) => compiled.push((*bucket, session)),
+            Err(err) => errors.push(format!("optimized[{bucket}]: {err}")),
+        }
     }
-    match try_compile_session(model_path, None) {
-        Ok(session) => return Ok(session),
-        Err(err) => errors.push(format!("dynamic: {err}")),
+    if !compiled.is_empty() {
+        let lens: Vec<usize> = compiled.iter().map(|(len, _)| *len).collect();
+        eprintln!("kora-core: onnx into_optimized() succeeded (fixed buckets {lens:?})");
+        return Ok(CompiledSessions::Fixed(compiled));
     }
+
+    eprintln!(
+        "kora-core: onnx into_optimized() failed for dynamic S and buckets {buckets:?}; falling back to unoptimized into_typed()"
+    );
+
+    match try_compile_session(model_path, None, false) {
+        Ok(session) => {
+            eprintln!("kora-core: onnx into_typed() fallback succeeded (dynamic S)");
+            return Ok(CompiledSessions::Dynamic(Box::new(session)));
+        }
+        Err(err) => errors.push(format!("typed-dynamic: {err}")),
+    }
+    let mut typed_buckets = Vec::new();
+    for bucket in &buckets {
+        match try_compile_session(model_path, Some(*bucket), false) {
+            Ok(session) => typed_buckets.push((*bucket, session)),
+            Err(err) => errors.push(format!("typed[{bucket}]: {err}")),
+        }
+    }
+    if !typed_buckets.is_empty() {
+        let lens: Vec<usize> = typed_buckets.iter().map(|(len, _)| *len).collect();
+        eprintln!("kora-core: onnx into_typed() fallback succeeded (fixed buckets {lens:?})");
+        return Ok(CompiledSessions::Fixed(typed_buckets));
+    }
+
     Err(crate::KoraError::invalid(format!(
         "failed to compile onnx embedder: {}",
         errors.join(" | ")
@@ -481,6 +525,7 @@ fn compile_onnx_session(model_path: &Path, max_seq_len: usize) -> crate::KoraRes
 fn try_compile_session(
     model_path: &Path,
     padded_len: Option<usize>,
+    optimize: bool,
 ) -> crate::KoraResult<OnnxSession> {
     use tract_onnx::prelude::*;
 
@@ -519,30 +564,14 @@ fn try_compile_session(
                 })?;
         }
     }
-    let typed = match model.into_optimized() {
-        Ok(typed) => typed,
-        Err(opt_err) => {
-            let mut retry = framework
-                .model_for_path(model_path)
-                .map_err(|err| crate::KoraError::invalid(format!("onnx reload: {err}")))?;
-            if let Some(seq) = padded_len {
-                for index in 0..n_inputs {
-                    retry = retry
-                        .with_input_fact(
-                            index,
-                            InferenceFact::dt_shape(i64::datum_type(), tvec![1, seq]),
-                        )
-                        .map_err(|err| {
-                            crate::KoraError::invalid(format!("onnx retry fact {index}: {err}"))
-                        })?;
-                }
-            }
-            retry.into_typed().map_err(|err| {
-                crate::KoraError::invalid(format!(
-                    "onnx into_typed after optimize error ({opt_err}): {err}"
-                ))
-            })?
-        }
+    let typed = if optimize {
+        model
+            .into_optimized()
+            .map_err(|err| crate::KoraError::invalid(format!("onnx into_optimized: {err}")))?
+    } else {
+        model
+            .into_typed()
+            .map_err(|err| crate::KoraError::invalid(format!("onnx into_typed: {err}")))?
     };
     let runnable = typed
         .into_runnable()
@@ -553,8 +582,35 @@ fn try_compile_session(
         ids_ix: slots.ids_ix,
         mask_ix: slots.mask_ix,
         types_ix: slots.types_ix,
-        padded_len,
     })
+}
+
+#[cfg(feature = "onnx")]
+fn run_onnx_session(
+    session: &OnnxSession,
+    ids: &[i64],
+    mask: &[i64],
+    types: &[i64],
+    seq_len: usize,
+    dim: usize,
+) -> crate::KoraResult<Vec<f32>> {
+    let inputs = pack_session_inputs(session, ids, mask, types, seq_len)?;
+    let outputs = session
+        .model
+        .run(inputs)
+        .map_err(|err| crate::KoraError::invalid(format!("onnx inference: {err}")))?;
+    let Some(first) = outputs.into_iter().next() else {
+        return Err(crate::KoraError::invalid("onnx model produced no outputs"));
+    };
+    let mut vector = pool_cls_vector(&first, dim)?;
+    if vector.len() != dim {
+        return Err(crate::KoraError::invalid(format!(
+            "onnx output dim {} != {dim}",
+            vector.len()
+        )));
+    }
+    crate::embedder::l2_normalize(&mut vector);
+    Ok(vector)
 }
 
 #[cfg(feature = "onnx")]
@@ -675,6 +731,19 @@ fn pool_cls_vector(
         }
     };
     Ok(vector)
+}
+
+/// Sequence-length buckets for optimized fixed ONNX sessions.
+///
+/// Kora chunks are ~100–200 WordPiece tokens, so attention is capped at 256.
+fn embedding_sequence_buckets(max_seq_len: usize) -> Vec<usize> {
+    let cap = max_seq_len.clamp(2, 256);
+    let mut buckets: Vec<usize> = [64usize, 128, 256]
+        .into_iter()
+        .filter(|&bucket| bucket < cap)
+        .collect();
+    buckets.push(cap);
+    buckets
 }
 
 fn json_usize(value: &serde_json::Value, keys: &[&str]) -> Option<usize> {
@@ -810,6 +879,25 @@ mod tests {
         assert_eq!(tokenizer.encode("zzz"), vec!["[UNK]"]);
         assert_eq!(tokenizer.encode("你好"), vec!["你", "好"]);
         assert_eq!(tokenizer.encode_ids("hello")[0], tokenizer.id("hello"));
+    }
+
+    #[test]
+    fn sequence_buckets_prefer_short_attention_windows() {
+        assert_eq!(embedding_sequence_buckets(512), vec![64, 128, 256]);
+        assert_eq!(embedding_sequence_buckets(256), vec![64, 128, 256]);
+        assert_eq!(embedding_sequence_buckets(128), vec![64, 128]);
+        assert_eq!(embedding_sequence_buckets(64), vec![64]);
+        assert_eq!(embedding_sequence_buckets(200), vec![64, 128, 200]);
+    }
+
+    #[test]
+    fn encode_with_specials_caps_at_256() {
+        let tokenizer = WordPieceTokenizer::from_vocab_lines(sample_vocab().lines()).unwrap();
+        let long = "hello world ".repeat(400);
+        let ids = tokenizer.encode_with_specials(&long, 512);
+        assert!(ids.len() <= 256, "len={}", ids.len());
+        assert_eq!(ids.first().copied(), Some(i64::from(tokenizer.id("[CLS]"))));
+        assert_eq!(ids.last().copied(), Some(i64::from(tokenizer.id("[SEP]"))));
     }
 
     #[test]

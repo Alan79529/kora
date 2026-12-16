@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { defaultApiBaseUrl, errorMessage, KoraClient, resolveApiBaseUrl } from "./api/client";
 import { getDesktopInfo } from "./api/desktop";
 import type { AsrHealth, DesktopInfo, HealthResponse, MemoryBriefing, SpaceSummary } from "./api/types";
@@ -14,6 +14,9 @@ import { SettingsView } from "./views/SettingsView";
 import { VoiceView } from "./views/VoiceView";
 
 const THEME_KEY = "kora-theme";
+const STARTUP_RETRY_MS = 400;
+const STARTUP_TIMEOUT_MS = 15_000;
+const INDEXING_POLL_MS = 2_000;
 
 export function App() {
   const [theme, setTheme] = useState<ThemeMode>(() => loadTheme());
@@ -61,6 +64,11 @@ function AppWorkspace({
   const [focusMemoryId, setFocusMemoryId] = useState<string | null>(null);
   const [revision, setRevision] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const hasConnected = useRef(false);
+
+  const refresh = useCallback(() => {
+    setRevision((value) => value + 1);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -83,34 +91,78 @@ function AppWorkspace({
   }, []);
 
   useEffect(() => {
+    hasConnected.current = false;
+  }, [client]);
+
+  useEffect(() => {
     let cancelled = false;
-    Promise.all([
-      client.getHealth().catch(() => null),
-      client.getBriefing({ budget_tokens: 500 }).catch(() => null),
-      client.listSpaces().catch(() => [] as SpaceSummary[]),
-      client.getAsrHealth().catch(
-        (): AsrHealth => ({
-          reachable: false,
-          asr_server_url: "http://127.0.0.1:8000",
-          upstream: null,
-        }),
-      ),
-    ])
-      .then(([nextHealth, nextBriefing, nextSpaces, nextAsr]) => {
+    const startedAt = Date.now();
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const load = async () => {
+      try {
+        const nextHealth = await client.getHealth();
+        if (cancelled) return;
+        hasConnected.current = true;
+        const [nextBriefing, nextSpaces, nextAsr] = await Promise.all([
+          client.getBriefing({ budget_tokens: 500 }).catch(() => null),
+          client.listSpaces().catch(() => [] as SpaceSummary[]),
+          client.getAsrHealth().catch(
+            (): AsrHealth => ({
+              reachable: false,
+              asr_server_url: "http://127.0.0.1:8000",
+              upstream: null,
+            }),
+          ),
+        ]);
         if (cancelled) return;
         setHealth(nextHealth);
         setBriefing(nextBriefing);
-        setSpaces(nextSpaces.length > 0 ? nextSpaces : (nextHealth?.spaces ?? []));
+        setSpaces(nextSpaces.length > 0 ? nextSpaces : (nextHealth.spaces ?? []));
         setAsr(nextAsr);
-        setError(nextHealth ? null : t("app.vaultUnreachable"));
-      })
-      .catch((caught: unknown) => {
-        if (!cancelled) setError(errorMessage(caught));
-      });
+        setError(null);
+      } catch (caught: unknown) {
+        if (cancelled) return;
+        const canRetry = !hasConnected.current && Date.now() - startedAt < STARTUP_TIMEOUT_MS;
+        if (canRetry) {
+          retryTimer = setTimeout(() => {
+            void load();
+          }, STARTUP_RETRY_MS);
+          return;
+        }
+        setHealth(null);
+        setError(
+          hasConnected.current
+            ? errorMessage(caught) || t("app.vaultUnreachable")
+            : t("app.vaultUnreachable"),
+        );
+      }
+    };
+
+    void load();
     return () => {
       cancelled = true;
+      if (retryTimer) clearTimeout(retryTimer);
     };
   }, [client, revision, t]);
+
+  useEffect(() => {
+    if (!health?.indexing?.active) return;
+    const timer = window.setInterval(() => {
+      void client
+        .getHealth()
+        .then((next) => {
+          setHealth(next);
+          if (!next.indexing?.active) {
+            refresh();
+          }
+        })
+        .catch(() => {
+          // Keep the last successful snapshot while the poll misses.
+        });
+    }, INDEXING_POLL_MS);
+    return () => window.clearInterval(timer);
+  }, [client, health?.indexing?.active, refresh]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -123,10 +175,6 @@ function AppWorkspace({
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, []);
-
-  const refresh = useCallback(() => {
-    setRevision((value) => value + 1);
   }, []);
 
   function toggleTheme() {
@@ -168,9 +216,30 @@ function AppWorkspace({
         onToggleTheme={toggleTheme}
       />
       <main className="flex min-h-0 min-w-0 flex-1 flex-col">
+        {!health && !error && (
+          <p
+            data-testid="startup-banner"
+            role="status"
+            className="border-b border-line px-5 py-2 text-[12px] text-muted"
+          >
+            {t("app.startingVault")}
+          </p>
+        )}
         {error && !health && (
           <p role="alert" className="border-b border-line px-5 py-2 text-[12px] text-amber">
             {error}
+          </p>
+        )}
+        {health?.indexing?.active && (
+          <p
+            data-testid="indexing-banner"
+            role="status"
+            className="border-b border-line px-5 py-1 text-[11px] text-muted"
+          >
+            {t("app.indexingProgress", {
+              completed: health.indexing.completed,
+              total: health.indexing.total,
+            })}
           </p>
         )}
         <div className="min-h-0 flex-1">

@@ -11,6 +11,13 @@ export interface SpaceSummary {
   note_count: number;
 }
 
+export interface ReindexProgress {
+  active: boolean;
+  completed: number;
+  total: number;
+  embedder_model: string;
+}
+
 export interface HealthResponse {
   kora_home: string;
   note_count: number;
@@ -23,6 +30,7 @@ export interface HealthResponse {
   asr_server_url: string;
   asr_ws_url?: string;
   version: string;
+  indexing?: ReindexProgress;
 }
 
 export interface MemoryBriefing {

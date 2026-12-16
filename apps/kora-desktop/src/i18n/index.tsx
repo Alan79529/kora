@@ -48,6 +48,8 @@ const en = {
   },
   app: {
     vaultUnreachable: "Local vault is unreachable",
+    startingVault: "Starting local vault…",
+    indexingProgress: "Upgrading offline neural index in background ({completed} / {total})…",
   },
   sidebar: {
     search: "Search",
@@ -381,6 +383,8 @@ const zhCN: Messages = {
   },
   app: {
     vaultUnreachable: "本地知识库无法连接",
+    startingVault: "正在启动本地知识库…",
+    indexingProgress: "正在后台升级语义向量索引 ({completed} / {total})，可正常浏览与搜索…",
   },
   sidebar: {
     search: "搜索",

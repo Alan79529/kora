@@ -1,7 +1,7 @@
 //! Process-safe facade over the vault, search, memory, graph, and glossary.
 
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use rusqlite::{params, Connection, OptionalExtension};
 
@@ -39,6 +39,28 @@ pub struct EmbeddingReindexReport {
     pub dim: usize,
 }
 
+/// Live background embedding-upgrade progress for `/health` and the desktop banner.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ReindexProgress {
+    pub active: bool,
+    pub completed: usize,
+    pub total: usize,
+    pub embedder_model: String,
+}
+
+struct ReindexActiveGuard {
+    progress: Arc<Mutex<ReindexProgress>>,
+}
+
+impl Drop for ReindexActiveGuard {
+    fn drop(&mut self) {
+        self.progress
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .active = false;
+    }
+}
+
 /// Counts and paths for one open Kora home.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct KoraStatus {
@@ -60,6 +82,7 @@ pub struct KoraEngine {
     paths: KoraPaths,
     embedder: Box<dyn Embedder>,
     conn: Mutex<Connection>,
+    reindex_progress: Arc<Mutex<ReindexProgress>>,
 }
 
 impl KoraEngine {
@@ -68,20 +91,29 @@ impl KoraEngine {
         Self::open_with_embedder(root, embedder)
     }
 
-    /// Open the vault with an explicit embedder and reindex if stored dims differ.
+    /// Open the vault with an explicit embedder.
+    ///
+    /// Opening is instant: dimension mismatches are reported by
+    /// [`Self::needs_embedding_reindex`] and upgraded in the background via
+    /// [`Self::spawn_background_reindex`] / [`Self::reindex_embeddings_batched`].
     pub fn open_with_embedder(
         root: Option<&Path>,
         embedder: Box<dyn Embedder>,
     ) -> KoraResult<Self> {
         let paths = KoraPaths::resolve(root)?;
         let conn = open_db(&paths)?;
-        let engine = Self {
+        let embedder_model = embedder.model_name().to_string();
+        Ok(Self {
             paths,
             embedder,
             conn: Mutex::new(conn),
-        };
-        engine.auto_reindex_if_dim_mismatch()?;
-        Ok(engine)
+            reindex_progress: Arc::new(Mutex::new(ReindexProgress {
+                active: false,
+                completed: 0,
+                total: 0,
+                embedder_model,
+            })),
+        })
     }
 
     /// Open the vault and auto-select a local ONNX embedder when model files exist.
@@ -393,32 +425,189 @@ impl KoraEngine {
 
     /// Re-embed every live chunk and memory with the active embedder.
     pub fn reindex_embeddings(&self) -> KoraResult<EmbeddingReindexReport> {
-        let conn = self.lock()?;
-        reindex_embeddings_locked(&conn, self.embedder.as_ref())
+        self.reindex_embeddings_batched(16)
     }
 
-    fn auto_reindex_if_dim_mismatch(&self) -> KoraResult<()> {
+    /// True when stored chunk/memory vectors do not match the active embedder width.
+    ///
+    /// Hash fallback never reports a need to shrink a wider neural index.
+    pub fn needs_embedding_reindex(&self) -> KoraResult<bool> {
         let expected = self.embedder.dim().saturating_mul(4);
         let mismatched = {
             let conn = self.lock()?;
             mismatched_embedding_byte_len(&conn, expected)?
         };
         let Some(stored) = mismatched else {
-            return Ok(());
+            return Ok(false);
         };
         if self.embedder.model_name() == crate::LocalBilingualEmbedder::MODEL && stored > expected {
             eprintln!(
-                "kora-core: stored embeddings are {stored} bytes but hash embedder expects {expected} bytes; skipping auto-reindex"
+                "kora-core: stored embeddings are {stored} bytes but hash embedder expects {expected} bytes; skipping reindex"
             );
-            return Ok(());
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    /// Snapshot of background embedding-upgrade progress.
+    #[must_use]
+    pub fn reindex_progress(&self) -> ReindexProgress {
+        self.reindex_progress
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Re-embed chunks and memories in small batches without holding the DB lock
+    /// across ONNX / hash inference.
+    pub fn reindex_embeddings_batched(
+        &self,
+        batch_size: usize,
+    ) -> KoraResult<EmbeddingReindexReport> {
+        let batch_size = batch_size.max(1);
+        {
+            let mut progress = self
+                .reindex_progress
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if progress.active {
+                return Ok(self.empty_reindex_report());
+            }
+            progress.active = true;
+            progress.completed = 0;
+            progress.total = 0;
+            progress.embedder_model = self.embedder.model_name().to_string();
+        }
+        let _guard = ReindexActiveGuard {
+            progress: Arc::clone(&self.reindex_progress),
+        };
+
+        let (chunks, memories) = {
+            let conn = self.lock()?;
+            (
+                load_chunk_reindex_rows(&conn)?,
+                load_memory_reindex_rows(&conn)?,
+            )
+        };
+        let total = chunks.len() + memories.len();
+        {
+            let mut progress = self
+                .reindex_progress
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            progress.total = total;
+        }
+
+        let dim = self.embedder.dim();
+        let model = self.embedder.model_name().to_string();
+        let mut chunks_reindexed = 0usize;
+        for batch in chunks.chunks(batch_size) {
+            let updates: Vec<(i64, Vec<u8>)> = batch
+                .iter()
+                .map(|row| {
+                    let text = chunk_embed_text(&row.title, &row.heading, &row.text);
+                    (row.id, encode_f32_le(&self.embedder.embed(&text)))
+                })
+                .collect();
+            {
+                let conn = self.lock()?;
+                with_immediate_tx(&conn, |tx| {
+                    for (chunk_id, vector) in &updates {
+                        tx.execute(
+                            "INSERT INTO chunk_vectors (chunk_id, dim, model, vector)
+                             VALUES (?1, ?2, ?3, ?4)
+                             ON CONFLICT(chunk_id) DO UPDATE SET
+                                dim = excluded.dim,
+                                model = excluded.model,
+                                vector = excluded.vector",
+                            params![chunk_id, dim as i64, model, vector],
+                        )?;
+                    }
+                    Ok(())
+                })?;
+            }
+            chunks_reindexed += updates.len();
+            {
+                let mut progress = self
+                    .reindex_progress
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                progress.completed += updates.len();
+            }
+        }
+
+        let mut memories_reindexed = 0usize;
+        for batch in memories.chunks(batch_size) {
+            let updates: Vec<(String, Vec<u8>)> = batch
+                .iter()
+                .map(|row| {
+                    (
+                        row.id.clone(),
+                        encode_f32_le(&self.embedder.embed(&row.text)),
+                    )
+                })
+                .collect();
+            {
+                let conn = self.lock()?;
+                with_immediate_tx(&conn, |tx| {
+                    for (id, vector) in &updates {
+                        tx.execute(
+                            "UPDATE memories SET vector = ?1 WHERE id = ?2",
+                            params![vector, id],
+                        )?;
+                    }
+                    Ok(())
+                })?;
+            }
+            memories_reindexed += updates.len();
+            {
+                let mut progress = self
+                    .reindex_progress
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                progress.completed += updates.len();
+            }
+        }
+
+        Ok(EmbeddingReindexReport {
+            chunks_reindexed,
+            memories_reindexed,
+            embedder_model: model,
+            dim,
+        })
+    }
+
+    /// If stored vectors don't match the active embedder, spawn one background
+    /// upgrade thread. Concurrent HTTP / search traffic is not blocked.
+    pub fn spawn_background_reindex(self: &Arc<Self>) {
+        if !self.needs_embedding_reindex().unwrap_or(false) {
+            return;
         }
         eprintln!(
-            "kora-core: stored embeddings are {stored} bytes but embedder {} dim {} expects {expected} bytes; reindexing",
+            "kora-core: stored embeddings need upgrade to {} dim {}; spawning background reindex",
             self.embedder.model_name(),
             self.embedder.dim()
         );
-        self.reindex_embeddings()?;
-        Ok(())
+        let engine = Arc::clone(self);
+        if let Err(err) = std::thread::Builder::new()
+            .name("kora-embed-reindex".to_string())
+            .spawn(move || {
+                if let Err(err) = engine.reindex_embeddings_batched(16) {
+                    eprintln!("kora-core: background embedding reindex failed: {err}");
+                }
+            })
+        {
+            eprintln!("kora-core: failed to spawn background reindex: {err}");
+        }
+    }
+
+    fn empty_reindex_report(&self) -> EmbeddingReindexReport {
+        EmbeddingReindexReport {
+            chunks_reindexed: 0,
+            memories_reindexed: 0,
+            embedder_model: self.embedder.model_name().to_string(),
+            dim: self.embedder.dim(),
+        }
     }
 
     fn attach_note(&self, conn: &Connection, id: &str) -> KoraResult<()> {
@@ -473,64 +662,6 @@ fn mismatched_embedding_byte_len(conn: &Connection, expected: usize) -> KoraResu
         )
         .optional()?;
     Ok(memory.and_then(|len| usize::try_from(len).ok()))
-}
-
-fn reindex_embeddings_locked(
-    conn: &Connection,
-    embedder: &dyn Embedder,
-) -> KoraResult<EmbeddingReindexReport> {
-    let dim = embedder.dim();
-    let model = embedder.model_name().to_string();
-    let chunks = load_chunk_reindex_rows(conn)?;
-    let memories = load_memory_reindex_rows(conn)?;
-    let mut chunks_reindexed = 0usize;
-    for batch in chunks.chunks(32) {
-        let updates: Vec<(i64, Vec<u8>)> = batch
-            .iter()
-            .map(|row| {
-                let text = chunk_embed_text(&row.title, &row.heading, &row.text);
-                (row.id, encode_f32_le(&embedder.embed(&text)))
-            })
-            .collect();
-        with_immediate_tx(conn, |tx| {
-            for (chunk_id, vector) in &updates {
-                tx.execute(
-                    "INSERT INTO chunk_vectors (chunk_id, dim, model, vector)
-                     VALUES (?1, ?2, ?3, ?4)
-                     ON CONFLICT(chunk_id) DO UPDATE SET
-                        dim = excluded.dim,
-                        model = excluded.model,
-                        vector = excluded.vector",
-                    params![chunk_id, dim as i64, model, vector],
-                )?;
-            }
-            Ok(())
-        })?;
-        chunks_reindexed += updates.len();
-    }
-    let mut memories_reindexed = 0usize;
-    for batch in memories.chunks(32) {
-        let updates: Vec<(String, Vec<u8>)> = batch
-            .iter()
-            .map(|row| (row.id.clone(), encode_f32_le(&embedder.embed(&row.text))))
-            .collect();
-        with_immediate_tx(conn, |tx| {
-            for (id, vector) in &updates {
-                tx.execute(
-                    "UPDATE memories SET vector = ?1 WHERE id = ?2",
-                    params![vector, id],
-                )?;
-            }
-            Ok(())
-        })?;
-        memories_reindexed += updates.len();
-    }
-    Ok(EmbeddingReindexReport {
-        chunks_reindexed,
-        memories_reindexed,
-        embedder_model: model,
-        dim,
-    })
 }
 
 struct ChunkReindexRow {
@@ -674,6 +805,11 @@ mod tests {
             }),
         )
         .expect("open 16");
+        assert!(
+            engine.needs_embedding_reindex().expect("needs reindex"),
+            "opening a wider/narrower embedder must not block on reindex"
+        );
+        assert!(!engine.reindex_progress().active);
         let conn = crate::open_db(&crate::KoraPaths::from_root(dir.path())).expect("db");
         let chunk_len: i64 = conn
             .query_row(
@@ -682,11 +818,55 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("chunk bytes");
-        assert_eq!(chunk_len, 64);
+        assert_eq!(
+            chunk_len,
+            384 * 4,
+            "open_with_embedder must not reindex synchronously"
+        );
         let report = engine.reindex_embeddings().expect("reindex");
         assert_eq!(report.dim, 16);
         assert_eq!(report.embedder_model, "fixed-dim-16");
         assert!(report.chunks_reindexed >= 1);
         assert!(report.memories_reindexed >= 1);
+        assert!(!engine.needs_embedding_reindex().expect("after reindex"));
+        assert!(!engine.reindex_progress().active);
+        let chunk_len: i64 = conn
+            .query_row(
+                "SELECT length(vector) FROM chunk_vectors LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .expect("chunk bytes after");
+        assert_eq!(chunk_len, 64);
+    }
+
+    #[test]
+    fn hash_embedder_does_not_shrink_a_wider_neural_index() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        {
+            let engine = KoraEngine::open_with_embedder(
+                Some(dir.path()),
+                Box::new(FixedDimEmbedder {
+                    dim: 512,
+                    name: "neural-512",
+                }),
+            )
+            .expect("open 512");
+            engine
+                .create_note(&crate::NoteInput {
+                    title: "Wide vectors".to_string(),
+                    body: "MAPPO 无人机".to_string(),
+                    space: "general".to_string(),
+                    tags: vec![],
+                    source: "human".to_string(),
+                })
+                .expect("note");
+        }
+        let engine = KoraEngine::open(Some(dir.path()), Box::new(crate::LocalBilingualEmbedder))
+            .expect("open hash");
+        assert!(
+            !engine.needs_embedding_reindex().expect("needs"),
+            "hash fallback must not shrink a wider neural index"
+        );
     }
 }

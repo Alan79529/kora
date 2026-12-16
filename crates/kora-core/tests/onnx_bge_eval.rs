@@ -15,6 +15,8 @@ use std::time::Instant;
 #[cfg(feature = "onnx")]
 const BGE_DIR: &str = r"D:\kora_data\models\embedder";
 #[cfg(feature = "onnx")]
+const EAGER_ONNX: &str = r"C:\Users\LEE\.gemini\antigravity\brain\635f2a1b-255e-4427-aad6-fdb0b7f4f072\scratch\bge_eager.onnx";
+#[cfg(feature = "onnx")]
 const QUERY: &str = "无人机能耗优化与轨迹规划";
 #[cfg(feature = "onnx")]
 const RELATED: &str =
@@ -57,13 +59,15 @@ impl Embedder for FixedDimEmbedder {
 }
 
 #[cfg(feature = "onnx")]
-fn bge_dir() -> Option<PathBuf> {
+fn bge_config() -> Option<OnnxModelConfig> {
     let dir = PathBuf::from(BGE_DIR);
-    if dir.join("model.onnx").is_file() {
-        Some(dir)
-    } else {
-        None
+    let mut config = OnnxModelConfig::from_dir(&dir)?;
+    let eager = PathBuf::from(EAGER_ONNX);
+    if eager.is_file() {
+        eprintln!("onnx eval using eager export {}", eager.display());
+        config.model_path = eager;
     }
+    Some(config)
 }
 
 fn seed_384_vault(root: &std::path::Path) {
@@ -103,6 +107,11 @@ fn reindex_embeddings_upgrades_384_to_new_dimension() {
         }),
     )
     .expect("open 16");
+    assert!(
+        engine.needs_embedding_reindex().expect("needs"),
+        "open must stay instant and report a pending embedding upgrade"
+    );
+    assert!(!engine.reindex_progress().active);
     let conn = open_db(&KoraPaths::from_root(dir.path())).expect("db");
     let chunk_len: i64 = conn
         .query_row(
@@ -111,7 +120,26 @@ fn reindex_embeddings_upgrades_384_to_new_dimension() {
             |row| row.get(0),
         )
         .expect("chunk bytes");
-    assert_eq!(chunk_len, 64, "open_with_embedder should auto-reindex");
+    assert_eq!(
+        chunk_len,
+        384 * 4,
+        "open_with_embedder must not reindex synchronously"
+    );
+    let report = engine.reindex_embeddings_batched(8).expect("reindex");
+    assert_eq!(report.dim, 16);
+    assert_eq!(report.embedder_model, "fixed-dim-16");
+    assert!(report.chunks_reindexed >= 1);
+    assert!(report.memories_reindexed >= 1);
+    assert!(!engine.needs_embedding_reindex().expect("after"));
+    assert!(!engine.reindex_progress().active);
+    let chunk_len: i64 = conn
+        .query_row(
+            "SELECT length(vector) FROM chunk_vectors LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .expect("chunk bytes after");
+    assert_eq!(chunk_len, 64);
     let memory_len: i64 = conn
         .query_row(
             "SELECT length(vector) FROM memories WHERE vector IS NOT NULL LIMIT 1",
@@ -120,21 +148,15 @@ fn reindex_embeddings_upgrades_384_to_new_dimension() {
         )
         .expect("memory bytes");
     assert_eq!(memory_len, 64);
-    let report = engine.reindex_embeddings().expect("reindex");
-    assert_eq!(report.dim, 16);
-    assert_eq!(report.embedder_model, "fixed-dim-16");
-    assert!(report.chunks_reindexed >= 1);
-    assert!(report.memories_reindexed >= 1);
 }
 
 #[cfg(feature = "onnx")]
 #[test]
 fn real_bge_onnx_ranks_related_doc_and_reindexes() {
-    let Some(model_dir) = bge_dir() else {
+    let Some(config) = bge_config() else {
         eprintln!("skipping real BGE eval; {BGE_DIR}\\model.onnx not found");
         return;
     };
-    let config = OnnxModelConfig::from_dir(&model_dir).expect("detect BGE dir");
     config.validate().expect("validate BGE files");
     let embedder = OnnxEmbedder::load(&config).expect("load BGE onnx");
     assert_eq!(embedder.dim(), 512);
@@ -161,20 +183,29 @@ fn real_bge_onnx_ranks_related_doc_and_reindexes() {
         sim_related > sim_unrelated + 0.15,
         "related={sim_related} unrelated={sim_unrelated}"
     );
+    if !cfg!(debug_assertions) {
+        assert!(
+            query_ms < 250 && related_ms < 250 && unrelated_ms < 250,
+            "release ONNX embed exceeded 250ms: query={query_ms} related={related_ms} unrelated={unrelated_ms}"
+        );
+    }
 
     let dir = TempDir::new().expect("tempdir");
     seed_384_vault(dir.path());
     let engine = KoraEngine::open_with_embedder(Some(dir.path()), Box::new(embedder))
         .expect("open with BGE");
+    assert!(engine.needs_embedding_reindex().expect("needs bge reindex"));
     let conn = open_db(&KoraPaths::from_root(dir.path())).expect("db");
     let dim: i64 = conn
         .query_row("SELECT dim FROM chunk_vectors LIMIT 1", [], |row| {
             row.get(0)
         })
         .expect("dim");
-    assert_eq!(dim, 512);
+    assert_eq!(dim, 384, "open must not reindex synchronously");
     let report = engine.reindex_embeddings().expect("reindex bge");
     assert_eq!(report.dim, 512);
     assert!(report.chunks_reindexed >= 1);
     assert!(report.memories_reindexed >= 1);
+    assert!(!engine.needs_embedding_reindex().expect("after bge"));
+    assert!(!engine.reindex_progress().active);
 }

@@ -12,7 +12,7 @@ use kora_core::{
     CreateMemoryInput, DomainGlossary, EmbeddingReindexReport, FolderImportReport, GlossaryEntry,
     GraphNeighborhood, GraphRebuildReport, GraphSnapshot, InboxItem, KoraError, KoraStatus,
     MemoryBriefing, MemoryHit, MemoryRecord, NoteDetail, NoteInput, NoteRecord, ProposeMemoryInput,
-    SearchHit, SearchMode, SearchQuery, SpaceSummary,
+    ReindexProgress, SearchHit, SearchMode, SearchQuery, SpaceSummary,
 };
 use serde::{Deserialize, Serialize};
 
@@ -71,12 +71,14 @@ where
 
 async fn health(State(state): State<AppState>) -> Result<Json<HealthBody>, ApiError> {
     let asr_server_url = crate::live_asr_url(&state);
+    let indexing = state.engine.reindex_progress();
     let status = block(move || state.engine.status()).await?;
     Ok(Json(HealthBody {
         status,
         asr_ws_url: crate::asr_websocket_url(&asr_server_url),
         asr_server_url,
         version: SERVER_VERSION,
+        indexing,
     }))
 }
 
@@ -563,6 +565,7 @@ struct HealthBody {
     asr_server_url: String,
     asr_ws_url: String,
     version: &'static str,
+    indexing: ReindexProgress,
 }
 
 #[derive(Serialize)]

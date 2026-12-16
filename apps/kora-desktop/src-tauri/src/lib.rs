@@ -6,11 +6,9 @@
 
 mod voice_engine;
 
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener as StdTcpListener};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
 use std::sync::Arc;
-use std::time::Duration;
 
 use kora_core::{KoraEngine, KoraPaths};
 use kora_server::ServerConfig;
@@ -22,7 +20,7 @@ use voice_engine::{
 };
 
 /// Desktop app version reported to the webview.
-pub const DESKTOP_VERSION: &str = "0.5.0";
+pub const DESKTOP_VERSION: &str = "0.5.1";
 
 /// Addresses the webview uses to reach the embedded API and the open vault.
 pub struct AppState {
@@ -42,49 +40,49 @@ pub struct DesktopInfo {
     pub version: String,
 }
 
-/// Open `kora_home` (or the resolved default) and serve `kora-server` on loopback.
+/// Bind loopback immediately, then open the vault and serve `kora-server` in the background.
 ///
 /// Prefers `127.0.0.1:<KORA_PORT>` (default 7788). If that port is taken, binds
 /// `127.0.0.1:0` so a second `Kora.exe` or a standalone `kora-server` can coexist.
+/// The TCP listen socket is reserved before ONNX load so the desktop window can
+/// appear in well under 150 ms.
 pub fn start_embedded_server(
     kora_home: Option<PathBuf>,
 ) -> Result<(String, String, kora_server::AsrUrlHandle), String> {
+    let cfg = ServerConfig::from_env();
+    let (std_listener, actual_port) = bind_std_listener(cfg.port)?;
     let paths = KoraPaths::resolve(kora_home.as_deref()).map_err(|err| err.to_string())?;
     let actual_home = paths.root.display().to_string();
-    let engine =
-        Arc::new(KoraEngine::open_auto(Some(paths.root.as_path())).map_err(|err| err.to_string())?);
-    let cfg = ServerConfig::from_env();
-    let preferred_port = cfg.port;
-    let (router, asr_handle) = kora_server::build_router_with_asr_handle(engine, cfg);
-    let (tx, rx) = mpsc::sync_channel(1);
+    let asr_handle = kora_server::AsrUrlHandle::from_home(paths.root.as_path(), &cfg);
+    let engine_home = paths.root.clone();
+    let asr_for_server = asr_handle.clone();
 
     tauri::async_runtime::spawn(async move {
-        let bound = match bind_listener(preferred_port).await {
-            Ok(bound) => bound,
+        let listener = match tokio::net::TcpListener::from_std(std_listener) {
+            Ok(listener) => listener,
             Err(err) => {
-                let _ = tx.send(Err(err));
+                eprintln!("kora desktop: failed to adopt TCP listener: {err}");
                 return;
             }
         };
-        let (listener, actual_port) = bound;
-        if tx.send(Ok(actual_port)).is_err() {
-            return;
-        }
-        if let Err(err) = axum::serve(listener, router).await {
+        let opened =
+            tokio::task::spawn_blocking(move || KoraEngine::open_auto(Some(&engine_home))).await;
+        let engine = match opened {
+            Ok(Ok(engine)) => Arc::new(engine),
+            Ok(Err(err)) => {
+                eprintln!("kora desktop: failed to open vault: {err}");
+                return;
+            }
+            Err(err) => {
+                eprintln!("kora desktop: vault open task failed: {err}");
+                return;
+            }
+        };
+        let app = kora_server::build_router_with_existing_asr_handle(engine, cfg, asr_for_server);
+        if let Err(err) = axum::serve(listener, app).await {
             eprintln!("kora desktop: embedded server stopped: {err}");
         }
     });
-
-    let actual_port = match rx.recv_timeout(Duration::from_secs(15)) {
-        Ok(Ok(port)) => port,
-        Ok(Err(err)) => return Err(err),
-        Err(mpsc::RecvTimeoutError::Timeout) => {
-            return Err("timed out waiting for the embedded server to bind".to_string());
-        }
-        Err(mpsc::RecvTimeoutError::Disconnected) => {
-            return Err("embedded server exited before binding".to_string());
-        }
-    };
 
     eprintln!("kora desktop: api http://127.0.0.1:{actual_port} home {actual_home}");
     Ok((
@@ -94,19 +92,20 @@ pub fn start_embedded_server(
     ))
 }
 
-async fn bind_listener(port: u16) -> Result<(tokio::net::TcpListener, u16), String> {
+fn bind_std_listener(port: u16) -> Result<(StdTcpListener, u16), String> {
     let preferred = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-    let listener = match tokio::net::TcpListener::bind(preferred).await {
+    let listener = match StdTcpListener::bind(preferred) {
         Ok(listener) => listener,
         Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => {
             eprintln!("kora desktop: 127.0.0.1:{port} is in use; binding an ephemeral port");
-            let fallback = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
-            tokio::net::TcpListener::bind(fallback)
-                .await
+            StdTcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
                 .map_err(|err| err.to_string())?
         }
         Err(err) => return Err(err.to_string()),
     };
+    listener
+        .set_nonblocking(true)
+        .map_err(|err| err.to_string())?;
     let actual_port = listener.local_addr().map_err(|err| err.to_string())?.port();
     Ok((listener, actual_port))
 }
@@ -232,6 +231,7 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpStream;
+    use std::time::Duration;
 
     #[test]
     fn embedded_server_responds_ok_on_health() {
@@ -256,7 +256,7 @@ mod tests {
     }
 
     fn wait_health(base: &str) -> u16 {
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
         let mut last_err = String::from("no attempt");
         while std::time::Instant::now() < deadline {
             match http_status(base) {

@@ -23,7 +23,7 @@ use serde_json::json;
 use tower_http::cors::CorsLayer;
 
 /// HTTP API version reported by `GET /health`.
-pub const SERVER_VERSION: &str = "0.5.0";
+pub const SERVER_VERSION: &str = "0.5.1";
 
 /// Live, process-wide whisper-cs-asr base URL.
 #[derive(Clone)]
@@ -32,10 +32,17 @@ pub struct AsrUrlHandle {
 }
 
 impl AsrUrlHandle {
-    fn new(url: String) -> Self {
+    /// Wrap an already-normalized ASR HTTP base URL.
+    pub fn new(url: String) -> Self {
         Self {
             inner: Arc::new(RwLock::new(url)),
         }
+    }
+
+    /// Prefer a persisted `$KORA_HOME/asr_config.json` URL, else `config`.
+    #[must_use]
+    pub fn from_home(kora_home: &Path, config: &ServerConfig) -> Self {
+        Self::new(initial_asr_url(kora_home, config))
     }
 
     /// Current ASR HTTP base URL (no trailing slash).
@@ -104,7 +111,18 @@ pub fn build_router_with_asr_handle(
     config: ServerConfig,
 ) -> (Router, AsrUrlHandle) {
     let kora_home = engine.kora_home().to_path_buf();
-    let asr_url = AsrUrlHandle::new(initial_asr_url(&kora_home, &config));
+    let asr_url = AsrUrlHandle::from_home(&kora_home, &config);
+    let router = build_router_with_existing_asr_handle(engine, config, asr_url.clone());
+    (router, asr_url)
+}
+
+/// Build the router using a pre-created [`AsrUrlHandle`] shared with the desktop shell.
+pub fn build_router_with_existing_asr_handle(
+    engine: Arc<KoraEngine>,
+    config: ServerConfig,
+    asr_url: AsrUrlHandle,
+) -> Router {
+    let kora_home = engine.kora_home().to_path_buf();
     let http = reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(3))
         .timeout(std::time::Duration::from_secs(120))
@@ -112,11 +130,12 @@ pub fn build_router_with_asr_handle(
         .user_agent(format!("kora-server/{SERVER_VERSION}"))
         .build()
         .expect("reqwest client");
+    let engine_for_reindex = Arc::clone(&engine);
     let state = AppState {
         engine,
         config,
         http,
-        asr_url: asr_url.clone(),
+        asr_url,
         kora_home,
     };
     let router = Router::new()
@@ -126,7 +145,8 @@ pub fn build_router_with_asr_handle(
         .layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES))
         .layer(CorsLayer::permissive())
         .with_state(state);
-    (router, asr_url)
+    engine_for_reindex.spawn_background_reindex();
+    router
 }
 
 /// Bind `config.host:config.port` and serve until Ctrl-C.
