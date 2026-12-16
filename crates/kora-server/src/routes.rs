@@ -254,12 +254,13 @@ async fn import_folder(
     }
     let space = blank_owned(body.space);
     let max_files = body.max_files.unwrap_or(0) as usize;
-    let report = block(move || {
-        state
-            .engine
-            .import_folder(FsPath::new(&path), space.as_deref(), max_files)
+    let engine = std::sync::Arc::clone(&state.engine);
+    let report = block({
+        let engine = std::sync::Arc::clone(&engine);
+        move || engine.import_folder(FsPath::new(&path), space.as_deref(), max_files)
     })
     .await?;
+    engine.spawn_background_reindex();
     Ok(Json(report))
 }
 

@@ -6,7 +6,7 @@ use kora_core::{
 use tempfile::TempDir;
 
 #[cfg(feature = "onnx")]
-use kora_core::{cosine_similarity, OnnxEmbedder, OnnxModelConfig};
+use kora_core::{cosine_similarity, OnnxEmbedder, OnnxModelConfig, SearchMode, SearchQuery};
 #[cfg(feature = "onnx")]
 use std::path::PathBuf;
 #[cfg(feature = "onnx")]
@@ -15,14 +15,15 @@ use std::time::Instant;
 #[cfg(feature = "onnx")]
 const BGE_DIR: &str = r"D:\kora_data\models\embedder";
 #[cfg(feature = "onnx")]
-const EAGER_ONNX: &str = r"C:\Users\LEE\.gemini\antigravity\brain\635f2a1b-255e-4427-aad6-fdb0b7f4f072\scratch\bge_eager.onnx";
-#[cfg(feature = "onnx")]
 const QUERY: &str = "无人机能耗优化与轨迹规划";
 #[cfg(feature = "onnx")]
 const RELATED: &str =
     "UAV trajectory optimization and energy minimization in mobile edge computing";
 #[cfg(feature = "onnx")]
 const UNRELATED: &str = "今天晚上吃红烧肉配米饭和番茄炒蛋";
+#[cfg(feature = "onnx")]
+const CHUNK_UNIT: &str =
+    "无人机能耗优化与轨迹规划 MAPPO offloading in multi-UAV MEC 场景。The controller minimizes energy while tracking the planned 3D trajectory. ";
 
 struct FixedDimEmbedder {
     dim: usize,
@@ -60,14 +61,12 @@ impl Embedder for FixedDimEmbedder {
 
 #[cfg(feature = "onnx")]
 fn bge_config() -> Option<OnnxModelConfig> {
-    let dir = PathBuf::from(BGE_DIR);
-    let mut config = OnnxModelConfig::from_dir(&dir)?;
-    let eager = PathBuf::from(EAGER_ONNX);
-    if eager.is_file() {
-        eprintln!("onnx eval using eager export {}", eager.display());
-        config.model_path = eager;
-    }
-    Some(config)
+    OnnxModelConfig::from_dir(&PathBuf::from(BGE_DIR))
+}
+
+#[cfg(feature = "onnx")]
+fn long_chunk(repeats: usize) -> String {
+    CHUNK_UNIT.repeat(repeats)
 }
 
 fn seed_384_vault(root: &std::path::Path) {
@@ -160,24 +159,34 @@ fn real_bge_onnx_ranks_related_doc_and_reindexes() {
     config.validate().expect("validate BGE files");
     let embedder = OnnxEmbedder::load(&config).expect("load BGE onnx");
     assert_eq!(embedder.dim(), 512);
+    assert!(embedder.is_neural());
 
+    let chunk_text = long_chunk(24);
     let started = Instant::now();
     let query = embedder.embed(QUERY);
-    let query_ms = started.elapsed().as_millis();
-    let related_started = Instant::now();
+    let query_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let chunk_started = Instant::now();
+    let chunk = embedder.embed(&chunk_text);
+    let chunk_ms = chunk_started.elapsed().as_secs_f64() * 1000.0;
     let related = embedder.embed(RELATED);
-    let related_ms = related_started.elapsed().as_millis();
-    let unrelated_started = Instant::now();
     let unrelated = embedder.embed(UNRELATED);
-    let unrelated_ms = unrelated_started.elapsed().as_millis();
+    let batch_texts: Vec<String> = (0..16).map(|i| format!("{chunk_text} batch-{i}")).collect();
+    let batch_refs: Vec<&str> = batch_texts.iter().map(String::as_str).collect();
+    let batch_started = Instant::now();
+    let batch = embedder.embed_batch(&batch_refs);
+    let batch_ms = batch_started.elapsed().as_secs_f64() * 1000.0;
+    let batch_per_chunk = batch_ms / 16.0;
 
     assert_eq!(query.len(), 512);
+    assert_eq!(chunk.len(), 512);
     assert_eq!(related.len(), 512);
     assert_eq!(unrelated.len(), 512);
+    assert_eq!(batch.len(), 16);
+    assert!(batch.iter().all(|vector| vector.len() == 512));
     let sim_related = cosine_similarity(&query, &related);
     let sim_unrelated = cosine_similarity(&query, &unrelated);
     println!(
-        "onnx bge-small-zh latency_ms query={query_ms} related={related_ms} unrelated={unrelated_ms} cosine_related={sim_related:.4} cosine_unrelated={sim_unrelated:.4}"
+        "onnx bge-small-zh latency_ms query16={query_ms:.2} chunk256={chunk_ms:.2} batch16x256={batch_ms:.2} ({batch_per_chunk:.2} ms/chunk) cosine_related={sim_related:.4} cosine_unrelated={sim_unrelated:.4}"
     );
     assert!(
         sim_related > sim_unrelated + 0.15,
@@ -185,8 +194,16 @@ fn real_bge_onnx_ranks_related_doc_and_reindexes() {
     );
     if !cfg!(debug_assertions) {
         assert!(
-            query_ms < 250 && related_ms < 250 && unrelated_ms < 250,
-            "release ONNX embed exceeded 250ms: query={query_ms} related={related_ms} unrelated={unrelated_ms}"
+            query_ms < 100.0,
+            "release 16-token query exceeded 100ms: {query_ms:.2}"
+        );
+        assert!(
+            chunk_ms < 250.0,
+            "release 256-token chunk exceeded 250ms: {chunk_ms:.2}"
+        );
+        assert!(
+            batch_ms < 2000.0,
+            "release batch 16x256 exceeded 2000ms: {batch_ms:.2}"
         );
     }
 
@@ -208,4 +225,85 @@ fn real_bge_onnx_ranks_related_doc_and_reindexes() {
     assert!(report.memories_reindexed >= 1);
     assert!(!engine.needs_embedding_reindex().expect("after bge"));
     assert!(!engine.reindex_progress().active);
+}
+
+#[cfg(feature = "onnx")]
+#[test]
+fn deferred_folder_import_indexes_fts_before_neural_vectors() {
+    let Some(config) = bge_config() else {
+        eprintln!("skipping deferred import eval; {BGE_DIR}\\model.onnx not found");
+        return;
+    };
+    let embedder = OnnxEmbedder::load(&config).expect("load BGE onnx");
+    let home = TempDir::new().expect("home");
+    let vault = TempDir::new().expect("vault");
+    std::fs::write(
+        vault.path().join("alpha.md"),
+        "DEFERREDTOKENALPHA 无人机能耗优化与轨迹规划\n",
+    )
+    .expect("alpha");
+    std::fs::write(
+        vault.path().join("beta.md"),
+        "DEFERREDTOKENBETA MAPPO offloading in multi-UAV MEC\n",
+    )
+    .expect("beta");
+
+    let engine = KoraEngine::open_with_embedder(Some(home.path()), Box::new(embedder))
+        .expect("open neural");
+    let started = Instant::now();
+    let report = engine
+        .import_folder(vault.path(), Some("uav-mec-rl"), 0)
+        .expect("import");
+    let import_ms = started.elapsed().as_secs_f64() * 1000.0;
+    println!("deferred import_folder latency_ms={import_ms:.2} imported={}", report.imported);
+    assert_eq!(report.failed, 0, "{:?}", report.errors);
+    assert_eq!(report.imported, 2);
+    assert!(
+        import_ms < 1500.0,
+        "neural import_folder must stay under 1.5s, got {import_ms:.2}ms"
+    );
+
+    let conn = open_db(&KoraPaths::from_root(home.path())).expect("db");
+    let pending: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM chunk_vectors WHERE length(vector) = 0",
+            [],
+            |row| row.get(0),
+        )
+        .expect("pending");
+    assert!(pending >= 2, "pending vectors={pending}");
+    assert!(engine.needs_embedding_reindex().expect("needs pending"));
+
+    let mut query = SearchQuery::new("DEFERREDTOKENALPHA");
+    query.mode = SearchMode::Bm25;
+    query.limit = 10;
+    let hits = engine.search(&query).expect("fts");
+    assert!(
+        hits.iter().any(|hit| hit.snippet.contains("DEFERREDTOKENALPHA")
+            || hit.title.to_lowercase().contains("alpha")),
+        "FTS5 must match pending notes immediately: {hits:?}"
+    );
+
+    let report = engine
+        .reindex_embeddings_batched(16)
+        .expect("batched reindex");
+    assert_eq!(report.dim, 512);
+    assert!(report.chunks_reindexed >= 2);
+    assert!(!engine.needs_embedding_reindex().expect("after batched"));
+    let pending: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM chunk_vectors WHERE length(vector) = 0",
+            [],
+            |row| row.get(0),
+        )
+        .expect("pending after");
+    assert_eq!(pending, 0);
+    let width: i64 = conn
+        .query_row(
+            "SELECT length(vector) FROM chunk_vectors LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .expect("width");
+    assert_eq!(width, 512 * 4);
 }

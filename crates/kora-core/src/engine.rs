@@ -1,12 +1,14 @@
 //! Process-safe facade over the vault, search, memory, graph, and glossary.
 
+use std::collections::HashSet;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::db::with_immediate_tx;
-use crate::embedder::{encode_f32_le, Embedder};
+use crate::embedder::{encode_f32_le, Embedder, PendingEmbedder};
 use crate::glossary::{export_domain_glossary, DomainGlossary};
 use crate::graph::{
     graph_neighbors, graph_snapshot_with_options as snapshot_with_options,
@@ -23,8 +25,8 @@ use crate::onnx_embedder::auto_embedder;
 use crate::paths::KoraPaths;
 use crate::search::{hybrid_search, SearchHit, SearchQuery};
 use crate::vault::{
-    self, extract_inline_tags, get_note, ingest_file, list_notes, list_spaces, NoteDetail,
-    NoteInput, NoteRecord, SpaceSummary,
+    self, extract_inline_tags, extract_wikilinks, get_note, ingest_file, list_notes, list_spaces,
+    NoteDetail, NoteInput, NoteRecord, SpaceSummary, DEFAULT_IMPORT_MAX_FILES,
 };
 use crate::{open_db, KoraError, KoraResult};
 
@@ -83,6 +85,8 @@ pub struct KoraEngine {
     embedder: Box<dyn Embedder>,
     conn: Mutex<Connection>,
     reindex_progress: Arc<Mutex<ReindexProgress>>,
+    reindex_running: Arc<AtomicBool>,
+    rescan_requested: Arc<AtomicBool>,
 }
 
 impl KoraEngine {
@@ -113,6 +117,8 @@ impl KoraEngine {
                 total: 0,
                 embedder_model,
             })),
+            reindex_running: Arc::new(AtomicBool::new(false)),
+            rescan_requested: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -127,23 +133,126 @@ impl KoraEngine {
     }
 
     /// Recursively import Markdown / text / PDF files from an Obsidian vault or folder.
+    ///
+    /// Filesystem work and (when neural) embedding are done outside the SQLite
+    /// mutex. Each file is committed in its own short transaction so `/health`
+    /// and search stay responsive during bulk import.
     pub fn import_folder(
         &self,
         dir: &Path,
         space: Option<&str>,
         max_files: usize,
     ) -> KoraResult<FolderImportReport> {
-        let conn = self.lock()?;
-        let report = vault::import_folder(
-            &conn,
-            &self.paths,
-            self.embedder.as_ref(),
-            dir,
-            space,
-            max_files,
-        )?;
-        for id in &report.doc_ids {
-            self.attach_note(&conn, id)?;
+        if !dir.is_dir() {
+            return Err(KoraError::invalid(format!(
+                "import path is missing or not a directory: {}",
+                dir.display()
+            )));
+        }
+        let max_files = if max_files == 0 {
+            DEFAULT_IMPORT_MAX_FILES
+        } else {
+            max_files
+        };
+        let (files, walk_errors) = vault::collect_import_files(dir, max_files);
+        let explicit = space.map(str::trim).filter(|value| !value.is_empty());
+        let mut report = FolderImportReport {
+            failed: walk_errors.len(),
+            errors: walk_errors,
+            ..FolderImportReport::default()
+        };
+
+        let mut hashed = Vec::new();
+        for path in files {
+            let file_space = vault::space_for_import(dir, &path, explicit);
+            match vault::hash_import_file(&path, file_space) {
+                Ok(item) => hashed.push(item),
+                Err(err) => {
+                    report.failed += 1;
+                    report.errors.push(format!("{}: {err}", path.display()));
+                }
+            }
+        }
+
+        let existing = {
+            let conn = self.lock()?;
+            let mut found = HashSet::new();
+            for item in &hashed {
+                if vault::hash_exists_in_space(&conn, &item.hash, &item.space)? {
+                    found.insert(import_key(&item.hash, &item.space));
+                }
+            }
+            found
+        };
+
+        let pending = PendingEmbedder {
+            name: self.embedder.model_name().to_string(),
+            dim: self.embedder.dim(),
+        };
+        let neural = self.embedder.is_neural();
+
+        for item in hashed {
+            if existing.contains(&import_key(&item.hash, &item.space)) {
+                report.skipped_unchanged += 1;
+                continue;
+            }
+            let embedder: &dyn Embedder = if neural {
+                &pending
+            } else {
+                self.embedder.as_ref()
+            };
+            let prepared = match vault::prepare_import_offline(&self.paths, embedder, &item) {
+                Ok(prepared) => prepared,
+                Err(err) => {
+                    report.failed += 1;
+                    report.errors.push(format!("{}: {err}", item.path.display()));
+                    continue;
+                }
+            };
+            let mut tags = prepared.record.tags.clone();
+            for tag in extract_inline_tags(&prepared.body) {
+                if !tags.iter().any(|existing| existing == &tag) {
+                    tags.push(tag);
+                }
+            }
+            let wikilinks = extract_wikilinks(&prepared.body);
+            let outcome: KoraResult<Option<String>> = (|| {
+                let conn = self.lock()?;
+                if vault::hash_exists_in_space(&conn, &item.hash, &item.space)? {
+                    return Ok(None);
+                }
+                vault::commit_prepared_import(&conn, &prepared)?;
+                if let Err(err) = sync_document_graph(
+                    &conn,
+                    &prepared.record.id,
+                    &prepared.record.space,
+                    &prepared.record.title,
+                    &prepared.body,
+                    &tags,
+                    &wikilinks,
+                ) {
+                    eprintln!(
+                        "kora-core: graph sync after import of {} failed: {err}",
+                        prepared.record.id
+                    );
+                }
+                Ok(Some(prepared.record.id.clone()))
+            })();
+            match outcome {
+                Ok(None) => {
+                    report.skipped_unchanged += 1;
+                    let _ = std::fs::remove_file(&prepared.note_path);
+                }
+                Ok(Some(id)) => {
+                    report.imported += 1;
+                    report.doc_ids.push(id);
+                }
+                Err(err) => {
+                    report.failed += 1;
+                    report.errors.push(format!("{}: {err}", item.path.display()));
+                    let _ = std::fs::remove_file(&prepared.note_path);
+                }
+            }
         }
         Ok(report)
     }
@@ -430,17 +539,21 @@ impl KoraEngine {
 
     /// True when stored chunk/memory vectors do not match the active embedder width.
     ///
-    /// Hash fallback never reports a need to shrink a wider neural index.
+    /// Pending (`length == 0`) vectors always need a reindex. Hash fallback never
+    /// reports a need to shrink a wider neural index.
     pub fn needs_embedding_reindex(&self) -> KoraResult<bool> {
         let expected = self.embedder.dim().saturating_mul(4);
-        let mismatched = {
-            let conn = self.lock()?;
-            mismatched_embedding_byte_len(&conn, expected)?
-        };
-        let Some(stored) = mismatched else {
+        let conn = self.lock()?;
+        if has_empty_embedding_blob(&conn)? {
+            return Ok(true);
+        }
+        let Some(stored) = mismatched_embedding_byte_len(&conn, expected)? else {
             return Ok(false);
         };
-        if self.embedder.model_name() == crate::LocalBilingualEmbedder::MODEL && stored > expected {
+        if !self.embedder.is_neural()
+            && self.embedder.model_name() == crate::LocalBilingualEmbedder::MODEL
+            && stored > expected
+        {
             eprintln!(
                 "kora-core: stored embeddings are {stored} bytes but hash embedder expects {expected} bytes; skipping reindex"
             );
@@ -482,11 +595,13 @@ impl KoraEngine {
             progress: Arc::clone(&self.reindex_progress),
         };
 
+        let expected_bytes = self.embedder.dim().saturating_mul(4);
+        let skip_wider = self.skip_wider_neural_index();
         let (chunks, memories) = {
             let conn = self.lock()?;
             (
-                load_chunk_reindex_rows(&conn)?,
-                load_memory_reindex_rows(&conn)?,
+                load_chunk_reindex_rows(&conn, expected_bytes, skip_wider)?,
+                load_memory_reindex_rows(&conn, expected_bytes, skip_wider)?,
             )
         };
         let total = chunks.len() + memories.len();
@@ -502,13 +617,26 @@ impl KoraEngine {
         let model = self.embedder.model_name().to_string();
         let mut chunks_reindexed = 0usize;
         for batch in chunks.chunks(batch_size) {
+            let texts: Vec<String> = batch
+                .iter()
+                .map(|row| chunk_embed_text(&row.title, &row.heading, &row.text))
+                .collect();
+            let text_refs: Vec<&str> = texts.iter().map(String::as_str).collect();
+            let vectors = self.embedder.embed_batch(&text_refs);
             let updates: Vec<(i64, Vec<u8>)> = batch
                 .iter()
-                .map(|row| {
-                    let text = chunk_embed_text(&row.title, &row.heading, &row.text);
-                    (row.id, encode_f32_le(&self.embedder.embed(&text)))
+                .zip(vectors)
+                .filter_map(|(row, vector)| {
+                    if vector.len() == dim {
+                        Some((row.id, encode_f32_le(&vector)))
+                    } else {
+                        None
+                    }
                 })
                 .collect();
+            if updates.is_empty() {
+                continue;
+            }
             {
                 let conn = self.lock()?;
                 with_immediate_tx(&conn, |tx| {
@@ -538,15 +666,23 @@ impl KoraEngine {
 
         let mut memories_reindexed = 0usize;
         for batch in memories.chunks(batch_size) {
+            let texts: Vec<String> = batch.iter().map(|row| row.text.clone()).collect();
+            let text_refs: Vec<&str> = texts.iter().map(String::as_str).collect();
+            let vectors = self.embedder.embed_batch(&text_refs);
             let updates: Vec<(String, Vec<u8>)> = batch
                 .iter()
-                .map(|row| {
-                    (
-                        row.id.clone(),
-                        encode_f32_le(&self.embedder.embed(&row.text)),
-                    )
+                .zip(vectors)
+                .filter_map(|(row, vector)| {
+                    if vector.len() == dim {
+                        Some((row.id.clone(), encode_f32_le(&vector)))
+                    } else {
+                        None
+                    }
                 })
                 .collect();
+            if updates.is_empty() {
+                continue;
+            }
             {
                 let conn = self.lock()?;
                 with_immediate_tx(&conn, |tx| {
@@ -579,8 +715,19 @@ impl KoraEngine {
 
     /// If stored vectors don't match the active embedder, spawn one background
     /// upgrade thread. Concurrent HTTP / search traffic is not blocked.
+    ///
+    /// A second call while the worker is running sets `rescan_requested` so
+    /// newly imported pending vectors are never skipped.
     pub fn spawn_background_reindex(self: &Arc<Self>) {
         if !self.needs_embedding_reindex().unwrap_or(false) {
+            return;
+        }
+        if self
+            .reindex_running
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            self.rescan_requested.store(true, Ordering::SeqCst);
             return;
         }
         eprintln!(
@@ -592,13 +739,57 @@ impl KoraEngine {
         if let Err(err) = std::thread::Builder::new()
             .name("kora-embed-reindex".to_string())
             .spawn(move || {
-                if let Err(err) = engine.reindex_embeddings_batched(16) {
-                    eprintln!("kora-core: background embedding reindex failed: {err}");
+                loop {
+                    engine.rescan_requested.store(false, Ordering::SeqCst);
+                    if engine.needs_embedding_reindex().unwrap_or(false) {
+                        match engine.reindex_embeddings_batched(16) {
+                            Ok(report) => {
+                                if engine.needs_embedding_reindex().unwrap_or(false) {
+                                    if report.chunks_reindexed == 0
+                                        && report.memories_reindexed == 0
+                                    {
+                                        std::thread::sleep(std::time::Duration::from_millis(50));
+                                    }
+                                    engine.rescan_requested.store(true, Ordering::SeqCst);
+                                }
+                            }
+                            Err(err) => {
+                                eprintln!(
+                                    "kora-core: background embedding reindex failed: {err}"
+                                );
+                                std::thread::sleep(std::time::Duration::from_millis(100));
+                                engine.rescan_requested.store(true, Ordering::SeqCst);
+                            }
+                        }
+                    }
+                    if !engine.rescan_requested.swap(false, Ordering::SeqCst) {
+                        engine.reindex_running.store(false, Ordering::SeqCst);
+                        if engine.rescan_requested.load(Ordering::SeqCst)
+                            && engine
+                                .reindex_running
+                                .compare_exchange(
+                                    false,
+                                    true,
+                                    Ordering::SeqCst,
+                                    Ordering::SeqCst,
+                                )
+                                .is_ok()
+                        {
+                            continue;
+                        }
+                        break;
+                    }
                 }
             })
         {
+            self.reindex_running.store(false, Ordering::SeqCst);
             eprintln!("kora-core: failed to spawn background reindex: {err}");
         }
+    }
+
+    fn skip_wider_neural_index(&self) -> bool {
+        !self.embedder.is_neural()
+            && self.embedder.model_name() == crate::LocalBilingualEmbedder::MODEL
     }
 
     fn empty_reindex_report(&self) -> EmbeddingReindexReport {
@@ -642,6 +833,31 @@ fn scalar(conn: &Connection, sql: &str) -> KoraResult<i64> {
         .map_err(KoraError::from)
 }
 
+fn import_key(hash: &str, space: &str) -> String {
+    format!("{hash}\u{1f}{space}")
+}
+
+fn has_empty_embedding_blob(conn: &Connection) -> KoraResult<bool> {
+    let chunk: Option<i64> = conn
+        .query_row(
+            "SELECT 1 FROM chunk_vectors WHERE length(vector) = 0 LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if chunk.is_some() {
+        return Ok(true);
+    }
+    let memory: Option<i64> = conn
+        .query_row(
+            "SELECT 1 FROM memories WHERE vector IS NOT NULL AND length(vector) = 0 LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(memory.is_some())
+}
+
 fn mismatched_embedding_byte_len(conn: &Connection, expected: usize) -> KoraResult<Option<usize>> {
     let expected = i64::try_from(expected).unwrap_or(i64::MAX);
     let chunk: Option<i64> = conn
@@ -676,14 +892,26 @@ struct MemoryReindexRow {
     text: String,
 }
 
-fn load_chunk_reindex_rows(conn: &Connection) -> KoraResult<Vec<ChunkReindexRow>> {
+fn load_chunk_reindex_rows(
+    conn: &Connection,
+    expected_bytes: usize,
+    skip_wider: bool,
+) -> KoraResult<Vec<ChunkReindexRow>> {
+    let expected = i64::try_from(expected_bytes).unwrap_or(i64::MAX);
+    let skip_wider = i64::from(skip_wider);
     let mut stmt = conn.prepare(
         "SELECT c.id, d.title, c.heading, c.text
          FROM chunks c
          JOIN documents d ON d.id = c.doc_id
+         LEFT JOIN chunk_vectors v ON v.chunk_id = c.id
+         WHERE v.chunk_id IS NULL
+            OR (
+                length(v.vector) != ?1
+                AND NOT (?2 AND length(v.vector) > ?1)
+            )
          ORDER BY c.id ASC",
     )?;
-    let rows = stmt.query_map([], |row| {
+    let rows = stmt.query_map(params![expected, skip_wider], |row| {
         Ok(ChunkReindexRow {
             id: row.get(0)?,
             title: row.get(1)?,
@@ -698,9 +926,23 @@ fn load_chunk_reindex_rows(conn: &Connection) -> KoraResult<Vec<ChunkReindexRow>
     Ok(out)
 }
 
-fn load_memory_reindex_rows(conn: &Connection) -> KoraResult<Vec<MemoryReindexRow>> {
-    let mut stmt = conn.prepare("SELECT id, text FROM memories ORDER BY id ASC")?;
-    let rows = stmt.query_map([], |row| {
+fn load_memory_reindex_rows(
+    conn: &Connection,
+    expected_bytes: usize,
+    skip_wider: bool,
+) -> KoraResult<Vec<MemoryReindexRow>> {
+    let expected = i64::try_from(expected_bytes).unwrap_or(i64::MAX);
+    let skip_wider = i64::from(skip_wider);
+    let mut stmt = conn.prepare(
+        "SELECT id, text FROM memories
+         WHERE vector IS NULL
+            OR (
+                length(vector) != ?1
+                AND NOT (?2 AND length(vector) > ?1)
+            )
+         ORDER BY id ASC",
+    )?;
+    let rows = stmt.query_map(params![expected, skip_wider], |row| {
         Ok(MemoryReindexRow {
             id: row.get(0)?,
             text: row.get(1)?,
@@ -867,6 +1109,62 @@ mod tests {
         assert!(
             !engine.needs_embedding_reindex().expect("needs"),
             "hash fallback must not shrink a wider neural index"
+        );
+    }
+
+    #[test]
+    fn hash_fallback_fills_pending_without_shrinking_sibling_neural_vectors() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        {
+            let engine = KoraEngine::open_with_embedder(
+                Some(dir.path()),
+                Box::new(FixedDimEmbedder {
+                    dim: 512,
+                    name: "neural-512",
+                }),
+            )
+            .expect("open 512");
+            engine
+                .create_note(&crate::NoteInput {
+                    title: "Wide one".to_string(),
+                    body: "MAPPO 无人机".to_string(),
+                    space: "general".to_string(),
+                    tags: vec![],
+                    source: "human".to_string(),
+                })
+                .expect("note a");
+            engine
+                .create_note(&crate::NoteInput {
+                    title: "Wide two".to_string(),
+                    body: "轨迹规划".to_string(),
+                    space: "general".to_string(),
+                    tags: vec![],
+                    source: "human".to_string(),
+                })
+                .expect("note b");
+        }
+        let conn = crate::open_db(&crate::KoraPaths::from_root(dir.path())).expect("db");
+        conn.execute(
+            "UPDATE chunk_vectors SET vector = X'' WHERE chunk_id = (SELECT MIN(chunk_id) FROM chunk_vectors)",
+            [],
+        )
+        .expect("pending");
+        let engine = KoraEngine::open(Some(dir.path()), Box::new(crate::LocalBilingualEmbedder))
+            .expect("open hash");
+        assert!(engine.needs_embedding_reindex().expect("pending needs fill"));
+        let report = engine.reindex_embeddings_batched(16).expect("reindex");
+        assert!(report.chunks_reindexed >= 1);
+        let mut lengths = conn
+            .prepare("SELECT length(vector) FROM chunk_vectors ORDER BY chunk_id")
+            .expect("stmt")
+            .query_map([], |row| row.get::<_, i64>(0))
+            .expect("rows")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("collect");
+        lengths.sort_unstable();
+        assert!(
+            lengths.contains(&(384 * 4)) && lengths.contains(&(512 * 4)),
+            "pending filled to hash 384-d without shrinking 512-d siblings: {lengths:?}"
         );
     }
 }

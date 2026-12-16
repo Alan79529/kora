@@ -6,7 +6,7 @@ use axum::http::{Request, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use http_body_util::BodyExt;
-use kora_core::{KoraEngine, LocalBilingualEmbedder};
+use kora_core::{open_db, KoraEngine, KoraPaths, LocalBilingualEmbedder};
 use kora_server::{build_router, ServerConfig};
 use serde_json::{json, Value};
 use tempfile::TempDir;
@@ -19,7 +19,7 @@ const NEW_POLICY: &str = "NEW_POLICY switch to a decentralized critic";
 
 struct Harness {
     app: Router,
-    _home: TempDir,
+    home: TempDir,
 }
 
 struct MockAsr {
@@ -51,7 +51,7 @@ fn harness(asr_server_url: &str) -> Harness {
             asr_server_url: asr_server_url.to_string(),
         },
     );
-    Harness { app, _home: home }
+    Harness { app, home }
 }
 
 async fn spawn_mock_asr() -> MockAsr {
@@ -214,7 +214,7 @@ async fn health_notes_search_and_import() {
 
     let (status, health) = get_json(app, "/health").await;
     assert_eq!(status, StatusCode::OK, "{health}");
-    assert_eq!(health["version"], "0.5.1");
+    assert_eq!(health["version"], "0.5.2");
     assert_eq!(health["indexing"]["active"], false);
     assert_eq!(health["asr_server_url"], "http://127.0.0.1:9");
     assert_eq!(health["asr_ws_url"], "ws://127.0.0.1:9/v1/audio/stream");
@@ -959,7 +959,7 @@ async fn asr_config_rebuild_graph_and_note_snapshot() {
     assert_eq!(status, StatusCode::OK, "{health}");
     assert_eq!(health["asr_server_url"], "http://127.0.0.1:9001");
     assert_eq!(health["asr_ws_url"], "ws://127.0.0.1:9001/v1/audio/stream");
-    assert_eq!(health["version"], "0.5.1");
+    assert_eq!(health["version"], "0.5.2");
 
     let persisted = std::fs::read_to_string(home.path().join("asr_config.json")).expect("asr json");
     assert!(persisted.contains("http://127.0.0.1:9001"), "{persisted}");
@@ -1154,6 +1154,18 @@ async fn embeddings_reindex_rewrites_vectors() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{memory}");
+
+    let (status, report) = send_json(app, "POST", "/v1/embeddings/reindex", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    assert_eq!(report["chunks_reindexed"], 0, "{report}");
+    assert_eq!(report["memories_reindexed"], 0, "{report}");
+
+    let conn = open_db(&KoraPaths::from_root(harness.home.path())).expect("db");
+    conn.execute("UPDATE chunk_vectors SET vector = X''", [])
+        .expect("clear chunks");
+    conn.execute("UPDATE memories SET vector = X''", [])
+        .expect("clear memories");
+    drop(conn);
 
     let (status, report) = send_json(app, "POST", "/v1/embeddings/reindex", json!({})).await;
     assert_eq!(status, StatusCode::OK, "{report}");

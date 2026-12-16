@@ -6,6 +6,8 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+#[cfg(feature = "onnx")]
+use std::sync::OnceLock;
 
 use crate::embedder::{Embedder, LocalBilingualEmbedder};
 use crate::paths::KoraPaths;
@@ -322,6 +324,57 @@ impl WordPieceTokenizer {
     }
 }
 
+/// Locate Microsoft C++ `onnxruntime.dll` for dynamic loading.
+///
+/// Search order: `ORT_DYLIB_PATH`, `model_dir`, next to the current executable
+/// (and `resources/`), then the desktop Tauri resources path for cargo tests.
+#[must_use]
+pub fn find_onnxruntime_dll(model_dir: &Path) -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(path) = std::env::var_os("ORT_DYLIB_PATH") {
+        candidates.push(PathBuf::from(path));
+    }
+    candidates.push(model_dir.join("onnxruntime.dll"));
+    if let Some(exe_dir) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf))
+    {
+        candidates.push(exe_dir.join("onnxruntime.dll"));
+        candidates.push(exe_dir.join("resources").join("onnxruntime.dll"));
+        candidates.push(
+            exe_dir
+                .join("..")
+                .join("resources")
+                .join("onnxruntime.dll"),
+        );
+    }
+    candidates.push(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../apps/kora-desktop/src-tauri/resources/onnxruntime.dll"),
+    );
+    candidates.into_iter().find(|path| path.is_file())
+}
+
+#[cfg(feature = "onnx")]
+fn ensure_ort_loaded(dll_path: &Path) -> Result<(), String> {
+    static ORT_INIT: OnceLock<Result<(), String>> = OnceLock::new();
+    let result = ORT_INIT.get_or_init(|| {
+        ort::init_from(dll_path.to_string_lossy().as_ref())
+            .commit()
+            .map(|_| ())
+            .map_err(|err| err.to_string())
+    });
+    match result {
+        Ok(()) => Ok(()),
+        Err(err) => Err(err.clone()),
+    }
+}
+
+#[cfg(feature = "onnx")]
+fn ort_err(err: impl std::fmt::Display) -> crate::KoraError {
+    crate::KoraError::invalid(format!("onnx: {err}"))
+}
+
 /// Pick a local ONNX embedder when model files exist and load successfully.
 ///
 /// Missing or invalid `$KORA_HOME/models/embedder/model.onnx` falls back to
@@ -359,82 +412,101 @@ fn load_onnx_embedder(_config: OnnxModelConfig) -> Option<Box<dyn Embedder>> {
     None
 }
 
-/// Pure-Rust tract-onnx BERT / BGE embedder. Requires the `onnx` Cargo feature.
+/// Microsoft C++ ONNX Runtime BERT / BGE embedder. Requires the `onnx` Cargo feature.
 #[cfg(feature = "onnx")]
 pub struct OnnxEmbedder {
     name: String,
     dim: usize,
     max_seq_len: usize,
     tokenizer: WordPieceTokenizer,
-    sessions: std::sync::Mutex<CompiledSessions>,
-}
-
-#[cfg(feature = "onnx")]
-enum CompiledSessions {
-    Dynamic(Box<OnnxSession>),
-    Fixed(Vec<(usize, OnnxSession)>),
-}
-
-#[cfg(feature = "onnx")]
-struct OnnxSession {
-    model: tract_onnx::prelude::TypedRunnableModel<tract_onnx::prelude::TypedModel>,
-    n_inputs: usize,
-    ids_ix: usize,
-    mask_ix: usize,
-    types_ix: Option<usize>,
+    pad_id: i64,
+    ids_name: String,
+    mask_name: String,
+    types_name: Option<String>,
+    session: std::sync::Mutex<ort::session::Session>,
 }
 
 #[cfg(feature = "onnx")]
 impl OnnxEmbedder {
-    /// Load `config.model_path` with tract-onnx and the paired WordPiece vocab.
+    /// Load `config.model_path` with dynamically loaded `onnxruntime.dll`.
     pub fn load(config: &OnnxModelConfig) -> crate::KoraResult<Self> {
         config.validate()?;
+        let model_dir = config
+            .model_path
+            .parent()
+            .unwrap_or_else(|| Path::new("."));
+        let dll_path = find_onnxruntime_dll(model_dir).ok_or_else(|| {
+            crate::KoraError::invalid(
+                "onnxruntime.dll not found (set ORT_DYLIB_PATH or place it next to the model)",
+            )
+        })?;
+        ensure_ort_loaded(&dll_path).map_err(crate::KoraError::invalid)?;
         let tokenizer = WordPieceTokenizer::load(&config.vocab_path)?;
         let max_seq_len = config.max_seq_len.clamp(2, 256);
-        let sessions = compile_onnx_sessions(&config.model_path, max_seq_len)?;
+        let session = ort::session::Session::builder()
+            .map_err(ort_err)?
+            .with_optimization_level(ort::session::builder::GraphOptimizationLevel::Level3)
+            .map_err(ort_err)?
+            .with_intra_threads(4)
+            .map_err(ort_err)?
+            .with_memory_pattern(false)
+            .map_err(ort_err)?
+            .commit_from_file(&config.model_path)
+            .map_err(ort_err)?;
+        let (ids_name, mask_name, types_name) = resolve_input_names(&session);
         Ok(Self {
             name: config.model_name.clone(),
             dim: config.dim,
             max_seq_len,
+            pad_id: i64::from(tokenizer.id("[PAD]")),
             tokenizer,
-            sessions: std::sync::Mutex::new(sessions),
+            ids_name,
+            mask_name,
+            types_name,
+            session: std::sync::Mutex::new(session),
         })
     }
 
-    fn embed_neural(&self, text: &str) -> crate::KoraResult<Vec<f32>> {
-        let mut ids = self.tokenizer.encode_with_specials(text, self.max_seq_len);
-        if ids.is_empty() {
-            ids = self.tokenizer.encode_with_specials("", self.max_seq_len);
+    fn embed_batch_neural(&self, texts: &[&str]) -> crate::KoraResult<Vec<Vec<f32>>> {
+        if texts.is_empty() {
+            return Ok(Vec::new());
         }
-        let real_len = ids.len();
-        let mut sessions = self
-            .sessions
+        let encoded: Vec<Vec<i64>> = texts
+            .iter()
+            .map(|text| {
+                let mut ids = self.tokenizer.encode_with_specials(text, self.max_seq_len);
+                if ids.is_empty() {
+                    ids = self.tokenizer.encode_with_specials("", self.max_seq_len);
+                }
+                ids
+            })
+            .collect();
+        let batch = encoded.len();
+        let batch_max_len = encoded.iter().map(Vec::len).max().unwrap_or(2).max(2);
+        let mut ids = ndarray::Array2::<i64>::from_elem((batch, batch_max_len), self.pad_id);
+        let mut mask = ndarray::Array2::<i64>::zeros((batch, batch_max_len));
+        let types = ndarray::Array2::<i64>::zeros((batch, batch_max_len));
+        for (row, tokens) in encoded.iter().enumerate() {
+            for (col, token) in tokens.iter().enumerate() {
+                ids[[row, col]] = *token;
+                mask[[row, col]] = 1;
+            }
+        }
+        let mut session = self
+            .session
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match &mut *sessions {
-            CompiledSessions::Dynamic(session) => {
-                let mask = vec![1i64; real_len];
-                let types = vec![0i64; real_len];
-                run_onnx_session(session, &ids, &mask, &types, real_len, self.dim)
-            }
-            CompiledSessions::Fixed(buckets) => {
-                let idx = buckets
-                    .iter()
-                    .position(|(len, _)| *len >= real_len)
-                    .unwrap_or_else(|| buckets.len().saturating_sub(1));
-                let (pad, session) = buckets.get_mut(idx).ok_or_else(|| {
-                    crate::KoraError::invalid("onnx embedder has no compiled sequence buckets")
-                })?;
-                let pad = *pad;
-                let mut padded_ids = vec![0i64; pad];
-                let mut padded_mask = vec![0i64; pad];
-                let n = real_len.min(pad);
-                padded_ids[..n].copy_from_slice(&ids[..n]);
-                padded_mask[..n].fill(1);
-                let types = vec![0i64; pad];
-                run_onnx_session(session, &padded_ids, &padded_mask, &types, pad, self.dim)
-            }
-        }
+        run_and_extract_cls(
+            &mut session,
+            &self.ids_name,
+            &self.mask_name,
+            self.types_name.as_deref(),
+            ids,
+            mask,
+            types,
+            batch,
+            self.dim,
+        )
     }
 }
 
@@ -449,301 +521,154 @@ impl Embedder for OnnxEmbedder {
     }
 
     fn embed(&self, text: &str) -> Vec<f32> {
-        match self.embed_neural(text) {
-            Ok(vector) => vector,
+        self.embed_batch(&[text])
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| vec![0.0; self.dim])
+    }
+
+    fn embed_batch(&self, texts: &[&str]) -> Vec<Vec<f32>> {
+        match self.embed_batch_neural(texts) {
+            Ok(vectors) => vectors,
             Err(err) => {
                 eprintln!("kora-core: onnx embedder inference failed: {err}");
-                vec![0.0; self.dim]
+                texts.iter().map(|_| Vec::new()).collect()
             }
         }
     }
+
+    fn is_neural(&self) -> bool {
+        true
+    }
 }
 
 #[cfg(feature = "onnx")]
-fn compile_onnx_sessions(
-    model_path: &Path,
-    max_seq_len: usize,
-) -> crate::KoraResult<CompiledSessions> {
-    match try_compile_session(model_path, None, true) {
-        Ok(session) => {
-            eprintln!("kora-core: onnx into_optimized() succeeded (dynamic S)");
-            return Ok(CompiledSessions::Dynamic(Box::new(session)));
-        }
-        Err(err) => {
-            eprintln!(
-                "kora-core: onnx dynamic into_optimized() failed ({err}); trying optimized fixed buckets"
-            );
-        }
-    }
-
-    let buckets = embedding_sequence_buckets(max_seq_len);
-    let mut compiled = Vec::new();
-    let mut errors = Vec::new();
-    for bucket in &buckets {
-        match try_compile_session(model_path, Some(*bucket), true) {
-            Ok(session) => compiled.push((*bucket, session)),
-            Err(err) => errors.push(format!("optimized[{bucket}]: {err}")),
-        }
-    }
-    if !compiled.is_empty() {
-        let lens: Vec<usize> = compiled.iter().map(|(len, _)| *len).collect();
-        eprintln!("kora-core: onnx into_optimized() succeeded (fixed buckets {lens:?})");
-        return Ok(CompiledSessions::Fixed(compiled));
-    }
-
-    eprintln!(
-        "kora-core: onnx into_optimized() failed for dynamic S and buckets {buckets:?}; falling back to unoptimized into_typed()"
-    );
-
-    match try_compile_session(model_path, None, false) {
-        Ok(session) => {
-            eprintln!("kora-core: onnx into_typed() fallback succeeded (dynamic S)");
-            return Ok(CompiledSessions::Dynamic(Box::new(session)));
-        }
-        Err(err) => errors.push(format!("typed-dynamic: {err}")),
-    }
-    let mut typed_buckets = Vec::new();
-    for bucket in &buckets {
-        match try_compile_session(model_path, Some(*bucket), false) {
-            Ok(session) => typed_buckets.push((*bucket, session)),
-            Err(err) => errors.push(format!("typed[{bucket}]: {err}")),
-        }
-    }
-    if !typed_buckets.is_empty() {
-        let lens: Vec<usize> = typed_buckets.iter().map(|(len, _)| *len).collect();
-        eprintln!("kora-core: onnx into_typed() fallback succeeded (fixed buckets {lens:?})");
-        return Ok(CompiledSessions::Fixed(typed_buckets));
-    }
-
-    Err(crate::KoraError::invalid(format!(
-        "failed to compile onnx embedder: {}",
-        errors.join(" | ")
-    )))
-}
-
-#[cfg(feature = "onnx")]
-fn try_compile_session(
-    model_path: &Path,
-    padded_len: Option<usize>,
-    optimize: bool,
-) -> crate::KoraResult<OnnxSession> {
-    use tract_onnx::prelude::*;
-
-    let mut framework = tract_onnx::onnx();
-    framework.use_output_shapes = false;
-    framework.ignore_output_types = true;
-    let mut model = framework
-        .model_for_path(model_path)
-        .map_err(|err| crate::KoraError::invalid(format!("onnx model_for_path: {err}")))?;
-    let slots = inspect_input_slots(&model)?;
-    let n_inputs = model
-        .input_outlets()
-        .map_err(|err| crate::KoraError::invalid(format!("onnx inputs: {err}")))?
-        .len();
-    if let Some(seq) = padded_len {
-        for index in 0..n_inputs {
-            model = model
-                .with_input_fact(
-                    index,
-                    InferenceFact::dt_shape(i64::datum_type(), tvec![1, seq]),
-                )
-                .map_err(|err| {
-                    crate::KoraError::invalid(format!("onnx input fact {index}: {err}"))
-                })?;
-        }
-    } else {
-        let symbol = model.sym("S");
-        for index in 0..n_inputs {
-            model = model
-                .with_input_fact(
-                    index,
-                    InferenceFact::dt_shape(i64::datum_type(), tvec![1.to_dim(), symbol.to_dim()]),
-                )
-                .map_err(|err| {
-                    crate::KoraError::invalid(format!("onnx symbolic input fact {index}: {err}"))
-                })?;
-        }
-    }
-    let typed = if optimize {
-        model
-            .into_optimized()
-            .map_err(|err| crate::KoraError::invalid(format!("onnx into_optimized: {err}")))?
-    } else {
-        model
-            .into_typed()
-            .map_err(|err| crate::KoraError::invalid(format!("onnx into_typed: {err}")))?
+fn resolve_input_names(session: &ort::session::Session) -> (String, String, Option<String>) {
+    let names: Vec<String> = session.inputs.iter().map(|input| input.name.clone()).collect();
+    let find = |needles: &[&str]| {
+        names.iter().find(|name| {
+            let lower = name.to_ascii_lowercase();
+            needles.iter().any(|needle| lower.contains(needle))
+        })
+        .cloned()
     };
-    let runnable = typed
-        .into_runnable()
-        .map_err(|err| crate::KoraError::invalid(format!("onnx into_runnable: {err}")))?;
-    Ok(OnnxSession {
-        model: runnable,
-        n_inputs,
-        ids_ix: slots.ids_ix,
-        mask_ix: slots.mask_ix,
-        types_ix: slots.types_ix,
-    })
-}
-
-#[cfg(feature = "onnx")]
-fn run_onnx_session(
-    session: &OnnxSession,
-    ids: &[i64],
-    mask: &[i64],
-    types: &[i64],
-    seq_len: usize,
-    dim: usize,
-) -> crate::KoraResult<Vec<f32>> {
-    let inputs = pack_session_inputs(session, ids, mask, types, seq_len)?;
-    let outputs = session
-        .model
-        .run(inputs)
-        .map_err(|err| crate::KoraError::invalid(format!("onnx inference: {err}")))?;
-    let Some(first) = outputs.into_iter().next() else {
-        return Err(crate::KoraError::invalid("onnx model produced no outputs"));
-    };
-    let mut vector = pool_cls_vector(&first, dim)?;
-    if vector.len() != dim {
-        return Err(crate::KoraError::invalid(format!(
-            "onnx output dim {} != {dim}",
-            vector.len()
-        )));
-    }
-    crate::embedder::l2_normalize(&mut vector);
-    Ok(vector)
-}
-
-#[cfg(feature = "onnx")]
-struct InputSlots {
-    ids_ix: usize,
-    mask_ix: usize,
-    types_ix: Option<usize>,
-}
-
-#[cfg(feature = "onnx")]
-fn inspect_input_slots(
-    model: &tract_onnx::prelude::InferenceModel,
-) -> crate::KoraResult<InputSlots> {
-    let outlets = model
-        .input_outlets()
-        .map_err(|err| crate::KoraError::invalid(format!("onnx input_outlets: {err}")))?;
-    let names: Vec<String> = outlets
-        .iter()
-        .map(|outlet| model.node(outlet.node).name.to_ascii_lowercase())
-        .collect();
-    let find = |needle: &str| names.iter().position(|name| name.contains(needle));
-    let ids_ix = find("input_ids").or_else(|| find("input.1")).unwrap_or(0);
-    let mask_ix = find("attention_mask")
-        .or_else(|| find("input.2"))
-        .unwrap_or(if names.len() > 1 { 1 } else { 0 });
-    let types_ix = find("token_type").or_else(|| {
+    let ids_name = find(&["input_ids", "input.1"])
+        .or_else(|| names.first().cloned())
+        .unwrap_or_else(|| "input_ids".to_string());
+    let mask_name = find(&["attention_mask", "input.2"]).unwrap_or_else(|| {
+        names
+            .get(1)
+            .cloned()
+            .unwrap_or_else(|| "attention_mask".to_string())
+    });
+    let types_name = find(&["token_type"]).or_else(|| {
         if names.len() >= 3 {
-            Some(names.len() - 1)
+            names.get(2).cloned()
         } else {
             None
         }
     });
-    if names.len() >= 3 && types_ix == Some(ids_ix) {
-        return Ok(InputSlots {
-            ids_ix: 0,
-            mask_ix: 1.min(names.len().saturating_sub(1)),
-            types_ix: Some(2.min(names.len().saturating_sub(1))),
-        });
-    }
-    Ok(InputSlots {
-        ids_ix,
-        mask_ix,
-        types_ix,
-    })
+    (ids_name, mask_name, types_name)
 }
 
 #[cfg(feature = "onnx")]
-fn pack_session_inputs(
-    session: &OnnxSession,
-    ids: &[i64],
-    mask: &[i64],
-    types: &[i64],
-    seq_len: usize,
-) -> crate::KoraResult<tract_onnx::prelude::TVec<tract_onnx::prelude::TValue>> {
-    use tract_onnx::prelude::*;
-
-    let id_tensor = i64_row_tensor(ids, seq_len)?;
-    let mask_tensor = i64_row_tensor(mask, seq_len)?;
-    let type_tensor = i64_row_tensor(types, seq_len)?;
-    let mut slots: Vec<Option<TValue>> = (0..session.n_inputs).map(|_| None).collect();
-    if session.ids_ix >= session.n_inputs
-        || session.mask_ix >= session.n_inputs
-        || session.types_ix.is_some_and(|ix| ix >= session.n_inputs)
-    {
-        return Err(crate::KoraError::invalid("onnx input index out of range"));
-    }
-    slots[session.ids_ix] = Some(id_tensor.into_tvalue());
-    slots[session.mask_ix] = Some(mask_tensor.into_tvalue());
-    if let Some(ix) = session.types_ix {
-        slots[ix] = Some(type_tensor.into_tvalue());
-    }
-    let packed: TVec<TValue> = slots.into_iter().flatten().collect();
-    if packed.len() != session.n_inputs {
-        return Err(crate::KoraError::invalid(format!(
-            "onnx expected {} inputs, packed {}",
-            session.n_inputs,
-            packed.len()
-        )));
-    }
-    Ok(packed)
-}
-
-#[cfg(feature = "onnx")]
-fn i64_row_tensor(
-    values: &[i64],
-    seq_len: usize,
-) -> crate::KoraResult<tract_onnx::prelude::Tensor> {
-    use tract_onnx::prelude::*;
-
-    if values.len() != seq_len {
-        return Err(crate::KoraError::invalid("onnx tensor length mismatch"));
-    }
-    Tensor::from_shape(&[1, seq_len], values)
-        .map_err(|err| crate::KoraError::invalid(format!("onnx tensor: {err}")))
-}
-
-#[cfg(feature = "onnx")]
-fn pool_cls_vector(
-    output: &tract_onnx::prelude::TValue,
+#[allow(clippy::too_many_arguments)]
+fn run_and_extract_cls(
+    session: &mut ort::session::Session,
+    ids_name: &str,
+    mask_name: &str,
+    types_name: Option<&str>,
+    ids: ndarray::Array2<i64>,
+    mask: ndarray::Array2<i64>,
+    types: ndarray::Array2<i64>,
+    batch: usize,
     dim: usize,
-) -> crate::KoraResult<Vec<f32>> {
-    let view = output
-        .to_array_view::<f32>()
-        .map_err(|err| crate::KoraError::invalid(format!("onnx output view: {err}")))?;
-    let shape = view.shape();
-    let vector = match *shape {
-        [1, 1, hidden] | [1, hidden] => view.iter().copied().take(hidden).collect(),
-        [1, _seq, hidden] => (0..hidden).map(|index| view[[0, 0, index]]).collect(),
-        [_seq, hidden] => (0..hidden).map(|index| view[[0, index]]).collect(),
-        [hidden] => view.iter().copied().take(hidden).collect(),
-        _ if shape.last() == Some(&dim) && shape.len() == 3 => {
-            (0..dim).map(|index| view[[0, 0, index]]).collect()
+) -> crate::KoraResult<Vec<Vec<f32>>> {
+    use ort::value::Tensor;
+
+    let outputs = if let Some(types_name) = types_name {
+        session
+            .run(ort::inputs![
+                ids_name => Tensor::from_array(ids).map_err(ort_err)?,
+                mask_name => Tensor::from_array(mask).map_err(ort_err)?,
+                types_name => Tensor::from_array(types).map_err(ort_err)?,
+            ])
+            .map_err(ort_err)?
+    } else {
+        session
+            .run(ort::inputs![
+                ids_name => Tensor::from_array(ids).map_err(ort_err)?,
+                mask_name => Tensor::from_array(mask).map_err(ort_err)?,
+            ])
+            .map_err(ort_err)?
+    };
+    if outputs.len() == 0 {
+        return Err(crate::KoraError::invalid("onnx model produced no outputs"));
+    }
+    let view = outputs[0]
+        .try_extract_array::<f32>()
+        .map_err(ort_err)?;
+    extract_cls_from_view(&view, batch, dim)
+}
+
+#[cfg(feature = "onnx")]
+fn extract_cls_from_view(
+    view: &ndarray::ArrayViewD<'_, f32>,
+    batch: usize,
+    dim: usize,
+) -> crate::KoraResult<Vec<Vec<f32>>> {
+    let mut vectors = Vec::with_capacity(batch);
+    match view.ndim() {
+        3 => {
+            let shaped = view
+                .clone()
+                .into_dimensionality::<ndarray::Ix3>()
+                .map_err(|err| crate::KoraError::invalid(format!("onnx output ndim: {err}")))?;
+            if shaped.shape()[0] != batch {
+                return Err(crate::KoraError::invalid(format!(
+                    "onnx batch {} != {batch}",
+                    shaped.shape()[0]
+                )));
+            }
+            let hidden = shaped.shape()[2].min(dim);
+            for i in 0..batch {
+                let mut vector = vec![0.0f32; dim];
+                for d in 0..hidden {
+                    vector[d] = shaped[[i, 0, d]];
+                }
+                crate::embedder::l2_normalize(&mut vector);
+                vectors.push(vector);
+            }
+        }
+        2 => {
+            let shaped = view
+                .clone()
+                .into_dimensionality::<ndarray::Ix2>()
+                .map_err(|err| crate::KoraError::invalid(format!("onnx output ndim: {err}")))?;
+            if shaped.shape()[0] != batch {
+                return Err(crate::KoraError::invalid(format!(
+                    "onnx batch {} != {batch}",
+                    shaped.shape()[0]
+                )));
+            }
+            let hidden = shaped.shape()[1].min(dim);
+            for i in 0..batch {
+                let mut vector = vec![0.0f32; dim];
+                for d in 0..hidden {
+                    vector[d] = shaped[[i, d]];
+                }
+                crate::embedder::l2_normalize(&mut vector);
+                vectors.push(vector);
+            }
         }
         _ => {
             return Err(crate::KoraError::invalid(format!(
-                "unexpected onnx output shape {shape:?}"
+                "unexpected onnx output shape {:?}",
+                view.shape()
             )));
         }
-    };
-    Ok(vector)
-}
-
-/// Sequence-length buckets for optimized fixed ONNX sessions.
-///
-/// Kora chunks are ~100–200 WordPiece tokens, so attention is capped at 256.
-fn embedding_sequence_buckets(max_seq_len: usize) -> Vec<usize> {
-    let cap = max_seq_len.clamp(2, 256);
-    let mut buckets: Vec<usize> = [64usize, 128, 256]
-        .into_iter()
-        .filter(|&bucket| bucket < cap)
-        .collect();
-    buckets.push(cap);
-    buckets
+    }
+    Ok(vectors)
 }
 
 fn json_usize(value: &serde_json::Value, keys: &[&str]) -> Option<usize> {
@@ -882,12 +807,18 @@ mod tests {
     }
 
     #[test]
-    fn sequence_buckets_prefer_short_attention_windows() {
-        assert_eq!(embedding_sequence_buckets(512), vec![64, 128, 256]);
-        assert_eq!(embedding_sequence_buckets(256), vec![64, 128, 256]);
-        assert_eq!(embedding_sequence_buckets(128), vec![64, 128]);
-        assert_eq!(embedding_sequence_buckets(64), vec![64]);
-        assert_eq!(embedding_sequence_buckets(200), vec![64, 128, 200]);
+    fn finds_onnxruntime_dll_next_to_the_model() {
+        let dir = TempDir::new().unwrap();
+        let dll = dir.path().join("onnxruntime.dll");
+        std::fs::write(&dll, b"fake-dll").unwrap();
+        let env_override = std::env::var_os("ORT_DYLIB_PATH")
+            .map(PathBuf::from)
+            .filter(|path| path.is_file());
+        if env_override.is_none() {
+            assert_eq!(find_onnxruntime_dll(dir.path()).as_deref(), Some(dll.as_path()));
+        } else {
+            assert!(find_onnxruntime_dll(dir.path()).is_some());
+        }
     }
 
     #[test]

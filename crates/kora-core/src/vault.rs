@@ -590,6 +590,124 @@ fn import_collected_file(
     Ok(ImportOutcome::Imported(record))
 }
 
+pub(crate) struct HashedImportFile {
+    pub path: PathBuf,
+    pub space: String,
+    pub hash: String,
+    pub bytes: Vec<u8>,
+}
+
+pub(crate) struct PreparedImport {
+    pub record: NoteRecord,
+    pub body: String,
+    pub note_path: PathBuf,
+    plan: ChunkPlan,
+}
+
+pub(crate) fn hash_import_file(path: &Path, space: String) -> KoraResult<HashedImportFile> {
+    let bytes = std::fs::read(path).map_err(|source| KoraError::io(path, source))?;
+    Ok(HashedImportFile {
+        path: path.to_path_buf(),
+        space,
+        hash: sha256_hex(&bytes),
+        bytes,
+    })
+}
+
+pub(crate) fn hash_exists_in_space(
+    conn: &Connection,
+    hash: &str,
+    space: &str,
+) -> KoraResult<bool> {
+    Ok(find_by_hash_and_space(conn, hash, space)?.is_some())
+}
+
+pub(crate) fn prepare_import_offline(
+    paths: &KoraPaths,
+    embedder: &dyn Embedder,
+    file: &HashedImportFile,
+) -> KoraResult<PreparedImport> {
+    paths.ensure_dirs()?;
+    let space = clean_space(&file.space)?;
+    let payload = extract_import_payload(&file.path, &file.bytes)?;
+    let file_name = file
+        .path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("file");
+    let safe = safe_filename(file_name);
+    let original_rel = format!("originals/{}_{safe}", file.hash);
+    let original_path = paths.resolve_child(&original_rel)?;
+    if let Some(parent) = original_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|source| KoraError::io(parent, source))?;
+    }
+    if !original_path.exists() {
+        write_file(&original_path, &file.bytes)?;
+    }
+    let input = NoteInput {
+        title: payload.title,
+        body: payload.body,
+        space,
+        tags: payload.tags,
+        source: "import".to_string(),
+    };
+    let prepared = prepare_input(&input)?;
+    let id = new_doc_id();
+    let now = utc_now();
+    let rel_path = format!("notes/{id}.md");
+    let meta = NoteFrontMatter {
+        id: id.clone(),
+        title: prepared.title.clone(),
+        space: prepared.space.clone(),
+        tags: prepared.tags.clone(),
+        source: prepared.source.clone(),
+        created_at: now.clone(),
+        updated_at: now.clone(),
+    };
+    let markdown = render_note_markdown(&meta, &prepared.body);
+    let record = NoteRecord {
+        id,
+        title: prepared.title,
+        space: prepared.space,
+        kind: "file".to_string(),
+        rel_path,
+        tags: prepared.tags,
+        source: prepared.source,
+        content_hash: file.hash.clone(),
+        char_count: prepared.body.chars().count() as i64,
+        created_at: now.clone(),
+        updated_at: now,
+    };
+    let plan = plan_chunks(embedder, &record.title, &prepared.body)?;
+    let note_path = paths.resolve_child(&record.rel_path)?;
+    if let Some(parent) = note_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|source| KoraError::io(parent, source))?;
+    }
+    write_file(&note_path, markdown.as_bytes())?;
+    Ok(PreparedImport {
+        record,
+        body: prepared.body,
+        note_path,
+        plan,
+    })
+}
+
+pub(crate) fn commit_prepared_import(
+    conn: &Connection,
+    prepared: &PreparedImport,
+) -> KoraResult<()> {
+    with_immediate_tx(conn, |tx| {
+        insert_document(tx, &prepared.record)?;
+        apply_chunk_plan(
+            tx,
+            &prepared.record.id,
+            &prepared.record.space,
+            &prepared.plan,
+        )?;
+        Ok(())
+    })
+}
+
 /// Rebuild FTS rows and vectors for one document from its file on disk.
 pub fn reindex_document(
     conn: &Connection,
@@ -688,18 +806,22 @@ fn plan_chunks(embedder: &dyn Embedder, title: &str, body: &str) -> KoraResult<C
     for draft in drafts {
         let search_tokens = tokenize_for_fts(&format!("{}\n{}", draft.heading, draft.text));
         let embedded = embedder.embed(&embed_text(title, &draft));
-        if embedded.len() != embedder.dim() {
+        let vector = if embedded.is_empty() {
+            Vec::new()
+        } else if embedded.len() != embedder.dim() {
             return Err(KoraError::invalid(
                 "embedder returned an unexpected dimension",
             ));
-        }
+        } else {
+            encode_f32_le(&embedded)
+        };
         chunks.push(PlannedChunk {
             heading: draft.heading,
             text: draft.text,
             search_tokens,
             start_byte: draft.start_byte as i64,
             end_byte: draft.end_byte as i64,
-            vector: encode_f32_le(&embedded),
+            vector,
         });
     }
     Ok(ChunkPlan {
@@ -1284,7 +1406,7 @@ fn floor_char_boundary(text: &str, mut index: usize) -> usize {
     index
 }
 
-fn collect_import_files(dir: &Path, max_files: usize) -> (Vec<PathBuf>, Vec<String>) {
+pub(crate) fn collect_import_files(dir: &Path, max_files: usize) -> (Vec<PathBuf>, Vec<String>) {
     let mut files = Vec::new();
     let mut errors = Vec::new();
     walk_import_dir(dir, 0, max_files, &mut files, &mut errors);
@@ -1359,7 +1481,7 @@ fn is_import_extension(path: &Path) -> bool {
     )
 }
 
-fn space_for_import(root: &Path, file: &Path, explicit: Option<&str>) -> String {
+pub(crate) fn space_for_import(root: &Path, file: &Path, explicit: Option<&str>) -> String {
     if let Some(space) = explicit {
         return slugify_space(space);
     }

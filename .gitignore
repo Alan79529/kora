@@ -12,3 +12,4 @@ worktrees/
 .DS_Store
 Thumbs.db
 dist/
+*.dll

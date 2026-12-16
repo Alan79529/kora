@@ -250,7 +250,9 @@ fn vector_channel(
             ValueRef::Blob(bytes) => bytes,
             _ => continue,
         };
-        if blob.len() != expected_bytes {
+        // Pending 0-byte (and other width-mismatched) vectors score as cosine 0
+        // and are omitted from the vector top-k. FTS5 BM25 still matches them.
+        if blob.is_empty() || blob.len() != expected_bytes {
             continue;
         }
         let similarity = cosine_from_le_blob(&query_vector, blob);
@@ -501,5 +503,13 @@ mod tests {
         assert!(vector_beats(0.5, 9, &worst));
         assert!(!vector_beats(0.5, 10, &worst));
         assert!(!vector_beats(0.4, 1, &worst));
+    }
+
+    #[test]
+    fn pending_zero_byte_blob_scores_zero_without_error() {
+        let query = vec![0.1, -0.2, 0.3];
+        assert_eq!(cosine_from_le_blob(&query, &[]), 0.0);
+        assert_eq!(cosine_similarity(&query, &decode_f32_le(&[])), 0.0);
+        assert_eq!(cosine_from_le_blob(&[], &encode_f32_le(&query)), 0.0);
     }
 }

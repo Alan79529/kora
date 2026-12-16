@@ -5,6 +5,46 @@ pub trait Embedder: Send + Sync {
     fn model_name(&self) -> &str;
     fn dim(&self) -> usize;
     fn embed(&self, text: &str) -> Vec<f32>;
+
+    /// Embed many texts. The default maps [`Self::embed`] one-by-one; neural
+    /// backends override this with a true batched forward pass.
+    fn embed_batch(&self, texts: &[&str]) -> Vec<Vec<f32>> {
+        texts.iter().map(|text| self.embed(text)).collect()
+    }
+
+    /// Neural (ONNX) embedders return `true` so bulk import can defer inference.
+    fn is_neural(&self) -> bool {
+        false
+    }
+}
+
+/// Zero-compute placeholder: stores empty pending vectors during neural bulk import.
+#[derive(Debug, Clone)]
+pub(crate) struct PendingEmbedder {
+    pub name: String,
+    pub dim: usize,
+}
+
+impl Embedder for PendingEmbedder {
+    fn model_name(&self) -> &str {
+        &self.name
+    }
+
+    fn dim(&self) -> usize {
+        self.dim
+    }
+
+    fn embed(&self, _text: &str) -> Vec<f32> {
+        Vec::new()
+    }
+
+    fn embed_batch(&self, texts: &[&str]) -> Vec<Vec<f32>> {
+        texts.iter().map(|_| Vec::new()).collect()
+    }
+
+    fn is_neural(&self) -> bool {
+        true
+    }
 }
 
 /// Deterministic 384-d signed feature hash for mixed Chinese and English text.
