@@ -214,7 +214,13 @@ async fn health_notes_search_and_import() {
 
     let (status, health) = get_json(app, "/health").await;
     assert_eq!(status, StatusCode::OK, "{health}");
-    assert_eq!(health["version"], "0.5.2");
+    assert_eq!(health["version"], "0.6.0");
+    assert!(
+        health["state_fingerprint"]
+            .as_str()
+            .is_some_and(|value| !value.is_empty()),
+        "health must expose state_fingerprint: {health}"
+    );
     assert_eq!(health["indexing"]["active"], false);
     assert_eq!(health["asr_server_url"], "http://127.0.0.1:9");
     assert_eq!(health["asr_ws_url"], "ws://127.0.0.1:9/v1/audio/stream");
@@ -959,7 +965,7 @@ async fn asr_config_rebuild_graph_and_note_snapshot() {
     assert_eq!(status, StatusCode::OK, "{health}");
     assert_eq!(health["asr_server_url"], "http://127.0.0.1:9001");
     assert_eq!(health["asr_ws_url"], "ws://127.0.0.1:9001/v1/audio/stream");
-    assert_eq!(health["version"], "0.5.2");
+    assert_eq!(health["version"], "0.6.0");
 
     let persisted = std::fs::read_to_string(home.path().join("asr_config.json")).expect("asr json");
     assert!(persisted.contains("http://127.0.0.1:9001"), "{persisted}");

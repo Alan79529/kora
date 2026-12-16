@@ -4,6 +4,7 @@
 // MSVC link.exe prints "Creating library" while emitting the cdylib Tauri expects.
 #![allow(linker_messages)]
 
+mod agent_connect;
 mod voice_engine;
 
 use std::net::{Ipv4Addr, SocketAddr, TcpListener as StdTcpListener};
@@ -15,12 +16,13 @@ use kora_server::ServerConfig;
 use serde::Serialize;
 use tauri::Manager;
 
+use agent_connect::{AgentClientInfo, AgentConnectResult, PathRegisterResult};
 use voice_engine::{
     StartVoiceEngineRequest, VoiceEngineDiscovery, VoiceEngineManager, VoiceEngineStatus,
 };
 
 /// Desktop app version reported to the webview.
-pub const DESKTOP_VERSION: &str = "0.5.2";
+pub const DESKTOP_VERSION: &str = "0.6.0";
 
 /// Addresses the webview uses to reach the embedded API and the open vault.
 pub struct AppState {
@@ -117,6 +119,10 @@ fn detect_mcp_exe_path() -> String {
             if sibling.is_file() {
                 return sibling.display().to_string();
             }
+            let bundled = dir.join("resources").join("kora-mcp.exe");
+            if bundled.is_file() {
+                return bundled.display().to_string();
+            }
         }
     }
     let workspace_release =
@@ -124,7 +130,20 @@ fn detect_mcp_exe_path() -> String {
     if workspace_release.is_file() {
         return workspace_release.display().to_string();
     }
-    "kora-mcp.exe".to_string()
+    "kora-mcp".to_string()
+}
+
+fn mcp_install_dir(mcp_exe_path: &str) -> PathBuf {
+    let path = Path::new(mcp_exe_path);
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            return parent.to_path_buf();
+        }
+    }
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| PathBuf::from("."))
 }
 
 #[tauri::command]
@@ -191,6 +210,35 @@ fn stop_voice_engine(state: tauri::State<'_, AppState>) -> VoiceEngineStatus {
     state.voice_engine.stop()
 }
 
+#[tauri::command]
+fn list_agent_clients(state: tauri::State<'_, AppState>) -> Vec<AgentClientInfo> {
+    agent_connect::list_clients(&state.mcp_exe_path)
+}
+
+#[tauri::command]
+fn connect_agent_client(
+    state: tauri::State<'_, AppState>,
+    client_id: String,
+) -> Result<AgentConnectResult, String> {
+    agent_connect::connect_client(&client_id, &state.mcp_exe_path, &state.kora_home)
+}
+
+#[tauri::command]
+fn disconnect_agent_client(
+    state: tauri::State<'_, AppState>,
+    client_id: String,
+) -> Result<AgentClientInfo, String> {
+    agent_connect::disconnect_client(&client_id, &state.mcp_exe_path)
+}
+
+#[tauri::command]
+fn register_kora_in_user_path(
+    state: tauri::State<'_, AppState>,
+) -> Result<PathRegisterResult, String> {
+    let dir = mcp_install_dir(&state.mcp_exe_path);
+    agent_connect::register_dir_in_user_path(&dir)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let (api_base_url, kora_home, asr_url_handle) =
@@ -214,6 +262,10 @@ pub fn run() {
             get_voice_engine_status,
             start_voice_engine,
             stop_voice_engine,
+            list_agent_clients,
+            connect_agent_client,
+            disconnect_agent_client,
+            register_kora_in_user_path,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Kora")

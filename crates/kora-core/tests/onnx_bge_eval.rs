@@ -248,14 +248,17 @@ fn deferred_folder_import_indexes_fts_before_neural_vectors() {
     )
     .expect("beta");
 
-    let engine = KoraEngine::open_with_embedder(Some(home.path()), Box::new(embedder))
-        .expect("open neural");
+    let engine =
+        KoraEngine::open_with_embedder(Some(home.path()), Box::new(embedder)).expect("open neural");
     let started = Instant::now();
     let report = engine
         .import_folder(vault.path(), Some("uav-mec-rl"), 0)
         .expect("import");
     let import_ms = started.elapsed().as_secs_f64() * 1000.0;
-    println!("deferred import_folder latency_ms={import_ms:.2} imported={}", report.imported);
+    println!(
+        "deferred import_folder latency_ms={import_ms:.2} imported={}",
+        report.imported
+    );
     assert_eq!(report.failed, 0, "{:?}", report.errors);
     assert_eq!(report.imported, 2);
     assert!(
@@ -279,8 +282,9 @@ fn deferred_folder_import_indexes_fts_before_neural_vectors() {
     query.limit = 10;
     let hits = engine.search(&query).expect("fts");
     assert!(
-        hits.iter().any(|hit| hit.snippet.contains("DEFERREDTOKENALPHA")
-            || hit.title.to_lowercase().contains("alpha")),
+        hits.iter()
+            .any(|hit| hit.snippet.contains("DEFERREDTOKENALPHA")
+                || hit.title.to_lowercase().contains("alpha")),
         "FTS5 must match pending notes immediately: {hits:?}"
     );
 

@@ -74,6 +74,8 @@ pub struct KoraStatus {
     pub edge_count: i64,
     pub spaces: Vec<SpaceSummary>,
     pub embedder_model: String,
+    /// Cheap change token: row counts + `MAX(updated_at)` + `SUM(access_count)`.
+    pub state_fingerprint: String,
 }
 
 /// Shared engine for the desktop app and `kora-mcp`.
@@ -205,7 +207,9 @@ impl KoraEngine {
                 Ok(prepared) => prepared,
                 Err(err) => {
                     report.failed += 1;
-                    report.errors.push(format!("{}: {err}", item.path.display()));
+                    report
+                        .errors
+                        .push(format!("{}: {err}", item.path.display()));
                     continue;
                 }
             };
@@ -249,7 +253,9 @@ impl KoraEngine {
                 }
                 Err(err) => {
                     report.failed += 1;
-                    report.errors.push(format!("{}: {err}", item.path.display()));
+                    report
+                        .errors
+                        .push(format!("{}: {err}", item.path.display()));
                     let _ = std::fs::remove_file(&prepared.note_path);
                 }
             }
@@ -274,6 +280,7 @@ impl KoraEngine {
             edge_count: scalar(&conn, "SELECT COUNT(*) FROM edges")?,
             spaces: list_spaces(&conn)?,
             embedder_model: self.embedder.model_name().to_string(),
+            state_fingerprint: state_fingerprint(&conn)?,
         })
     }
 
@@ -379,7 +386,7 @@ impl KoraEngine {
 
     pub fn list_inbox(&self, space_filter: Option<&str>) -> KoraResult<Vec<InboxItem>> {
         let conn = self.lock()?;
-        list_inbox(&conn, space_filter)
+        list_inbox(&conn, self.embedder.as_ref(), space_filter)
     }
 
     pub fn find_conflict_candidates(
@@ -738,47 +745,36 @@ impl KoraEngine {
         let engine = Arc::clone(self);
         if let Err(err) = std::thread::Builder::new()
             .name("kora-embed-reindex".to_string())
-            .spawn(move || {
-                loop {
-                    engine.rescan_requested.store(false, Ordering::SeqCst);
-                    if engine.needs_embedding_reindex().unwrap_or(false) {
-                        match engine.reindex_embeddings_batched(16) {
-                            Ok(report) => {
-                                if engine.needs_embedding_reindex().unwrap_or(false) {
-                                    if report.chunks_reindexed == 0
-                                        && report.memories_reindexed == 0
-                                    {
-                                        std::thread::sleep(std::time::Duration::from_millis(50));
-                                    }
-                                    engine.rescan_requested.store(true, Ordering::SeqCst);
+            .spawn(move || loop {
+                engine.rescan_requested.store(false, Ordering::SeqCst);
+                if engine.needs_embedding_reindex().unwrap_or(false) {
+                    match engine.reindex_embeddings_batched(16) {
+                        Ok(report) => {
+                            if engine.needs_embedding_reindex().unwrap_or(false) {
+                                if report.chunks_reindexed == 0 && report.memories_reindexed == 0 {
+                                    std::thread::sleep(std::time::Duration::from_millis(50));
                                 }
-                            }
-                            Err(err) => {
-                                eprintln!(
-                                    "kora-core: background embedding reindex failed: {err}"
-                                );
-                                std::thread::sleep(std::time::Duration::from_millis(100));
                                 engine.rescan_requested.store(true, Ordering::SeqCst);
                             }
                         }
-                    }
-                    if !engine.rescan_requested.swap(false, Ordering::SeqCst) {
-                        engine.reindex_running.store(false, Ordering::SeqCst);
-                        if engine.rescan_requested.load(Ordering::SeqCst)
-                            && engine
-                                .reindex_running
-                                .compare_exchange(
-                                    false,
-                                    true,
-                                    Ordering::SeqCst,
-                                    Ordering::SeqCst,
-                                )
-                                .is_ok()
-                        {
-                            continue;
+                        Err(err) => {
+                            eprintln!("kora-core: background embedding reindex failed: {err}");
+                            std::thread::sleep(std::time::Duration::from_millis(100));
+                            engine.rescan_requested.store(true, Ordering::SeqCst);
                         }
-                        break;
                     }
+                }
+                if !engine.rescan_requested.swap(false, Ordering::SeqCst) {
+                    engine.reindex_running.store(false, Ordering::SeqCst);
+                    if engine.rescan_requested.load(Ordering::SeqCst)
+                        && engine
+                            .reindex_running
+                            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                            .is_ok()
+                    {
+                        continue;
+                    }
+                    break;
                 }
             })
         {
@@ -831,6 +827,35 @@ impl KoraEngine {
 fn scalar(conn: &Connection, sql: &str) -> KoraResult<i64> {
     conn.query_row(sql, [], |row| row.get(0))
         .map_err(KoraError::from)
+}
+
+/// Cheap vault signature so Desktop / MCP clients can detect any write,
+/// including `access_count` recall reinforcement that does not bump `updated_at`.
+fn state_fingerprint(conn: &Connection) -> KoraResult<String> {
+    conn.query_row(
+        "SELECT
+            (SELECT COUNT(*) FROM documents),
+            (SELECT COUNT(*) FROM memories),
+            (SELECT COUNT(*) FROM memories WHERE status = 'inbox'),
+            (SELECT COUNT(*) FROM memories WHERE status = 'active'),
+            (SELECT COALESCE(MAX(updated_at), '') FROM documents),
+            (SELECT COALESCE(MAX(updated_at), '') FROM memories),
+            (SELECT CAST(COALESCE(SUM(access_count), 0) AS INTEGER) FROM memories)",
+        [],
+        |row| {
+            let documents: i64 = row.get(0)?;
+            let memories: i64 = row.get(1)?;
+            let inbox: i64 = row.get(2)?;
+            let active: i64 = row.get(3)?;
+            let documents_updated: String = row.get(4)?;
+            let memories_updated: String = row.get(5)?;
+            let access_sum: i64 = row.get(6)?;
+            Ok(format!(
+                "d{documents}:m{memories}:i{inbox}:a{active}:du{documents_updated}:mu{memories_updated}:ac{access_sum}"
+            ))
+        },
+    )
+    .map_err(KoraError::from)
 }
 
 fn import_key(hash: &str, space: &str) -> String {
@@ -1151,7 +1176,9 @@ mod tests {
         .expect("pending");
         let engine = KoraEngine::open(Some(dir.path()), Box::new(crate::LocalBilingualEmbedder))
             .expect("open hash");
-        assert!(engine.needs_embedding_reindex().expect("pending needs fill"));
+        assert!(engine
+            .needs_embedding_reindex()
+            .expect("pending needs fill"));
         let report = engine.reindex_embeddings_batched(16).expect("reindex");
         assert!(report.chunks_reindexed >= 1);
         let mut lengths = conn
@@ -1165,6 +1192,47 @@ mod tests {
         assert!(
             lengths.contains(&(384 * 4)) && lengths.contains(&(512 * 4)),
             "pending filled to hash 384-d without shrinking 512-d siblings: {lengths:?}"
+        );
+    }
+
+    #[test]
+    fn state_fingerprint_changes_on_propose_approve_and_recall() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let engine = KoraEngine::open(Some(dir.path()), Box::new(crate::LocalBilingualEmbedder))
+            .expect("open");
+        let empty = engine.status().expect("empty status").state_fingerprint;
+
+        let proposed = engine
+            .propose_memory(&ProposeMemoryInput {
+                text: "I prefer MAPPO for UAV trajectory planning.".to_string(),
+                kind: Some("preference".to_string()),
+                space: Some("general".to_string()),
+                ..ProposeMemoryInput::default()
+            })
+            .expect("propose");
+        let after_propose = engine.status().expect("proposed status").state_fingerprint;
+        assert_ne!(
+            empty, after_propose,
+            "proposing an inbox memory must change the fingerprint"
+        );
+
+        engine
+            .approve_inbox_item(&proposed.id, None, None, None, None, None)
+            .expect("approve");
+        let after_approve = engine.status().expect("approved status").state_fingerprint;
+        assert_ne!(
+            after_propose, after_approve,
+            "approving an inbox memory must change the fingerprint"
+        );
+
+        let hits = engine
+            .recall_memories("MAPPO UAV trajectory", None, false, 5)
+            .expect("recall");
+        assert!(!hits.is_empty(), "recall should hit the approved memory");
+        let after_recall = engine.status().expect("recalled status").state_fingerprint;
+        assert_ne!(
+            after_approve, after_recall,
+            "recall reinforcement (access_count) must change the fingerprint"
         );
     }
 }

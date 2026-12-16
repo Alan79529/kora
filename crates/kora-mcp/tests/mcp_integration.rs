@@ -228,7 +228,7 @@ fn handshake_lists_tools_resources_and_prompts() {
     assert_eq!(initialized["capabilities"]["resources"], json!({}));
     assert_eq!(initialized["capabilities"]["prompts"], json!({}));
     assert_eq!(initialized["serverInfo"]["name"], "kora-mcp");
-    assert_eq!(initialized["serverInfo"]["version"], "0.2.0");
+    assert_eq!(initialized["serverInfo"]["version"], "0.6.0");
 
     session.notify("notifications/initialized");
     assert_eq!(session.call("ping", json!({})), json!({}));

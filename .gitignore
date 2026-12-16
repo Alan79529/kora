@@ -13,3 +13,4 @@ worktrees/
 Thumbs.db
 dist/
 *.dll
+apps/kora-desktop/src-tauri/resources/*.exe

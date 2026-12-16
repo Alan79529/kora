@@ -11,8 +11,22 @@ use crate::embedder::{cosine_similarity, decode_f32_le, encode_f32_le, Embedder}
 use crate::tokenizer::{estimate_tokens, tokenize_for_fts};
 use crate::{KoraError, KoraResult};
 
-/// Recommended conflict cosine cutoff.
-pub const DEFAULT_CONFLICT_THRESHOLD: f32 = 0.35;
+/// Hash-embedder conflict cosine cutoff.
+pub const HASH_CONFLICT_THRESHOLD: f32 = 0.55;
+/// Neural-embedder conflict cosine cutoff (same-language unrelated text often scores 0.50–0.65).
+pub const NEURAL_CONFLICT_THRESHOLD: f32 = 0.78;
+/// Recommended conflict cosine cutoff for the hash embedder.
+pub const DEFAULT_CONFLICT_THRESHOLD: f32 = HASH_CONFLICT_THRESHOLD;
+
+/// Calibrated inbox conflict cutoff for the active embedder.
+#[must_use]
+pub fn default_conflict_threshold(embedder: &dyn Embedder) -> f32 {
+    if embedder.is_neural() {
+        NEURAL_CONFLICT_THRESHOLD
+    } else {
+        HASH_CONFLICT_THRESHOLD
+    }
+}
 /// Recommended briefing token budget.
 pub const DEFAULT_BRIEFING_TOKENS: usize = 500;
 const DEFAULT_IMPORTANCE: f64 = 0.7;
@@ -275,12 +289,25 @@ pub fn list_memories(
 }
 
 /// Inbox rows with active-memory conflicts scored from stored vectors.
-pub fn list_inbox(conn: &Connection, space_filter: Option<&str>) -> KoraResult<Vec<InboxItem>> {
+///
+/// Conflict lookup is scoped to the inbox item's domain `space` so unrelated
+/// cards in other spaces never false-positive.
+pub fn list_inbox(
+    conn: &Connection,
+    embedder: &dyn Embedder,
+    space_filter: Option<&str>,
+) -> KoraResult<Vec<InboxItem>> {
+    let threshold = default_conflict_threshold(embedder);
     let inbox = load_memories(conn, Some("inbox"), space_filter, true, 10_000)?;
     let active = load_memories(conn, Some("active"), None, false, 10_000)?;
     let mut items = Vec::with_capacity(inbox.len());
     for item in inbox {
-        let candidates = rank_conflicts(&item.vector, Some(item.record.space.as_str()), &active);
+        let candidates = rank_conflicts(
+            &item.vector,
+            Some(item.record.space.as_str()),
+            &active,
+            threshold,
+        );
         items.push(InboxItem {
             memory: item.record,
             conflict_candidates: candidates,
@@ -809,8 +836,9 @@ fn rank_conflicts(
     vector: &[f32],
     space: Option<&str>,
     active: &[LoadedMemory],
+    threshold: f32,
 ) -> Vec<ConflictCandidate> {
-    rank_conflicts_with(vector, space, active, DEFAULT_CONFLICT_THRESHOLD, 8)
+    rank_conflicts_with(vector, space, active, threshold, 8)
 }
 
 fn rank_conflicts_with(
@@ -828,24 +856,20 @@ fn rank_conflicts_with(
         if other.vector.is_empty() {
             continue;
         }
+        if space.is_some_and(|value| other.record.space != value) {
+            continue;
+        }
         let similarity = cosine_similarity(vector, &other.vector);
         if similarity < threshold {
             continue;
         }
-        let same_space = space.is_some_and(|value| other.record.space == value);
-        ranked.push((same_space, similarity, other.record.clone()));
+        ranked.push((similarity, other.record.clone()));
     }
-    ranked.sort_by(|left, right| {
-        right
-            .0
-            .cmp(&left.0)
-            .then(right.1.total_cmp(&left.1))
-            .then(left.2.id.cmp(&right.2.id))
-    });
+    ranked.sort_by(|left, right| right.0.total_cmp(&left.0).then(left.1.id.cmp(&right.1.id)));
     ranked.truncate(limit);
     ranked
         .into_iter()
-        .map(|(_, similarity, memory)| ConflictCandidate { memory, similarity })
+        .map(|(similarity, memory)| ConflictCandidate { memory, similarity })
         .collect()
 }
 

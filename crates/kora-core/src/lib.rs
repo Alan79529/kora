@@ -29,11 +29,12 @@ pub use graph::{
     GraphSnapshotOptions,
 };
 pub use memory::{
-    approve_inbox_item, compile_briefing, create_memory, delete_memory, effective_strength,
-    find_conflict_candidates, list_inbox, list_memories, propose_memory, recall_memories,
-    reject_inbox_item, set_pin, supersede_memory, ConflictCandidate, CreateMemoryInput, InboxItem,
-    MemoryBriefing, MemoryHit, MemoryKind, MemoryRecord, MemoryStatus, ProposeMemoryInput,
-    DEFAULT_BRIEFING_TOKENS, DEFAULT_CONFLICT_THRESHOLD,
+    approve_inbox_item, compile_briefing, create_memory, default_conflict_threshold, delete_memory,
+    effective_strength, find_conflict_candidates, list_inbox, list_memories, propose_memory,
+    recall_memories, reject_inbox_item, set_pin, supersede_memory, ConflictCandidate,
+    CreateMemoryInput, InboxItem, MemoryBriefing, MemoryHit, MemoryKind, MemoryRecord,
+    MemoryStatus, ProposeMemoryInput, DEFAULT_BRIEFING_TOKENS, DEFAULT_CONFLICT_THRESHOLD,
+    HASH_CONFLICT_THRESHOLD, NEURAL_CONFLICT_THRESHOLD,
 };
 #[cfg(feature = "onnx")]
 pub use onnx_embedder::OnnxEmbedder;

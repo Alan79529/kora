@@ -341,12 +341,7 @@ pub fn find_onnxruntime_dll(model_dir: &Path) -> Option<PathBuf> {
     {
         candidates.push(exe_dir.join("onnxruntime.dll"));
         candidates.push(exe_dir.join("resources").join("onnxruntime.dll"));
-        candidates.push(
-            exe_dir
-                .join("..")
-                .join("resources")
-                .join("onnxruntime.dll"),
-        );
+        candidates.push(exe_dir.join("..").join("resources").join("onnxruntime.dll"));
     }
     candidates.push(
         Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -431,10 +426,7 @@ impl OnnxEmbedder {
     /// Load `config.model_path` with dynamically loaded `onnxruntime.dll`.
     pub fn load(config: &OnnxModelConfig) -> crate::KoraResult<Self> {
         config.validate()?;
-        let model_dir = config
-            .model_path
-            .parent()
-            .unwrap_or_else(|| Path::new("."));
+        let model_dir = config.model_path.parent().unwrap_or_else(|| Path::new("."));
         let dll_path = find_onnxruntime_dll(model_dir).ok_or_else(|| {
             crate::KoraError::invalid(
                 "onnxruntime.dll not found (set ORT_DYLIB_PATH or place it next to the model)",
@@ -544,13 +536,19 @@ impl Embedder for OnnxEmbedder {
 
 #[cfg(feature = "onnx")]
 fn resolve_input_names(session: &ort::session::Session) -> (String, String, Option<String>) {
-    let names: Vec<String> = session.inputs.iter().map(|input| input.name.clone()).collect();
+    let names: Vec<String> = session
+        .inputs
+        .iter()
+        .map(|input| input.name.clone())
+        .collect();
     let find = |needles: &[&str]| {
-        names.iter().find(|name| {
-            let lower = name.to_ascii_lowercase();
-            needles.iter().any(|needle| lower.contains(needle))
-        })
-        .cloned()
+        names
+            .iter()
+            .find(|name| {
+                let lower = name.to_ascii_lowercase();
+                needles.iter().any(|needle| lower.contains(needle))
+            })
+            .cloned()
     };
     let ids_name = find(&["input_ids", "input.1"])
         .or_else(|| names.first().cloned())
@@ -605,9 +603,7 @@ fn run_and_extract_cls(
     if outputs.len() == 0 {
         return Err(crate::KoraError::invalid("onnx model produced no outputs"));
     }
-    let view = outputs[0]
-        .try_extract_array::<f32>()
-        .map_err(ort_err)?;
+    let view = outputs[0].try_extract_array::<f32>().map_err(ort_err)?;
     extract_cls_from_view(&view, batch, dim)
 }
 
@@ -815,7 +811,10 @@ mod tests {
             .map(PathBuf::from)
             .filter(|path| path.is_file());
         if env_override.is_none() {
-            assert_eq!(find_onnxruntime_dll(dir.path()).as_deref(), Some(dll.as_path()));
+            assert_eq!(
+                find_onnxruntime_dll(dir.path()).as_deref(),
+                Some(dll.as_path())
+            );
         } else {
             assert!(find_onnxruntime_dll(dir.path()).is_some());
         }

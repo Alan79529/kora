@@ -1,9 +1,10 @@
 use chrono::{Duration, SecondsFormat, Utc};
 use kora_core::{
-    approve_inbox_item, compile_briefing, create_memory, effective_strength,
-    find_conflict_candidates, list_inbox, list_memories, open_db, propose_memory, recall_memories,
-    reject_inbox_item, set_pin, CreateMemoryInput, KoraError, KoraPaths, LocalBilingualEmbedder,
-    MemoryKind, MemoryStatus, ProposeMemoryInput, DEFAULT_CONFLICT_THRESHOLD,
+    approve_inbox_item, compile_briefing, create_memory, default_conflict_threshold,
+    effective_strength, find_conflict_candidates, list_inbox, list_memories, open_db,
+    propose_memory, recall_memories, reject_inbox_item, set_pin, CreateMemoryInput, Embedder,
+    KoraError, KoraPaths, LocalBilingualEmbedder, MemoryKind, MemoryStatus, ProposeMemoryInput,
+    DEFAULT_CONFLICT_THRESHOLD, HASH_CONFLICT_THRESHOLD, NEURAL_CONFLICT_THRESHOLD,
 };
 use tempfile::TempDir;
 
@@ -335,7 +336,7 @@ fn reject_pin_and_conflict_candidates() {
     assert!(conflicts
         .iter()
         .any(|item| { item.memory.id == active.id && item.similarity > 0.9 }));
-    let inbox_rows = list_inbox(&env.conn, Some("uav-mec-rl")).unwrap();
+    let inbox_rows = list_inbox(&env.conn, &embedder, Some("uav-mec-rl")).unwrap();
     assert_eq!(inbox_rows.len(), 1);
     assert!(inbox_rows[0]
         .conflict_candidates
@@ -361,7 +362,75 @@ fn reject_pin_and_conflict_candidates() {
 
     reject_inbox_item(&env.conn, &inbox.id).unwrap();
     reject_inbox_item(&env.conn, &active_again.id).unwrap();
-    assert!(list_inbox(&env.conn, None).unwrap().is_empty());
+    assert!(list_inbox(&env.conn, &embedder, None).unwrap().is_empty());
     let missing = reject_inbox_item(&env.conn, "mem_missing");
     assert!(matches!(missing, Err(KoraError::NotFound { .. })));
+}
+
+struct NeuralStub;
+
+impl Embedder for NeuralStub {
+    fn model_name(&self) -> &str {
+        "neural-stub"
+    }
+
+    fn dim(&self) -> usize {
+        LocalBilingualEmbedder::DIM
+    }
+
+    fn embed(&self, text: &str) -> Vec<f32> {
+        LocalBilingualEmbedder.embed(text)
+    }
+
+    fn is_neural(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn default_conflict_threshold_depends_on_embedder() {
+    assert!(
+        (default_conflict_threshold(&LocalBilingualEmbedder) - HASH_CONFLICT_THRESHOLD).abs()
+            < 1e-6
+    );
+    assert!((default_conflict_threshold(&NeuralStub) - NEURAL_CONFLICT_THRESHOLD).abs() < 1e-6);
+    assert!((HASH_CONFLICT_THRESHOLD - 0.55).abs() < 1e-6);
+    assert!((NEURAL_CONFLICT_THRESHOLD - 0.78).abs() < 1e-6);
+}
+
+#[test]
+fn list_inbox_does_not_flag_cross_space_similar_memories() {
+    let env = env();
+    let embedder = LocalBilingualEmbedder;
+    let text = "I prefer MAPPO for multi-UAV trajectory planning in MEC scenes.";
+    create_memory(
+        &env.conn,
+        &embedder,
+        &created(text, "preference", "general", false),
+    )
+    .unwrap();
+    propose_memory(&env.conn, &embedder, &proposal(text, "uav-mec-rl")).unwrap();
+
+    let inbox = list_inbox(&env.conn, &embedder, None).unwrap();
+    assert_eq!(inbox.len(), 1);
+    assert!(
+        inbox[0].conflict_candidates.is_empty(),
+        "cross-space identical text must not be a conflict: {:?}",
+        inbox[0].conflict_candidates
+    );
+
+    create_memory(
+        &env.conn,
+        &embedder,
+        &created(text, "preference", "uav-mec-rl", false),
+    )
+    .unwrap();
+    let same_space = list_inbox(&env.conn, &embedder, None).unwrap();
+    assert!(
+        same_space[0]
+            .conflict_candidates
+            .iter()
+            .any(|item| item.memory.space == "uav-mec-rl" && item.similarity > 0.9),
+        "same-space identical text must still be a conflict"
+    );
 }

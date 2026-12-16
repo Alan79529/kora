@@ -614,11 +614,7 @@ pub(crate) fn hash_import_file(path: &Path, space: String) -> KoraResult<HashedI
     })
 }
 
-pub(crate) fn hash_exists_in_space(
-    conn: &Connection,
-    hash: &str,
-    space: &str,
-) -> KoraResult<bool> {
+pub(crate) fn hash_exists_in_space(conn: &Connection, hash: &str, space: &str) -> KoraResult<bool> {
     Ok(find_by_hash_and_space(conn, hash, space)?.is_some())
 }
 
