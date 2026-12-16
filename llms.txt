@@ -1,0 +1,23 @@
+# Kora
+
+> Local-first Personal Context OS for every AI agent. Zero cloud LLM API keys.
+
+Kora is a personal Markdown vault, Inbox-governed evolving memory, and knowledge graph on the user's machine. External MCP clients do the reasoning. The desktop app never calls a cloud LLM.
+
+Replace `<OWNER>` with this repository's GitHub owner.
+
+## Start here (agents)
+
+- [AGENT_SETUP.md](AGENT_SETUP.md): four-step install, non-destructive MCP merge, `kora-mcp --self-check`, skill copy. Execute it; do not ask redundant questions.
+- [skills/kora/SKILL.md](skills/kora/SKILL.md): operating contract for the nine `kora_*` MCP tools.
+
+## Product
+
+- [README.md](README.md): positioning, architecture, performance, human/developer quickstart.
+- [docs/kora-v2-architecture.md](docs/kora-v2-architecture.md): system architecture (vault, memory, graph, MCP).
+- [docs/rules.md](docs/rules.md): engineering guardrails — Inbox isolation, no cloud LLM keys in the desktop app, product-copy neutrality.
+
+## Optional
+
+- [scripts/install.ps1](scripts/install.ps1): Windows zero-compile installer → `%LOCALAPPDATA%\Kora`.
+- [docs/kora-v2-dev-plan.md](docs/kora-v2-dev-plan.md): phased implementation slices.

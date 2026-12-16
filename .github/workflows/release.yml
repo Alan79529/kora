@@ -1,0 +1,130 @@
+name: Release
+
+"on":
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  ONNXRUNTIME_VERSION: "1.22.1"
+
+jobs:
+  release-windows:
+    name: windows-nsis-and-mcp
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cargo cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            apps/kora-desktop/src-tauri -> apps/kora-desktop/src-tauri/target
+
+      - name: Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/kora-desktop/package-lock.json
+
+      - name: Build kora-mcp.exe and kora-server.exe
+        run: cargo build --release -p kora-mcp -p kora-server
+
+      - name: Download ONNX Runtime Windows x64
+        shell: pwsh
+        run: |
+          $ver = $env:ONNXRUNTIME_VERSION
+          $zipName = "onnxruntime-win-x64-$ver.zip"
+          $url = "https://github.com/microsoft/onnxruntime/releases/download/v$ver/$zipName"
+          $work = Join-Path $env:RUNNER_TEMP "onnxruntime-$ver"
+          New-Item -ItemType Directory -Force -Path $work | Out-Null
+          $zipPath = Join-Path $work $zipName
+          Write-Host "Downloading $url"
+          curl.exe -L --fail --retry 3 -o $zipPath $url
+          Expand-Archive -LiteralPath $zipPath -DestinationPath $work -Force
+          $libDir = Get-ChildItem -Path $work -Directory -Recurse |
+            Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName "onnxruntime.dll") } |
+            Select-Object -First 1
+          if ($null -eq $libDir) {
+            $dll = Get-ChildItem -Path $work -Filter "onnxruntime.dll" -Recurse | Select-Object -First 1
+            if ($null -eq $dll) { throw "onnxruntime.dll missing from $zipName" }
+            $libDir = $dll.Directory
+          }
+          $resources = Join-Path $env:GITHUB_WORKSPACE "apps/kora-desktop/src-tauri/resources"
+          New-Item -ItemType Directory -Force -Path $resources | Out-Null
+          Copy-Item -LiteralPath (Join-Path $libDir.FullName "onnxruntime.dll") -Destination (Join-Path $resources "onnxruntime.dll") -Force
+          $shared = Join-Path $libDir.FullName "onnxruntime_providers_shared.dll"
+          if (Test-Path -LiteralPath $shared) {
+            Copy-Item -LiteralPath $shared -Destination (Join-Path $resources "onnxruntime_providers_shared.dll") -Force
+          }
+          Write-Host "Staged ONNX Runtime $ver into $resources"
+
+      - name: Stage kora-mcp.exe into Tauri resources
+        shell: pwsh
+        run: |
+          $resources = Join-Path $env:GITHUB_WORKSPACE "apps/kora-desktop/src-tauri/resources"
+          New-Item -ItemType Directory -Force -Path $resources | Out-Null
+          $exe = Join-Path $env:GITHUB_WORKSPACE "target/release/kora-mcp.exe"
+          if (-not (Test-Path -LiteralPath $exe)) { throw "missing $exe" }
+          Copy-Item -LiteralPath $exe -Destination (Join-Path $resources "kora-mcp.exe") -Force
+
+      - name: Install desktop npm deps
+        working-directory: apps/kora-desktop
+        run: npm ci
+
+      - name: Tauri 2 NSIS build
+        working-directory: apps/kora-desktop
+        run: npx --yes @tauri-apps/cli@2 build
+
+      - name: Stage GitHub Release artifacts
+        shell: pwsh
+        run: |
+          $dist = Join-Path $env:GITHUB_WORKSPACE "dist-release"
+          New-Item -ItemType Directory -Force -Path $dist | Out-Null
+
+          $setup = Get-ChildItem -Path $env:GITHUB_WORKSPACE -Filter "Kora_*_x64-setup.exe" -Recurse |
+            Select-Object -First 1
+          if ($null -eq $setup) { throw "Kora_*_x64-setup.exe not found" }
+          Copy-Item -LiteralPath $setup.FullName -Destination (Join-Path $dist $setup.Name) -Force
+          Write-Host "NSIS installer: $($setup.FullName)"
+
+          $zipRoot = Join-Path $dist "kora-mcp-windows-x64"
+          New-Item -ItemType Directory -Force -Path $zipRoot | Out-Null
+          $resources = Join-Path $env:GITHUB_WORKSPACE "apps/kora-desktop/src-tauri/resources"
+          Copy-Item -LiteralPath (Join-Path $resources "kora-mcp.exe") -Destination (Join-Path $zipRoot "kora-mcp.exe") -Force
+          Get-ChildItem -LiteralPath $resources -Filter "onnxruntime*.dll" | ForEach-Object {
+            Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $zipRoot $_.Name) -Force
+          }
+          $zipPath = Join-Path $dist "kora-mcp-windows-x64.zip"
+          if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
+          Compress-Archive -Path (Join-Path $zipRoot "*") -DestinationPath $zipPath -Force
+          Copy-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE "scripts/install.ps1") -Destination (Join-Path $dist "install.ps1") -Force
+          Get-ChildItem -LiteralPath $dist | ForEach-Object { Write-Host $_.FullName }
+
+      - name: Upload GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('v0.6.0-build-{0}', github.run_id) }}
+          name: ${{ github.ref_type == 'tag' && github.ref_name || format('Kora 0.6.0 (draft build {0})', github.run_id) }}
+          draft: ${{ github.ref_type != 'tag' }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            dist-release/Kora_*_x64-setup.exe
+            dist-release/kora-mcp-windows-x64.zip
+            dist-release/install.ps1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
