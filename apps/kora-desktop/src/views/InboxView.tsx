@@ -1,3 +1,4 @@
+import { RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
 import { errorMessage, type KoraClient } from "../api/client";
 import type { InboxItem } from "../api/types";
@@ -40,12 +41,18 @@ export function InboxView({ client, space, revision, onOpenNote, onChanged }: In
 
   return (
     <div className="h-full overflow-y-auto px-8 py-7">
-      <header className="mx-auto max-w-3xl">
-        <h1 className="text-[26px] font-semibold tracking-[-0.03em]">{t("inbox.title")}</h1>
-        <p className="mt-1 max-w-2xl text-[13.5px] leading-6 text-muted">
-          {t("inbox.subtitleBefore")} <code>kora_propose_memory</code>
-          {t("inbox.subtitleAfter")}
-        </p>
+      <header className="mx-auto flex max-w-3xl flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-[26px] font-semibold tracking-[-0.03em]">{t("inbox.title")}</h1>
+          <p className="mt-1 max-w-2xl text-[13.5px] leading-6 text-muted">
+            {t("inbox.subtitleBefore")} <code>kora_propose_memory</code>
+            {t("inbox.subtitleAfter")}
+          </p>
+        </div>
+        <button type="button" className="btn-quiet" onClick={onChanged}>
+          <RefreshCw size={13} strokeWidth={1.5} aria-hidden />
+          {t("common.refresh")}
+        </button>
       </header>
       {error && (
         <p role="alert" className="mx-auto mt-4 max-w-3xl text-[13px] text-amber">

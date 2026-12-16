@@ -1,4 +1,11 @@
-import type { DesktopInfo, VoiceEngineDiscovery, VoiceEngineStatus } from "./types";
+import type {
+  AgentClientInfo,
+  AgentConnectResult,
+  DesktopInfo,
+  PathRegisterResult,
+  VoiceEngineDiscovery,
+  VoiceEngineStatus,
+} from "./types";
 
 export function isTauriRuntime(): boolean {
   if (typeof window === "undefined") return false;
@@ -69,6 +76,36 @@ export async function stopVoiceEngine(): Promise<VoiceEngineStatus> {
     throw new Error("Voice engine control requires the Kora desktop app.");
   }
   return invokeCommand<VoiceEngineStatus>("stop_voice_engine");
+}
+
+export async function listAgentClients(): Promise<AgentClientInfo[]> {
+  if (!isTauriRuntime()) return [];
+  try {
+    return await invokeCommand<AgentClientInfo[]>("list_agent_clients");
+  } catch {
+    return [];
+  }
+}
+
+export async function connectAgentClient(clientId: string): Promise<AgentConnectResult> {
+  if (!isTauriRuntime()) {
+    throw new Error("Connecting agents requires the Kora desktop app.");
+  }
+  return invokeCommand<AgentConnectResult>("connect_agent_client", { clientId });
+}
+
+export async function disconnectAgentClient(clientId: string): Promise<AgentClientInfo> {
+  if (!isTauriRuntime()) {
+    throw new Error("Disconnecting agents requires the Kora desktop app.");
+  }
+  return invokeCommand<AgentClientInfo>("disconnect_agent_client", { clientId });
+}
+
+export async function registerKoraInUserPath(): Promise<PathRegisterResult> {
+  if (!isTauriRuntime()) {
+    throw new Error("PATH registration requires the Kora desktop app.");
+  }
+  return invokeCommand<PathRegisterResult>("register_kora_in_user_path");
 }
 
 export function buildCursorMcpSnippet(info: {

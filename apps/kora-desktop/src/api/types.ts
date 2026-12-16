@@ -31,6 +31,31 @@ export interface HealthResponse {
   asr_ws_url?: string;
   version: string;
   indexing?: ReindexProgress;
+  state_fingerprint?: string;
+}
+
+export type AgentClientStatus = "connected" | "available" | "not_found";
+
+export interface AgentClientInfo {
+  id: string;
+  name: string;
+  config_path: string;
+  status: AgentClientStatus;
+  command_in_use: string | null;
+  has_space_warning: boolean;
+}
+
+export interface AgentConnectResult {
+  client: AgentClientInfo;
+  backup_path: string | null;
+  command_written: string;
+}
+
+export interface PathRegisterResult {
+  added: boolean;
+  already_present: boolean;
+  directory: string;
+  message: string;
 }
 
 export interface MemoryBriefing {

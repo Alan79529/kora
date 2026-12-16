@@ -128,7 +128,7 @@ describe("onboarding, i18n, and settings", () => {
     expect(screen.getByRole("heading", { name: "Cross-Agent MCP Integration" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Vault & Graph Maintenance" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Re-open Welcome Guide" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Copy Config" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Copy MCP JSON" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Rebuild Clean Graph" })).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Emerald" }));

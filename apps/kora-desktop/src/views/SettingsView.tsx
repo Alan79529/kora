@@ -1,15 +1,21 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { copyToClipboard, errorMessage, type KoraClient } from "../api/client";
 import {
   buildCursorMcpSnippet,
+  connectAgentClient,
+  disconnectAgentClient,
   discoverVoiceEngine,
   getDesktopInfo,
   getVoiceEngineStatus,
+  isTauriRuntime,
+  listAgentClients,
   pickFolder,
+  registerKoraInUserPath,
   startVoiceEngine,
   stopVoiceEngine,
 } from "../api/desktop";
 import type {
+  AgentClientInfo,
   DesktopInfo,
   DiscoveredModel,
   EmbeddingReindexReport,
@@ -68,6 +74,10 @@ export function SettingsView({
   const [rebuilding, setRebuilding] = useState(false);
   const [reindex, setReindex] = useState<EmbeddingReindexReport | null>(null);
   const [reindexing, setReindexing] = useState(false);
+  const [agentClients, setAgentClients] = useState<AgentClientInfo[]>([]);
+  const [agentBusyId, setAgentBusyId] = useState<string | null>(null);
+  const agentBusyRef = useRef(false);
+  const desktopRuntime = isTauriRuntime();
 
   useEffect(() => {
     if (desktopInfo) setDesktop(desktopInfo);
@@ -75,6 +85,13 @@ export function SettingsView({
 
   useEffect(() => {
     let cancelled = false;
+    listAgentClients()
+      .then((clients) => {
+        if (!cancelled) setAgentClients(clients);
+      })
+      .catch(() => {
+        if (!cancelled) setAgentClients([]);
+      });
     Promise.all([getDesktopInfo(), discoverVoiceEngine(), getVoiceEngineStatus(), client.getAsrConfig().catch(() => null)]).then(
       ([info, discovery, status, asr]) => {
         if (cancelled) return;
@@ -200,6 +217,66 @@ export function SettingsView({
       );
       onChanged();
       onAsrUpdated?.();
+    } catch (caught) {
+      setError(errorMessage(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function connectClient(clientId: string) {
+    if (busy || agentBusyRef.current) return;
+    agentBusyRef.current = true;
+    setAgentBusyId(clientId);
+    setError(null);
+    try {
+      const result = await connectAgentClient(clientId);
+      setAgentClients((current) =>
+        current.map((item) => (item.id === result.client.id ? result.client : item)),
+      );
+      setNotice(
+        result.backup_path
+          ? t("settings.connectOkBackup", { name: result.client.name })
+          : t("settings.connectOk", { name: result.client.name }),
+      );
+    } catch (caught) {
+      setError(errorMessage(caught));
+    } finally {
+      agentBusyRef.current = false;
+      setAgentBusyId(null);
+    }
+  }
+
+  async function disconnectClient(clientId: string) {
+    if (busy || agentBusyRef.current) return;
+    agentBusyRef.current = true;
+    setAgentBusyId(clientId);
+    setError(null);
+    try {
+      const clientInfo = await disconnectAgentClient(clientId);
+      setAgentClients((current) => current.map((item) => (item.id === clientInfo.id ? clientInfo : item)));
+      setNotice(t("settings.disconnectOk", { name: clientInfo.name }));
+    } catch (caught) {
+      setError(errorMessage(caught));
+    } finally {
+      agentBusyRef.current = false;
+      setAgentBusyId(null);
+    }
+  }
+
+  async function registerPath() {
+    if (busy || agentBusyRef.current) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await registerKoraInUserPath();
+      if (result.already_present) {
+        setNotice(t("settings.pathAlready", { directory: result.directory }));
+      } else if (result.added) {
+        setNotice(t("settings.pathAdded", { directory: result.directory }));
+      } else {
+        setNotice(result.message);
+      }
     } catch (caught) {
       setError(errorMessage(caught));
     } finally {
@@ -475,11 +552,61 @@ export function SettingsView({
               </dd>
             </div>
           </dl>
+          <button
+            type="button"
+            className="btn-primary mt-4"
+            disabled={busy || Boolean(agentBusyId) || !desktopRuntime}
+            onClick={() => void registerPath()}
+          >
+            {t("settings.registerPath")}
+          </button>
+          {!desktopRuntime && (
+            <p className="mt-3 text-[12px] leading-5 text-muted">{t("settings.mcpDesktopOnly")}</p>
+          )}
+          {agentClients.length > 0 && (
+            <ul className="mt-4 flex flex-col gap-2">
+              {agentClients.map((agent) => (
+                <li key={agent.id}>
+                  <article
+                    aria-label={agent.name}
+                    className="flex flex-wrap items-center gap-2 rounded-xl border border-line bg-canvas px-3 py-2.5"
+                  >
+                    <span className="text-[13px] font-medium">{agent.name}</span>
+                    <span className={`pill ${agentStatusClass(agent.status)}`}>{agentStatusLabel(agent.status, t)}</span>
+                    {agent.has_space_warning && (
+                      <span className="pill text-amber">{t("settings.agentSpaceWarning")}</span>
+                    )}
+                    <span className="ml-auto">
+                      {agent.status === "connected" ? (
+                        <button
+                          type="button"
+                          className="btn-quiet"
+                          disabled={busy || Boolean(agentBusyId)}
+                          onClick={() => void disconnectClient(agent.id)}
+                        >
+                          {t("settings.agentDisconnect")}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn-quiet"
+                          disabled={busy || Boolean(agentBusyId)}
+                          onClick={() => void connectClient(agent.id)}
+                        >
+                          {t("settings.agentConnect")}
+                        </button>
+                      )}
+                    </span>
+                  </article>
+                </li>
+              ))}
+            </ul>
+          )}
           <pre className="mt-3 max-h-[180px] overflow-auto rounded-xl bg-canvas px-3 py-3 text-[12px] leading-5">
             {mcpSnippet}
           </pre>
           <button type="button" className="btn-quiet mt-3" onClick={() => void copyConfig()}>
-            {copied ? t("common.copied") : t("settings.copyConfig")}
+            {copied ? t("common.copied") : t("settings.copyMcpJson")}
           </button>
         </section>
 
@@ -630,4 +757,19 @@ function isNeuralEmbedder(model: string | undefined): boolean {
   if (!model) return false;
   const needle = model.toLowerCase();
   return needle.includes("onnx") || needle.includes("bge");
+}
+
+function agentStatusClass(status: AgentClientInfo["status"]): string {
+  if (status === "connected") return "text-emerald";
+  if (status === "available") return "";
+  return "text-muted";
+}
+
+function agentStatusLabel(
+  status: AgentClientInfo["status"],
+  t: (key: string) => string,
+): string {
+  if (status === "connected") return t("settings.agentConnected");
+  if (status === "available") return t("settings.agentDetected");
+  return t("settings.agentNotFound");
 }

@@ -18,6 +18,7 @@ const STARTUP_RETRY_MS = 400;
 const STARTUP_TIMEOUT_MS = 15_000;
 const INDEXING_POLL_MS = 2_000;
 const INDEXING_WATCH_TICKS = 6;
+const HEALTH_SYNC_MS = 4_000;
 
 export function App() {
   const [theme, setTheme] = useState<ThemeMode>(() => loadTheme());
@@ -66,9 +67,20 @@ function AppWorkspace({
   const [revision, setRevision] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const hasConnected = useRef(false);
+  const lastFingerprintRef = useRef<string | null>(null);
+  const lastCountsRef = useRef<HealthCounts | null>(null);
 
   const refresh = useCallback(() => {
     setRevision((value) => value + 1);
+  }, []);
+
+  const rememberHealth = useCallback((next: HealthResponse) => {
+    lastFingerprintRef.current = next.state_fingerprint ?? null;
+    lastCountsRef.current = {
+      note_count: next.note_count,
+      inbox_count: next.inbox_count,
+      active_memory_count: next.active_memory_count,
+    };
   }, []);
 
   useEffect(() => {
@@ -105,6 +117,7 @@ function AppWorkspace({
         const nextHealth = await client.getHealth();
         if (cancelled) return;
         hasConnected.current = true;
+        rememberHealth(nextHealth);
         setHealth(nextHealth);
         setError(null);
         const [nextBriefing, nextSpaces, nextAsr] = await Promise.all([
@@ -131,12 +144,12 @@ function AppWorkspace({
           }, STARTUP_RETRY_MS);
           return;
         }
-        setHealth(null);
         setError(
           hasConnected.current
             ? errorMessage(caught) || t("app.vaultUnreachable")
             : t("app.vaultUnreachable"),
         );
+        if (!hasConnected.current) setHealth(null);
       }
     };
 
@@ -145,7 +158,7 @@ function AppWorkspace({
       cancelled = true;
       if (retryTimer) clearTimeout(retryTimer);
     };
-  }, [client, revision, t]);
+  }, [client, rememberHealth, revision, t]);
 
   useEffect(() => {
     if (!health?.indexing?.active) return;
@@ -153,6 +166,7 @@ function AppWorkspace({
       void client
         .getHealth()
         .then((next) => {
+          rememberHealth(next);
           setHealth(next);
           if (!next.indexing?.active) {
             refresh();
@@ -163,7 +177,7 @@ function AppWorkspace({
         });
     }, INDEXING_POLL_MS);
     return () => window.clearInterval(timer);
-  }, [client, health?.indexing?.active, refresh]);
+  }, [client, health?.indexing?.active, refresh, rememberHealth]);
 
   useEffect(() => {
     if (revision === 0) return;
@@ -174,6 +188,7 @@ function AppWorkspace({
         .getHealth()
         .then((next) => {
           if (cancelled) return;
+          rememberHealth(next);
           setHealth(next);
           if (next.indexing?.active) {
             remaining = 0;
@@ -192,7 +207,62 @@ function AppWorkspace({
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [client, revision]);
+  }, [client, rememberHealth, revision]);
+
+  const healthReady = health !== null;
+  useEffect(() => {
+    if (!healthReady) return;
+    let cancelled = false;
+    let inFlight = false;
+    let queued = false;
+
+    const syncIfChanged = async () => {
+      if (cancelled) return;
+      if (inFlight) {
+        queued = true;
+        return;
+      }
+      inFlight = true;
+      try {
+        const nextHealth = await client.getHealth();
+        if (cancelled) return;
+        if (vaultNeedsRefresh(nextHealth, lastFingerprintRef.current, lastCountsRef.current)) {
+          rememberHealth(nextHealth);
+          setHealth(nextHealth);
+          refresh();
+        }
+      } catch {
+        // Keep the last successful snapshot while a quiet poll misses.
+      } finally {
+        inFlight = false;
+        if (queued && !cancelled) {
+          queued = false;
+          void syncIfChanged();
+        }
+      }
+    };
+
+    const onFocus = () => {
+      void syncIfChanged();
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") void syncIfChanged();
+    };
+
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== "visible") return;
+      void syncIfChanged();
+    }, HEALTH_SYNC_MS);
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.clearInterval(timer);
+    };
+  }, [client, healthReady, rememberHealth, refresh]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -366,4 +436,24 @@ function loadTheme(): ThemeMode {
 function applyTheme(theme: ThemeMode) {
   document.documentElement.classList.toggle("dark", theme === "dark");
   document.documentElement.style.colorScheme = theme;
+}
+
+interface HealthCounts {
+  note_count: number;
+  inbox_count: number;
+  active_memory_count: number;
+}
+
+function vaultNeedsRefresh(
+  next: HealthResponse,
+  fingerprint: string | null,
+  counts: HealthCounts | null,
+): boolean {
+  if ((next.state_fingerprint ?? null) !== fingerprint) return true;
+  if (!counts) return false;
+  return (
+    next.note_count !== counts.note_count ||
+    next.inbox_count !== counts.inbox_count ||
+    next.active_memory_count !== counts.active_memory_count
+  );
 }

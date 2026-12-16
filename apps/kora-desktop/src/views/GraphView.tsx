@@ -87,6 +87,7 @@ export function GraphView({
   const [reloadKey, setReloadKey] = useState(0);
   const [rebuild, setRebuild] = useState<GraphRebuildReport | null>(null);
   const [rebuilding, setRebuilding] = useState(false);
+  const [hintDismissed, setHintDismissed] = useState(false);
 
   const anyKindEnabled = GRAPH_KINDS.some((kind) => showKinds[kind]);
 
@@ -305,6 +306,8 @@ export function GraphView({
     : [];
 
   const noteDocId = selected?.kind === "note" ? selected.doc_ids[0] : undefined;
+  const showAllSpacesHint =
+    !hintDismissed && space === null && spaces.length > 1 && snapshot.nodes.length >= maxNodes;
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -464,6 +467,22 @@ export function GraphView({
         {snapshot.nodes.length === 0 && !error && (
           <p className="pointer-events-none absolute inset-0 grid place-items-center text-[13px] text-muted">
             {t("graph.empty")}
+          </p>
+        )}
+        {showAllSpacesHint && (
+          <p
+            data-testid="graph-space-hint"
+            className="absolute top-3 left-4 z-10 flex max-w-[320px] items-start gap-2 rounded-full border border-line bg-card/95 px-3 py-1.5 text-[11px] leading-4 text-muted shadow-[0_8px_24px_rgba(15,23,42,0.06)]"
+          >
+            <span>{t("graph.allSpacesTruncated", { max: maxNodes })}</span>
+            <button
+              type="button"
+              className="shrink-0 text-[12px] text-ink"
+              aria-label={t("common.close")}
+              onClick={() => setHintDismissed(true)}
+            >
+              ×
+            </button>
           </p>
         )}
         {filtersOpen && (

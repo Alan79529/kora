@@ -139,6 +139,18 @@ kbd,
   background: color-mix(in srgb, var(--color-emerald) 12%, var(--color-card));
 }
 
+.pill.text-amber {
+  color: var(--color-amber);
+  border-color: color-mix(in srgb, var(--color-amber) 32%, transparent);
+  background: color-mix(in srgb, var(--color-amber) 12%, var(--color-card));
+}
+
+.pill.text-accent {
+  color: var(--color-accent);
+  border-color: color-mix(in srgb, var(--color-accent) 32%, transparent);
+  background: color-mix(in srgb, var(--color-accent) 12%, var(--color-card));
+}
+
 .btn-primary,
 .btn-quiet {
   display: inline-flex;

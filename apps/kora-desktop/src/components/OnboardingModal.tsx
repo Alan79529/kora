@@ -1,13 +1,15 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { copyToClipboard, errorMessage, type KoraClient } from "../api/client";
 import {
   buildCursorMcpSnippet,
+  connectAgentClient,
   discoverVoiceEngine,
   getDesktopInfo,
+  listAgentClients,
   pickFolder,
   startVoiceEngine,
 } from "../api/desktop";
-import type { DesktopInfo, FolderImportReport } from "../api/types";
+import type { AgentClientInfo, DesktopInfo, FolderImportReport } from "../api/types";
 import {
   ACCENT_COLORS,
   ACCENT_PRESETS,
@@ -44,6 +46,9 @@ export function OnboardingModal({
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [importReport, setImportReport] = useState<FolderImportReport | null>(null);
+  const [agents, setAgents] = useState<AgentClientInfo[]>([]);
+  const [connectingId, setConnectingId] = useState<string | null>(null);
+  const connectingRef = useRef(false);
 
   useEffect(() => {
     if (desktopInfo) setDesktop(desktopInfo);
@@ -60,6 +65,20 @@ export function OnboardingModal({
     };
   }, [desktopInfo]);
 
+  useEffect(() => {
+    let cancelled = false;
+    listAgentClients()
+      .then((next) => {
+        if (!cancelled) setAgents(next);
+      })
+      .catch(() => {
+        if (!cancelled) setAgents([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const mcpSnippet = buildCursorMcpSnippet({
     kora_home: desktop?.kora_home || "D:\\kora_data",
     mcp_exe_path: desktop?.mcp_exe_path || "kora-mcp.exe",
@@ -68,6 +87,27 @@ export function OnboardingModal({
   function finish() {
     markOnboardingDone();
     onClose();
+  }
+
+  async function connectDetected(clientId: string) {
+    if (busy || connectingRef.current) return;
+    connectingRef.current = true;
+    setConnectingId(clientId);
+    setError(null);
+    try {
+      const result = await connectAgentClient(clientId);
+      setAgents((current) => current.map((item) => (item.id === result.client.id ? result.client : item)));
+      setNotice(
+        result.backup_path
+          ? t("settings.connectOkBackup", { name: result.client.name })
+          : t("settings.connectOk", { name: result.client.name }),
+      );
+    } catch (caught) {
+      setError(errorMessage(caught));
+    } finally {
+      connectingRef.current = false;
+      setConnectingId(null);
+    }
   }
 
   async function copyMcp() {
@@ -172,7 +212,14 @@ export function OnboardingModal({
             />
           )}
           {step === 2 && (
-            <StepWalkthrough snippet={mcpSnippet} copied={copied} onCopy={() => void copyMcp()} />
+            <StepWalkthrough
+              snippet={mcpSnippet}
+              copied={copied}
+              onCopy={() => void copyMcp()}
+              agents={agents}
+              connectingId={connectingId}
+              onConnect={(id) => void connectDetected(id)}
+            />
           )}
           {step === 3 && (
             <StepQuickStart
@@ -291,12 +338,19 @@ function StepWalkthrough({
   snippet,
   copied,
   onCopy,
+  agents,
+  connectingId,
+  onConnect,
 }: {
   snippet: string;
   copied: boolean;
   onCopy: () => void;
+  agents: AgentClientInfo[];
+  connectingId: string | null;
+  onConnect: (clientId: string) => void;
 }) {
   const { t } = useI18n();
+  const detected = agents.filter((agent) => agent.status !== "not_found");
   return (
     <div className="flex flex-col gap-3">
       <div>
@@ -306,6 +360,23 @@ function StepWalkthrough({
       <WalkCard title={t("onboarding.cardNotesTitle")} body={t("onboarding.cardNotesBody")} />
       <WalkCard title={t("onboarding.cardVoiceTitle")} body={t("onboarding.cardVoiceBody")} />
       <WalkCard title={t("onboarding.cardMcpTitle")} body={t("onboarding.cardMcpBody")}>
+        {detected.length > 0 && (
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {detected.map((agent) => (
+              <button
+                key={agent.id}
+                type="button"
+                className="btn-quiet"
+                disabled={agent.status === "connected" || connectingId !== null}
+                onClick={() => onConnect(agent.id)}
+              >
+                {agent.name}
+                {" · "}
+                {agent.status === "connected" ? t("settings.agentConnected") : t("onboarding.connectAgent")}
+              </button>
+            ))}
+          </div>
+        )}
         <pre className="mt-2 max-h-[120px] overflow-auto rounded-lg bg-canvas px-3 py-2 text-[11px] leading-5">
           {snippet}
         </pre>

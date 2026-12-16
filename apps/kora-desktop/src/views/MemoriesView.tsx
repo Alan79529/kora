@@ -1,4 +1,4 @@
-import { ChevronDown, Copy, Pin, PinOff, Trash2 } from "lucide-react";
+import { ChevronDown, Copy, Pin, PinOff, RefreshCw, Trash2 } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { copyToClipboard, errorMessage, type KoraClient } from "../api/client";
 import type { MemoryBriefing, MemoryKind, MemoryRecord, SpaceSummary } from "../api/types";
@@ -108,9 +108,15 @@ export function MemoriesView({
             <h1 className="text-[26px] font-semibold tracking-[-0.03em]">{t("memories.title")}</h1>
             <p className="mt-1 text-[13px] text-muted">{t("memories.subtitle")}</p>
           </div>
-          <button type="button" className="btn-primary" onClick={() => setAdding((open) => !open)}>
-            {t("memories.addMemory")}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="button" className="btn-quiet" onClick={onChanged}>
+              <RefreshCw size={13} strokeWidth={1.5} aria-hidden />
+              {t("common.refresh")}
+            </button>
+            <button type="button" className="btn-primary" onClick={() => setAdding((open) => !open)}>
+              {t("memories.addMemory")}
+            </button>
+          </div>
         </header>
         <SpaceFilterBar spaces={spaces} space={space} onSpaceChange={onSpaceChange} />
         <label className="inline-flex items-center gap-2 text-[13px] text-muted">
@@ -295,9 +301,12 @@ function MemoryCard({
         </button>
       )}
       <div className="mt-3">
-        <div className="mb-1 flex justify-between text-[11px] text-muted">
+        <div className="mb-1 flex items-center justify-between gap-2 text-[11px] text-muted">
           <span>{t("memories.strength")}</span>
-          <span>{Math.round(strength * 100)}%</span>
+          <div className="flex items-center gap-1.5">
+            <span className="pill text-accent">{t("memories.recalled", { count: memory.access_count })}</span>
+            <span>{Math.round(strength * 100)}%</span>
+          </div>
         </div>
         <div className="h-1 overflow-hidden rounded-full bg-canvas" aria-hidden>
           <div className="h-full rounded-full bg-accent/80" style={{ width: `${Math.round(strength * 100)}%` }} />
