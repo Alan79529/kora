@@ -69,6 +69,8 @@ describe("Kora v0.4.0 UX", () => {
 
     await user.click(screen.getByRole("button", { name: "下一步" }));
     expect(screen.getByText("Kora 如何工作")).toBeInTheDocument();
+    expect(screen.getByText("标准 MCP 协议与记忆收件箱")).toBeInTheDocument();
+    expect(screen.queryByText(/Cursor MCP/)).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "下一步" }));
     expect(screen.getByText("快速开始")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "完成" }));
@@ -77,6 +79,34 @@ describe("Kora v0.4.0 UX", () => {
       expect(screen.queryByRole("dialog", { name: /欢迎使用 Kora/ })).not.toBeInTheDocument();
     });
     expect(localStorage.getItem(ONBOARDING_KEY)).toBe("1");
+  });
+
+  it("describes cross-agent MCP in onboarding step 2 without hardcoding Cursor MCP", async () => {
+    installFetch();
+    const user = userEvent.setup({ delay: null });
+    render(<App />);
+
+    const dialog = await screen.findByRole("dialog", { name: /welcome to kora/i });
+    await user.click(within(dialog).getByRole("button", { name: "Next" }));
+
+    expect(screen.getByText("How Kora works")).toBeInTheDocument();
+    expect(screen.getByText("Notes & Graph")).toBeInTheDocument();
+    expect(screen.getByText("Standard MCP & Memory Inbox")).toBeInTheDocument();
+    expect(screen.queryByText(/Cursor MCP/i)).not.toBeInTheDocument();
+    expect(
+      screen.getByText(/any MCP-compatible agent client \(Cursor, Claude, Windsurf, Cline, Antigravity/i),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/never stores cloud LLM API keys/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Copy MCP JSON" })).toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole("button", { name: "Back" }));
+    await user.click(within(dialog).getByRole("button", { name: "简体中文" }));
+    await user.click(within(dialog).getByRole("button", { name: "下一步" }));
+    expect(screen.getByText("标准 MCP 协议与记忆收件箱")).toBeInTheDocument();
+    expect(screen.getByText("笔记与图谱")).toBeInTheDocument();
+    expect(screen.queryByText(/Cursor MCP/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "复制通用 MCP 配置" })).toBeInTheDocument();
+    expect(screen.getByText(/任意支持 MCP 的智能体客户端/)).toBeInTheDocument();
   });
 
   it("updates External ASR URL, rebuilds the graph, and re-opens onboarding from Settings", async () => {
@@ -116,6 +146,11 @@ describe("Kora v0.4.0 UX", () => {
 
     await user.click(await screen.findByRole("button", { name: "Import Folder" }));
     const dialog = await screen.findByRole("dialog", { name: "Import Folder" });
+    expect(
+      within(dialog).getByText(
+        /Import finishes immediately with full-text search & graph; 512-d offline neural embeddings run silently in the background./,
+      ),
+    ).toBeInTheDocument();
     const pathInput = within(dialog).getByLabelText("Folder path");
     expect(pathInput).toHaveValue("");
 
@@ -132,6 +167,8 @@ describe("Kora v0.4.0 UX", () => {
       expect(imported?.body).toMatchObject({ path: "D:\\Notes\\PickedVault" });
     });
     expect(await screen.findByTestId("imported")).toHaveTextContent("4");
+    expect(await screen.findByText("Imported MAPPO note")).toBeInTheDocument();
+    expect(await screen.findByTestId("indexing-banner")).toHaveTextContent("3 / 12");
   });
 });
 
@@ -143,6 +180,20 @@ interface FetchCall {
 
 function installFetch(): FetchCall[] {
   const calls: FetchCall[] = [];
+  let folderImported = false;
+  const importedNote = {
+    id: "note-a",
+    title: "Imported MAPPO note",
+    space: "general",
+    kind: "markdown",
+    rel_path: "notes/note-a.md",
+    tags: [] as string[],
+    source: "import",
+    content_hash: "hash-a",
+    char_count: 24,
+    created_at: "2026-12-16T00:00:00Z",
+    updated_at: "2026-12-16T00:00:00Z",
+  };
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -157,15 +208,18 @@ function installFetch(): FetchCall[] {
       if (path === "/health") {
         return json({
           kora_home: "D:\\kora_data",
-          note_count: 2,
+          note_count: folderImported ? 4 : 2,
           active_memory_count: 4,
           inbox_count: 7,
           entity_count: 6,
           edge_count: 4,
-          spaces: [{ space: "general", note_count: 1 }],
-          embedder_model: "local-bilingual-384",
+          spaces: [{ space: "general", note_count: folderImported ? 4 : 1 }],
+          embedder_model: folderImported ? "bge-small-zh-v1.5-onnx" : "local-bilingual-384",
           asr_server_url: "http://127.0.0.1:8000",
-          version: "0.3.0",
+          version: "0.5.2",
+          indexing: folderImported
+            ? { active: true, completed: 3, total: 12, embedder_model: "bge-small-zh-v1.5-onnx" }
+            : { active: false, completed: 0, total: 0, embedder_model: "local-bilingual-384" },
         });
       }
       if (path === "/v1/briefing") {
@@ -177,7 +231,9 @@ function installFetch(): FetchCall[] {
           inbox_pending: 3,
         });
       }
-      if (path === "/v1/spaces") return json([{ space: "general", note_count: 1 }]);
+      if (path === "/v1/spaces") {
+        return json([{ space: "general", note_count: folderImported ? 4 : 1 }]);
+      }
       if (path === "/v1/asr/health") {
         return json({ reachable: false, asr_server_url: "http://127.0.0.1:8000", upstream: null });
       }
@@ -192,8 +248,14 @@ function installFetch(): FetchCall[] {
       if (path === "/v1/graph/rebuild" && method === "POST") {
         return json({ notes_indexed: 12, memories_indexed: 4, entity_count: 9, edge_count: 7 });
       }
-      if (path === "/v1/notes" && method === "GET") return json([]);
+      if (path === "/v1/notes" && method === "GET") {
+        return json(folderImported ? [importedNote] : []);
+      }
+      if (path === "/v1/notes/note-a" && method === "GET") {
+        return json({ meta: importedNote, body: "Imported MAPPO body", wikilinks: [] });
+      }
       if (path === "/v1/notes/import-folder" && method === "POST") {
+        folderImported = true;
         return json({
           imported: 4,
           skipped_unchanged: 2,

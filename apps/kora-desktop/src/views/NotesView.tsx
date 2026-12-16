@@ -536,8 +536,8 @@ function ImportFolderModal({
         path: folder,
         space: spaceOverride.trim() || undefined,
       });
-      setReport(next);
       onImported();
+      setReport(next);
     } catch (caught) {
       setError(errorMessage(caught));
     } finally {

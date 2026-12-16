@@ -105,7 +105,8 @@ const en = {
     saveHint: "{status} · Ctrl+S",
     noWikilink: "No note matches [[{target}]]",
     importFolderTitle: "Import Folder",
-    importFolderHint: "Import a local Markdown vault. Blank Space auto-detects from subfolder names.",
+    importFolderHint:
+      "Import finishes immediately with full-text search & graph; 512-d offline neural embeddings run silently in the background.",
     browseFolder: "Browse Folder…",
     folderPath: "Folder path",
     spaceOverride: "Space override",
@@ -135,7 +136,7 @@ const en = {
     subtitleAfter: ". Nothing enters the active vault until you approve it.",
     loading: "Loading inbox…",
     emptyTitle: "Inbox is clear",
-    emptyBefore: "Cursor and Antigravity read a note with",
+    emptyBefore: "MCP-compatible agents read a note with",
     emptyMid: ", check",
     emptyAfter:
       ", and propose durable principles here. Rejected and pending cards never leak into the briefing.",
@@ -277,13 +278,13 @@ const en = {
     step2Hint: "Three local loops — notes, voice, and agent memory — stay on this machine.",
     cardNotesTitle: "Notes & Graph",
     cardNotesBody:
-      "Write Markdown with [[wikilinks]], import a folder, and explore the knowledge graph. Distill prompts copy out to Cursor — Kora never holds an LLM API key.",
+      "Write with Markdown and [[wikilinks]], import local folders, and explore the knowledge graph. Context is shared with any MCP-compatible AI agent — Kora never stores cloud LLM API keys.",
     cardVoiceTitle: "Local Voice & M4 Flywheel",
     cardVoiceBody:
       "Push-to-talk streams to local whisper-cs-asr with the Kora glossary injected. Corrections feed the M4 flywheel. Nothing leaves the LAN.",
-    cardMcpTitle: "Cursor MCP + Memory Inbox",
+    cardMcpTitle: "Standard MCP & Memory Inbox",
     cardMcpBody:
-      "Paste this mcp.json into Cursor. Agents propose memories into Inbox; you Approve, Edit, Supersede, or Reject before anything enters the briefing.",
+      "Add this standard mcp.json snippet to any MCP-compatible agent client (Cursor, Claude, Windsurf, Cline, Antigravity, etc.). Agent-proposed memories wait in your Inbox until you approve them.",
     copyMcp: "Copy MCP JSON",
     step3Title: "Quick start",
     step3Hint: "Import a first folder and, if you like, launch the local voice engine.",
@@ -324,8 +325,9 @@ const en = {
     saveTest: "Save & Test Connection",
     testOk: "Reachable at {url}",
     testFail: "Unreachable: {url}",
-    mcpTitle: "Agent MCP Integration",
-    mcpHint: "Paste this into Cursor's mcp.json. Agents write to Inbox, never straight into briefing.",
+    mcpTitle: "Cross-Agent MCP Integration",
+    mcpHint:
+      "Add this standard mcp.json to any MCP-compatible agent client (Cursor, Claude, Windsurf, Cline, Antigravity, etc.). Agents write to Inbox, never straight into briefing.",
     koraHome: "$KORA_HOME",
     mcpExe: "mcp_exe_path",
     copyConfig: "Copy Config",
@@ -440,7 +442,8 @@ const zhCN: Messages = {
     saveHint: "{status} · Ctrl+S",
     noWikilink: "没有匹配 [[{target}]] 的笔记",
     importFolderTitle: "导入文件夹",
-    importFolderHint: "导入本地 Markdown 库。空间留空时按子文件夹名自动识别。",
+    importFolderHint:
+      "导入会瞬间完成并立即支持全文检索与图谱；512 维离线神经向量将在后台静默生成，不阻塞任何操作。",
     browseFolder: "选择文件夹…",
     folderPath: "文件夹路径",
     spaceOverride: "空间覆盖",
@@ -470,7 +473,7 @@ const zhCN: Messages = {
     subtitleAfter: " 提出记忆。在你批准之前，它们不会进入活动库。",
     loading: "正在加载收件箱…",
     emptyTitle: "收件箱是空的",
-    emptyBefore: "Cursor 与 Antigravity 用",
+    emptyBefore: "任意支持 MCP 的智能体用",
     emptyMid: " 阅读笔记，用",
     emptyAfter: " 核对冲突，再把可沉淀的原则放到这里。被拒绝和待审的卡片永远不会漏进 Briefing。",
     memoryText: "记忆正文",
@@ -610,14 +613,14 @@ const zhCN: Messages = {
     step2Hint: "笔记、语音、智能体记忆三条回路都留在这台机器上。",
     cardNotesTitle: "笔记与图谱",
     cardNotesBody:
-      "用 Markdown 和 [[双向链接]] 写作，导入文件夹，浏览知识图谱。蒸馏提示复制给 Cursor —— Kora 从不保存大模型 API 密钥。",
+      "用 Markdown 和 [[双链]] 写作、导入本地文件夹、浏览知识图谱。上下文可直接供任意支持 MCP 的智能体读取 —— Kora 从不保存云端大模型 API 密钥。",
     cardVoiceTitle: "本地语音与 M4 飞轮",
     cardVoiceBody:
       "按住说话，流转到本地 whisper-cs-asr，并注入 Kora 术语表。更正进入 M4 飞轮。数据不出局域网。",
-    cardMcpTitle: "Cursor MCP 与记忆收件箱",
+    cardMcpTitle: "标准 MCP 协议与记忆收件箱",
     cardMcpBody:
-      "把这段 mcp.json 贴进 Cursor。智能体把记忆放到收件箱；你批准、编辑、取代或拒绝之后，才会进入 Briefing。",
-    copyMcp: "复制 MCP JSON",
+      "将下方标准 mcp.json 填入任意支持 MCP 的智能体客户端（如 Cursor、Claude、Windsurf、Cline、Antigravity 等）。智能体提议的记忆先进入收件箱，由你批准后才会生效。",
+    copyMcp: "复制通用 MCP 配置",
     step3Title: "快速开始",
     step3Hint: "导入第一个文件夹，也可以一键拉起本地语音引擎。",
     importTitle: "浏览并导入第一个文件夹",
@@ -657,8 +660,9 @@ const zhCN: Messages = {
     saveTest: "保存并测试连接",
     testOk: "可访问 {url}",
     testFail: "无法访问：{url}",
-    mcpTitle: "智能体 MCP 集成",
-    mcpHint: "把这段配置贴进 Cursor 的 mcp.json。智能体只写入收件箱，不会直接进入 Briefing。",
+    mcpTitle: "跨智能体 MCP 接入",
+    mcpHint:
+      "将下方标准 mcp.json 填入任意支持 MCP 的智能体客户端（如 Cursor、Claude、Windsurf、Cline、Antigravity 等）。智能体只写入收件箱，不会直接进入 Briefing。",
     koraHome: "$KORA_HOME",
     mcpExe: "mcp_exe_path",
     copyConfig: "复制配置",

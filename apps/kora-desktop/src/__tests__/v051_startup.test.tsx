@@ -18,7 +18,7 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-describe("Kora v0.5.1 startup", () => {
+describe("Kora v0.5.2 startup", () => {
   it("retries getHealth and shows a calm loading banner instead of an unreachable error", async () => {
     let healthAttempts = 0;
     stubFetch(() => {
@@ -120,7 +120,7 @@ function healthPayload(
     spaces: [{ space: "general", note_count: 1 }],
     embedder_model: indexing?.embedder_model ?? "local-bilingual-hash-384",
     asr_server_url: "http://127.0.0.1:8000",
-    version: "0.5.1",
+    version: "0.5.2",
     indexing,
   };
 }

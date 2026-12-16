@@ -17,6 +17,7 @@ const THEME_KEY = "kora-theme";
 const STARTUP_RETRY_MS = 400;
 const STARTUP_TIMEOUT_MS = 15_000;
 const INDEXING_POLL_MS = 2_000;
+const INDEXING_WATCH_TICKS = 6;
 
 export function App() {
   const [theme, setTheme] = useState<ThemeMode>(() => loadTheme());
@@ -104,6 +105,8 @@ function AppWorkspace({
         const nextHealth = await client.getHealth();
         if (cancelled) return;
         hasConnected.current = true;
+        setHealth(nextHealth);
+        setError(null);
         const [nextBriefing, nextSpaces, nextAsr] = await Promise.all([
           client.getBriefing({ budget_tokens: 500 }).catch(() => null),
           client.listSpaces().catch(() => [] as SpaceSummary[]),
@@ -116,11 +119,9 @@ function AppWorkspace({
           ),
         ]);
         if (cancelled) return;
-        setHealth(nextHealth);
         setBriefing(nextBriefing);
         setSpaces(nextSpaces.length > 0 ? nextSpaces : (nextHealth.spaces ?? []));
         setAsr(nextAsr);
-        setError(null);
       } catch (caught: unknown) {
         if (cancelled) return;
         const canRetry = !hasConnected.current && Date.now() - startedAt < STARTUP_TIMEOUT_MS;
@@ -163,6 +164,35 @@ function AppWorkspace({
     }, INDEXING_POLL_MS);
     return () => window.clearInterval(timer);
   }, [client, health?.indexing?.active, refresh]);
+
+  useEffect(() => {
+    if (revision === 0) return;
+    let cancelled = false;
+    let remaining = INDEXING_WATCH_TICKS;
+    const timer = window.setInterval(() => {
+      void client
+        .getHealth()
+        .then((next) => {
+          if (cancelled) return;
+          setHealth(next);
+          if (next.indexing?.active) {
+            remaining = 0;
+            window.clearInterval(timer);
+            return;
+          }
+          remaining -= 1;
+          if (remaining <= 0) window.clearInterval(timer);
+        })
+        .catch(() => {
+          remaining -= 1;
+          if (remaining <= 0) window.clearInterval(timer);
+        });
+    }, INDEXING_POLL_MS);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [client, revision]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {

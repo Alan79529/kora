@@ -125,7 +125,7 @@ describe("onboarding, i18n, and settings", () => {
     await user.click(await screen.findByRole("button", { name: "Settings" }));
     expect(await screen.findByRole("heading", { name: "Appearance & Language" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Voice Engine (Ollama-Style)" })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Agent MCP Integration" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Cross-Agent MCP Integration" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Vault & Graph Maintenance" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Re-open Welcome Guide" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Copy Config" })).toBeInTheDocument();
