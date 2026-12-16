@@ -9,12 +9,12 @@
     [Environment]::SetEnvironmentVariable (never setx), and runs
     kora-mcp --self-check.
 
-    Default -Repo is the public placeholder "<OWNER>/kora". Replace it with the
+    Default -Repo is the public placeholder "Alan79529/kora". Replace it with the
     real GitHub slug, or pass -LocalReleaseDir to install from a local folder
     without hitting GitHub (offline / CI).
 
 .PARAMETER Repo
-    GitHub slug owner/repo. Default: <OWNER>/kora (must be replaced unless
+    GitHub slug owner/repo. Default: Alan79529/kora (must be replaced unless
     -LocalReleaseDir is set).
 
 .PARAMETER Version
@@ -34,14 +34,14 @@
     Skip kora-mcp --self-check (not recommended for real installs).
 
 .EXAMPLE
-    .\scripts\install.ps1 -Repo "<OWNER>/kora"
+    .\scripts\install.ps1 -Repo "Alan79529/kora"
 
 .EXAMPLE
     .\scripts\install.ps1 -LocalReleaseDir .\dist\kora-mcp-windows-x64 -InstallDir $env:TEMP\KoraMcpTest -SkipPath
 #>
 [CmdletBinding()]
 param(
-    [string]$Repo = '<OWNER>/kora',
+    [string]$Repo = 'Alan79529/kora',
     [string]$Version = 'latest',
     [string]$InstallDir = $(Join-Path $env:LOCALAPPDATA 'Kora'),
     [string]$LocalReleaseDir = '',

@@ -1,15 +1,17 @@
-# AGENTS.md — Kora v2 (`feat/kora-v2`)
+# AGENTS.md — Kora (`main`)
 
-Before making any code edits in this worktree, read:
+Before making any code edits in this repository, read:
 1. `docs/kora-v2-architecture.md`
-2. `docs/kora-v2-dev-plan.md`
-3. `docs/rules.md`
+2. `docs/rules.md`
+3. `AGENT_SETUP.md`
 
 ## Commands
-- Rust check & test: `cargo test -p kora-core` / `cargo clippy --workspace --all-targets -- -D warnings`
-- Frontend check: `cd apps/kora-desktop && npm run typecheck && npm test`
-- Desktop build: `cd apps/kora-desktop && npm run tauri build`
+- Rust workspace tests: `cargo test --workspace`
+- Rust lint gate: `cargo clippy --workspace --all-targets -- -D warnings`
+- Desktop frontend check: `cd apps/kora-desktop && npm run typecheck && npm test && npm run build`
+- Desktop Tauri bundle: `cd apps/kora-desktop && npx @tauri-apps/cli@2 build`
 
 ## Scope Rules
-- Keep legacy v1 crates (`crates/pkb-*`, `plugins/dsh-pkb-*`) untouched unless explicitly requested; all v2 work lives under `crates/kora-*`, `apps/kora-desktop/`, and `skills/kora-pkb/`.
-- Never leave temporary task specs (`_cursor_task_*.md`) in git.
+- All core Rust code lives under `crates/kora-core`, `crates/kora-mcp`, and `crates/kora-server` (`#![forbid(unsafe_code)]`).
+- Desktop app lives under `apps/kora-desktop/`; cross-agent MCP skill lives under `skills/kora/SKILL.md`.
+- Never commit `.sqlite`, `.dll`, `.exe`, `node_modules/`, `target/`, `.env`, or temporary task specs (`_cursor_*.md`).

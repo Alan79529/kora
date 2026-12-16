@@ -4,7 +4,7 @@
 
 Kora is a personal Markdown vault, Inbox-governed evolving memory, and knowledge graph on the user's machine. External MCP clients do the reasoning. The desktop app never calls a cloud LLM.
 
-Replace `<OWNER>` with this repository's GitHub owner.
+Replace `Alan79529` with this repository's GitHub owner.
 
 ## Start here (agents)
 

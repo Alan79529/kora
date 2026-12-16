@@ -1,5 +1,0 @@
-- insert:
-    - id: dsh-pkb
-      name: dsh-pkb
-      config:
-        digestBudget: 2000

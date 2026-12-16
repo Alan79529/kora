@@ -4,7 +4,7 @@ You are an AI coding agent. The human wants Kora as their **cross-agent knowledg
 
 Product copy is vendor-neutral. Mention specific hosts only as config examples.
 
-Replace `<OWNER>` with the GitHub owner of this repository. Public docs use the placeholder `<OWNER>/kora`.
+Replace `Alan79529` with the GitHub owner of this repository. Public docs use the placeholder `Alan79529/kora`.
 
 ---
 
@@ -27,7 +27,7 @@ Do **not** put binaries or vault data inside a git worktree, and do **not** hard
 2. If missing, install:
    - **Windows (preferred, zero compile):** from this repo run:
      ```powershell
-     powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Repo "<OWNER>/kora" -InstallDir "$env:LOCALAPPDATA\Kora"
+     powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Repo "Alan79529/kora" -InstallDir "$env:LOCALAPPDATA\Kora"
      ```
      Offline / local build (no GitHub):
      ```powershell

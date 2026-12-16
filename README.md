@@ -19,7 +19,7 @@ Kora is a personal knowledge vault, evolving memory, and knowledge graph that li
 Paste into Cursor / Claude Code / Windsurf / Antigravity:
 
 ```text
-Install and connect Kora as my cross-agent knowledge base and memory system following https://github.com/<OWNER>/kora/blob/main/AGENT_SETUP.md
+Install and connect Kora as my cross-agent knowledge base and memory system following https://github.com/Alan79529/kora/blob/main/AGENT_SETUP.md
 ```
 
 Agents: start at [`AGENT_SETUP.md`](AGENT_SETUP.md) (also listed in [`llms.txt`](llms.txt)). Do not ask redundant questions — follow the four steps.
@@ -84,7 +84,7 @@ No cloud LLM API keys. Embeddings run locally (hash baseline, or ONNX when weigh
 
 **Option A — Desktop installer**
 
-1. Download `Kora_*_x64-setup.exe` from [GitHub Releases](https://github.com/<OWNER>/kora/releases).
+1. Download `Kora_*_x64-setup.exe` from [GitHub Releases](https://github.com/Alan79529/kora/releases).
 2. Run the NSIS installer. Open **Kora** and use **Connect** next to any detected MCP client, or follow [`AGENT_SETUP.md`](AGENT_SETUP.md).
 
 **Option B — MCP-only (zero compile)**
@@ -93,7 +93,7 @@ Install `kora-mcp.exe` into a PATH-registered directory (`%LOCALAPPDATA%\Kora` b
 
 ```powershell
 # From a clone of this repo:
-powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Repo "<OWNER>/kora"
+powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Repo "Alan79529/kora"
 
 # Offline / CI (copy a local build instead of hitting GitHub):
 powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 `
@@ -150,7 +150,7 @@ Kora 是运行在你自己机器上的知识库、演化记忆与知识图谱。
 粘贴到 Cursor / Claude Code / Windsurf / Antigravity：
 
 ```text
-按照 https://github.com/<OWNER>/kora/blob/main/AGENT_SETUP.md 安装并接入 Kora，作为我的跨 Agent 知识库与记忆系统。
+按照 https://github.com/Alan79529/kora/blob/main/AGENT_SETUP.md 安装并接入 Kora，作为我的跨 Agent 知识库与记忆系统。
 ```
 
 Agent 请直接执行 [`AGENT_SETUP.md`](AGENT_SETUP.md)（索引见 [`llms.txt`](llms.txt)），不要反复追问安装细节。
