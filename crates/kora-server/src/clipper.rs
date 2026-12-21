@@ -1,5 +1,6 @@
 //! Pure-Rust URL fetch + HTML-to-Markdown extractor for web clips.
 
+use std::net::{IpAddr, Ipv4Addr, ToSocketAddrs};
 use std::time::Duration;
 
 use crate::ApiError;
@@ -35,6 +36,115 @@ pub(crate) fn validate_http_url(raw: &str) -> Result<String, String> {
     Ok(url.to_string())
 }
 
+/// Reject loopback, private, link-local, CGNAT, and metadata targets unless tests opt in.
+pub(crate) fn assert_public_clip_url(raw: &str, allow_loopback: bool) -> Result<(), String> {
+    let parsed = reqwest::Url::parse(raw).map_err(|err| format!("invalid url: {err}"))?;
+    assert_url_target_allowed(&parsed, allow_loopback)
+}
+
+pub(crate) fn assert_url_target_allowed(
+    url: &reqwest::Url,
+    allow_loopback: bool,
+) -> Result<(), String> {
+    if url.scheme() != "http" && url.scheme() != "https" {
+        return Err("url must start with http:// or https://".to_string());
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("url must not include credentials".to_string());
+    }
+    let host = url
+        .host_str()
+        .ok_or_else(|| "url is missing a host".to_string())?;
+    if is_blocked_hostname(host) && !(allow_loopback && is_loopback_hostname(host)) {
+        return Err("url targets a private or metadata host".to_string());
+    }
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return assert_ip_allowed(ip, allow_loopback);
+    }
+    let port = url.port_or_known_default().unwrap_or(80);
+    let addrs = (host, port)
+        .to_socket_addrs()
+        .map_err(|err| format!("failed to resolve {host}: {err}"))?;
+    let mut resolved = false;
+    for addr in addrs {
+        resolved = true;
+        assert_ip_allowed(addr.ip(), allow_loopback)?;
+    }
+    if !resolved {
+        return Err(format!("failed to resolve {host}"));
+    }
+    Ok(())
+}
+
+fn is_loopback_hostname(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost")
+}
+
+fn is_blocked_hostname(host: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    matches!(
+        host.as_str(),
+        "localhost"
+            | "metadata.google.internal"
+            | "metadata.google.com"
+            | "metadata"
+            | "instance-data"
+    )
+}
+
+fn assert_ip_allowed(ip: IpAddr, allow_loopback: bool) -> Result<(), String> {
+    let ip = normalize_ip(ip);
+    if is_loopback_ip(ip) {
+        if allow_loopback {
+            return Ok(());
+        }
+        return Err("url targets a loopback address".to_string());
+    }
+    if is_non_public_ip(ip) {
+        return Err("url targets a private or local address".to_string());
+    }
+    Ok(())
+}
+
+fn normalize_ip(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(ip),
+        other => other,
+    }
+}
+
+fn is_loopback_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_loopback(),
+        IpAddr::V6(v6) => v6.is_loopback(),
+    }
+}
+
+fn is_non_public_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || is_cgnat(v4)
+                || v4.octets()[0] == 0
+        }
+        IpAddr::V6(v6) => {
+            v6.is_unique_local()
+                || v6.is_unicast_link_local()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+        }
+    }
+}
+
+fn is_cgnat(ip: Ipv4Addr) -> bool {
+    let octets = ip.octets();
+    octets[0] == 100 && (64..128).contains(&octets[1])
+}
+
 pub(crate) fn today_utc() -> String {
     chrono::Utc::now().format("%Y-%m-%d").to_string()
 }
@@ -46,9 +156,7 @@ pub(crate) async fn fetch_html(client: &reqwest::Client, url: &str) -> Result<St
         .timeout(FETCH_TIMEOUT)
         .send()
         .await
-        .map_err(|err| {
-            ApiError::bad_gateway("clip_unreachable", format!("failed to fetch {url}: {err}"))
-        })?;
+        .map_err(|err| clip_fetch_error(url, &err))?;
     if !response.status().is_success() {
         return Err(ApiError::bad_gateway(
             "clip_upstream",
@@ -84,6 +192,18 @@ pub(crate) fn html_to_note(html: &str, source_url: &str, clipped_date: &str) -> 
         title,
         markdown: body,
     }
+}
+
+fn clip_fetch_error(url: &str, err: &reqwest::Error) -> ApiError {
+    let message = err.to_string();
+    if message.contains("loopback")
+        || message.contains("private or local")
+        || message.contains("metadata")
+        || message.contains("credentials")
+    {
+        return ApiError::bad_request(format!("blocked clip redirect for {url}: {message}"));
+    }
+    ApiError::bad_gateway("clip_unreachable", format!("failed to fetch {url}: {err}"))
 }
 
 fn strip_scheme<'a>(url: &'a str, scheme: &str) -> Option<&'a str> {
@@ -899,6 +1019,21 @@ mod tests {
         assert!(validate_http_url("https://example.com").is_ok());
         assert!(validate_http_url("ftp://example.com").is_err());
         assert!(validate_http_url("http://").is_err());
+    }
+
+    #[test]
+    fn ssrf_guard_rejects_private_and_loopback_literals() {
+        assert!(assert_public_clip_url("http://127.0.0.1/x", false).is_err());
+        assert!(assert_public_clip_url("http://[::1]/", false).is_err());
+        assert!(assert_public_clip_url("http://10.0.0.1/", false).is_err());
+        assert!(assert_public_clip_url("http://192.168.1.1/", false).is_err());
+        assert!(assert_public_clip_url("http://169.254.169.254/", false).is_err());
+        assert!(assert_public_clip_url("http://100.64.0.1/", false).is_err());
+        assert!(assert_public_clip_url("http://172.16.0.9/", false).is_err());
+        assert!(assert_public_clip_url("http://8.8.8.8/", false).is_ok());
+        assert!(assert_public_clip_url("http://127.0.0.1/x", true).is_ok());
+        assert!(assert_public_clip_url("http://10.0.0.1/", true).is_err());
+        assert!(assert_public_clip_url("http://user:pass@example.com/", false).is_err());
     }
 
     #[test]

@@ -196,6 +196,7 @@ impl LiveServer {
                         host: "127.0.0.1".to_string(),
                         port,
                         asr_server_url: "http://127.0.0.1:9".to_string(),
+                        allow_loopback_clips: false,
                     },
                 );
                 ready_tx.send(base.clone()).expect("ready");

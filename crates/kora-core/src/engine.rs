@@ -16,17 +16,18 @@ use crate::graph::{
     GraphNeighborhood, GraphRebuildReport, GraphSnapshot, GraphSnapshotOptions,
 };
 use crate::memory::{
-    approve_inbox_item, compile_briefing, create_memory, delete_memory, find_conflict_candidates,
-    list_inbox, list_memories, propose_memory, recall_memories, reject_inbox_item, set_pin,
-    supersede_memory, ConflictCandidate, CreateMemoryInput, InboxItem, MemoryBriefing, MemoryHit,
-    MemoryRecord, ProposeMemoryInput,
+    approve_prepared, commit_draft, compile_briefing, delete_memory,
+    find_conflict_candidates_from_vector, list_inbox, list_memories, prepare_creation,
+    prepare_proposal, prepare_revision, recall_memories_from_vector, reject_inbox_item, set_pin,
+    supersede_with_draft, ConflictCandidate, CreateMemoryInput, InboxItem, MemoryBriefing,
+    MemoryHit, MemoryRecord, ProposeMemoryInput,
 };
-use crate::onnx_embedder::auto_embedder;
+use crate::onnx_embedder::{auto_embedder, lazy_auto_embedder};
 use crate::paths::KoraPaths;
-use crate::search::{hybrid_search, SearchHit, SearchQuery};
+use crate::search::{hybrid_search_with_vector, SearchHit, SearchMode, SearchQuery};
 use crate::vault::{
-    self, extract_inline_tags, extract_wikilinks, get_note, ingest_file, list_notes, list_spaces,
-    NoteDetail, NoteInput, NoteRecord, SpaceSummary, DEFAULT_IMPORT_MAX_FILES,
+    self, extract_inline_tags, extract_wikilinks, list_notes, list_spaces, NoteDetail, NoteInput,
+    NoteRecord, SpaceSummary, DEFAULT_IMPORT_MAX_FILES,
 };
 use crate::{open_db, KoraError, KoraResult};
 
@@ -131,6 +132,13 @@ impl KoraEngine {
     pub fn open_auto(home: Option<&Path>) -> KoraResult<Self> {
         let paths = KoraPaths::resolve(home)?;
         let embedder = auto_embedder(&paths);
+        Self::open_with_embedder(Some(paths.root.as_path()), embedder)
+    }
+
+    /// Open the vault without loading ONNX until the first embed call.
+    pub fn open_auto_lazy(home: Option<&Path>) -> KoraResult<Self> {
+        let paths = KoraPaths::resolve(home)?;
+        let embedder = lazy_auto_embedder(&paths);
         Self::open_with_embedder(Some(paths.root.as_path()), embedder)
     }
 
@@ -285,22 +293,62 @@ impl KoraEngine {
     }
 
     pub fn create_note(&self, input: &NoteInput) -> KoraResult<NoteRecord> {
-        let conn = self.lock()?;
-        let record = vault::create_note(&conn, &self.paths, self.embedder.as_ref(), input)?;
-        self.attach_note(&conn, &record.id)?;
-        Ok(record)
+        for _ in 0..4 {
+            let prepared = vault::prepare_create_note(&self.paths, self.embedder.as_ref(), input)?;
+            let outcome = {
+                let conn = self.lock()?;
+                match vault::commit_prepared_insert(&conn, &prepared) {
+                    Ok(()) => {
+                        self.attach_prepared(&conn, &prepared.record, &prepared.body)?;
+                        Ok(Some(prepared.record.clone()))
+                    }
+                    Err(err) if err.is_constraint() => Ok(None),
+                    Err(err) => Err(err),
+                }
+            };
+            match outcome {
+                Ok(Some(record)) => return Ok(record),
+                Ok(None) => vault::restore_prepared_file(&prepared),
+                Err(err) => {
+                    vault::restore_prepared_file(&prepared);
+                    return Err(err);
+                }
+            }
+        }
+        Err(KoraError::invalid("could not allocate a note id"))
     }
 
     pub fn update_note(&self, id: &str, input: &NoteInput) -> KoraResult<NoteRecord> {
-        let conn = self.lock()?;
-        let record = vault::update_note(&conn, &self.paths, self.embedder.as_ref(), id, input)?;
-        self.attach_note(&conn, &record.id)?;
-        Ok(record)
+        let existing = {
+            let conn = self.lock()?;
+            vault::fetch_record(&conn, id)?
+                .ok_or_else(|| KoraError::NotFound { id: id.to_string() })?
+        };
+        let prepared =
+            vault::prepare_update_note(&self.paths, self.embedder.as_ref(), &existing, input)?;
+        let result = {
+            let conn = self.lock()?;
+            match vault::commit_prepared_update(&conn, &prepared) {
+                Ok(()) => {
+                    self.attach_prepared(&conn, &prepared.record, &prepared.body)?;
+                    Ok(prepared.record.clone())
+                }
+                Err(err) => Err(err),
+            }
+        };
+        if result.is_err() {
+            vault::restore_prepared_file(&prepared);
+        }
+        result
     }
 
     pub fn get_note(&self, id: &str) -> KoraResult<NoteDetail> {
-        let conn = self.lock()?;
-        get_note(&conn, &self.paths, id)
+        let meta = {
+            let conn = self.lock()?;
+            vault::fetch_record(&conn, id)?
+                .ok_or_else(|| KoraError::NotFound { id: id.to_string() })?
+        };
+        vault::load_note_detail(&self.paths, meta)
     }
 
     pub fn list_notes(
@@ -330,39 +378,70 @@ impl KoraEngine {
         space: &str,
         title_override: Option<&str>,
     ) -> KoraResult<NoteRecord> {
-        let conn = self.lock()?;
-        let record = ingest_file(
-            &conn,
-            &self.paths,
-            self.embedder.as_ref(),
-            src_path,
-            space,
-            title_override,
-        )?;
-        self.attach_note(&conn, &record.id)?;
-        Ok(record)
+        let hashed = vault::hash_ingest_file(src_path, space, title_override)?;
+        {
+            let conn = self.lock()?;
+            if let Some(existing) = vault::find_file_by_hash(&conn, &hashed.hash)? {
+                return Ok(existing);
+            }
+        }
+        let prepared = vault::prepare_ingest_file(&self.paths, self.embedder.as_ref(), &hashed)?;
+        let result = {
+            let conn = self.lock()?;
+            if let Some(existing) = vault::find_file_by_hash(&conn, &hashed.hash)? {
+                Ok(existing)
+            } else {
+                vault::commit_prepared_insert(&conn, &prepared)?;
+                self.attach_prepared(&conn, &prepared.record, &prepared.body)?;
+                Ok(prepared.record.clone())
+            }
+        };
+        match &result {
+            Ok(record) if record.id == prepared.record.id => {}
+            _ => vault::restore_prepared_file(&prepared),
+        }
+        result
     }
 
     pub fn reindex_document(&self, doc_id: &str) -> KoraResult<()> {
+        let record = {
+            let conn = self.lock()?;
+            vault::fetch_record(&conn, doc_id)?.ok_or_else(|| KoraError::NotFound {
+                id: doc_id.to_string(),
+            })?
+        };
+        let (body, plan) =
+            vault::plan_document_reindex(&self.paths, self.embedder.as_ref(), &record)?;
         let conn = self.lock()?;
-        vault::reindex_document(&conn, &self.paths, self.embedder.as_ref(), doc_id)?;
-        self.attach_note(&conn, doc_id)?;
+        vault::commit_chunk_plan(&conn, &record, &plan)?;
+        self.attach_prepared(&conn, &record, &body)?;
         Ok(())
     }
 
     pub fn search(&self, query: &SearchQuery) -> KoraResult<Vec<SearchHit>> {
+        let query_vector = if query.limit == 0
+            || query.query.trim().is_empty()
+            || matches!(query.mode, SearchMode::Bm25)
+        {
+            Vec::new()
+        } else {
+            self.embedder.embed(&query.query)
+        };
+        let model = self.embedder.model_name().to_string();
         let conn = self.lock()?;
-        hybrid_search(&conn, self.embedder.as_ref(), query)
+        hybrid_search_with_vector(&conn, query, &query_vector, &model)
     }
 
     pub fn propose_memory(&self, input: &ProposeMemoryInput) -> KoraResult<MemoryRecord> {
+        let draft = prepare_proposal(self.embedder.as_ref(), input)?;
         let conn = self.lock()?;
-        propose_memory(&conn, self.embedder.as_ref(), input)
+        commit_draft(&conn, &draft)
     }
 
     pub fn create_memory(&self, input: &CreateMemoryInput) -> KoraResult<MemoryRecord> {
+        let draft = prepare_creation(self.embedder.as_ref(), input)?;
         let conn = self.lock()?;
-        let record = create_memory(&conn, self.embedder.as_ref(), input)?;
+        let record = commit_draft(&conn, &draft)?;
         sync_memory_graph(&conn, &record.id, &record.space, &record.text)?;
         Ok(record)
     }
@@ -396,8 +475,12 @@ impl KoraEngine {
         threshold: f32,
         limit: usize,
     ) -> KoraResult<Vec<ConflictCandidate>> {
+        if limit == 0 || text.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        let vector = self.embedder.embed(text);
         let conn = self.lock()?;
-        find_conflict_candidates(&conn, self.embedder.as_ref(), text, space, threshold, limit)
+        find_conflict_candidates_from_vector(&conn, &vector, space, threshold, limit)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -410,17 +493,9 @@ impl KoraEngine {
         pinned: Option<bool>,
         supersedes_id: Option<&str>,
     ) -> KoraResult<MemoryRecord> {
+        let revision = prepare_revision(self.embedder.as_ref(), edited_text, space, kind)?;
         let conn = self.lock()?;
-        let record = approve_inbox_item(
-            &conn,
-            self.embedder.as_ref(),
-            id,
-            edited_text,
-            space,
-            kind,
-            pinned,
-            supersedes_id,
-        )?;
+        let record = approve_prepared(&conn, id, pinned, supersedes_id, &revision)?;
         if let Some(old_id) = supersedes_id {
             unlink_target(&conn, "memory", old_id)?;
         }
@@ -438,8 +513,9 @@ impl KoraEngine {
         old_id: &str,
         new_input: &CreateMemoryInput,
     ) -> KoraResult<MemoryRecord> {
+        let draft = prepare_creation(self.embedder.as_ref(), new_input)?;
         let conn = self.lock()?;
-        let record = supersede_memory(&conn, self.embedder.as_ref(), old_id, new_input)?;
+        let record = supersede_with_draft(&conn, old_id, &draft)?;
         unlink_target(&conn, "memory", old_id)?;
         sync_memory_graph(&conn, &record.id, &record.space, &record.text)?;
         Ok(record)
@@ -462,11 +538,15 @@ impl KoraEngine {
         include_superseded: bool,
         limit: usize,
     ) -> KoraResult<Vec<MemoryHit>> {
+        if limit == 0 || query.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        let query_vector = self.embedder.embed(query);
         let conn = self.lock()?;
-        recall_memories(
+        recall_memories_from_vector(
             &conn,
-            self.embedder.as_ref(),
             query,
+            &query_vector,
             space,
             include_superseded,
             limit,
@@ -745,21 +825,39 @@ impl KoraEngine {
         let engine = Arc::clone(self);
         if let Err(err) = std::thread::Builder::new()
             .name("kora-embed-reindex".to_string())
-            .spawn(move || loop {
+            .spawn(move || {
+            let mut consecutive_failures = 0u32;
+            loop {
                 engine.rescan_requested.store(false, Ordering::SeqCst);
                 if engine.needs_embedding_reindex().unwrap_or(false) {
                     match engine.reindex_embeddings_batched(16) {
                         Ok(report) => {
-                            if engine.needs_embedding_reindex().unwrap_or(false) {
-                                if report.chunks_reindexed == 0 && report.memories_reindexed == 0 {
-                                    std::thread::sleep(std::time::Duration::from_millis(50));
+                            let still_needed = engine.needs_embedding_reindex().unwrap_or(false);
+                            let progressed =
+                                report.chunks_reindexed > 0 || report.memories_reindexed > 0;
+                            if still_needed {
+                                if progressed {
+                                    consecutive_failures = 0;
+                                } else {
+                                    consecutive_failures = consecutive_failures.saturating_add(1);
+                                    let delay = reindex_backoff_ms(consecutive_failures);
+                                    eprintln!(
+                                        "kora-core: background embedding reindex made no progress; backing off {delay}ms"
+                                    );
+                                    std::thread::sleep(std::time::Duration::from_millis(delay));
                                 }
                                 engine.rescan_requested.store(true, Ordering::SeqCst);
+                            } else {
+                                consecutive_failures = 0;
                             }
                         }
                         Err(err) => {
-                            eprintln!("kora-core: background embedding reindex failed: {err}");
-                            std::thread::sleep(std::time::Duration::from_millis(100));
+                            consecutive_failures = consecutive_failures.saturating_add(1);
+                            let delay = reindex_backoff_ms(consecutive_failures);
+                            eprintln!(
+                                "kora-core: background embedding reindex failed: {err}; backing off {delay}ms"
+                            );
+                            std::thread::sleep(std::time::Duration::from_millis(delay));
                             engine.rescan_requested.store(true, Ordering::SeqCst);
                         }
                     }
@@ -776,6 +874,7 @@ impl KoraEngine {
                     }
                     break;
                 }
+            }
             })
         {
             self.reindex_running.store(false, Ordering::SeqCst);
@@ -797,22 +896,26 @@ impl KoraEngine {
         }
     }
 
-    fn attach_note(&self, conn: &Connection, id: &str) -> KoraResult<()> {
-        let detail = get_note(conn, &self.paths, id)?;
-        let mut tags = detail.meta.tags;
-        for tag in extract_inline_tags(&detail.body) {
+    fn attach_prepared(
+        &self,
+        conn: &Connection,
+        record: &NoteRecord,
+        body: &str,
+    ) -> KoraResult<()> {
+        let mut tags = record.tags.clone();
+        for tag in extract_inline_tags(body) {
             if !tags.iter().any(|existing| existing == &tag) {
                 tags.push(tag);
             }
         }
         sync_document_graph(
             conn,
-            &detail.meta.id,
-            &detail.meta.space,
-            &detail.meta.title,
-            &detail.body,
+            &record.id,
+            &record.space,
+            &record.title,
+            body,
             &tags,
-            &detail.wikilinks,
+            &extract_wikilinks(body),
         )?;
         Ok(())
     }
@@ -822,6 +925,20 @@ impl KoraEngine {
             .lock()
             .map_err(|_| KoraError::invalid("kora database lock poisoned"))
     }
+}
+
+pub(crate) const REINDEX_BACKOFF_INITIAL_MS: u64 = 50;
+pub(crate) const REINDEX_BACKOFF_MAX_MS: u64 = 30_000;
+pub(crate) const REINDEX_CIRCUIT_AFTER: u32 = 5;
+
+pub(crate) fn reindex_backoff_ms(consecutive_failures: u32) -> u64 {
+    if consecutive_failures >= REINDEX_CIRCUIT_AFTER {
+        return REINDEX_BACKOFF_MAX_MS;
+    }
+    let exp = consecutive_failures.saturating_sub(1).min(16);
+    REINDEX_BACKOFF_INITIAL_MS
+        .saturating_mul(1u64 << exp)
+        .min(REINDEX_BACKOFF_MAX_MS)
 }
 
 fn scalar(conn: &Connection, sql: &str) -> KoraResult<i64> {
@@ -1234,5 +1351,142 @@ mod tests {
             after_approve, after_recall,
             "recall reinforcement (access_count) must change the fingerprint"
         );
+    }
+
+    #[test]
+    fn reindex_backoff_grows_then_opens_circuit() {
+        assert_eq!(reindex_backoff_ms(1), 50);
+        assert_eq!(reindex_backoff_ms(2), 100);
+        assert_eq!(reindex_backoff_ms(3), 200);
+        assert_eq!(reindex_backoff_ms(4), 400);
+        assert_eq!(reindex_backoff_ms(5), REINDEX_BACKOFF_MAX_MS);
+        assert_eq!(reindex_backoff_ms(9), REINDEX_BACKOFF_MAX_MS);
+    }
+
+    #[test]
+    fn reindex_backoff_does_not_spin_on_persistent_embed_failure() {
+        use std::sync::atomic::AtomicU32;
+        use std::time::{Duration, Instant};
+
+        struct FailEmb {
+            calls: Arc<AtomicU32>,
+        }
+        impl Embedder for FailEmb {
+            fn model_name(&self) -> &str {
+                "fail-onnx"
+            }
+            fn dim(&self) -> usize {
+                16
+            }
+            fn embed(&self, _text: &str) -> Vec<f32> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                Vec::new()
+            }
+            fn embed_batch(&self, texts: &[&str]) -> Vec<Vec<f32>> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                texts.iter().map(|_| Vec::new()).collect()
+            }
+            fn is_neural(&self) -> bool {
+                true
+            }
+        }
+
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let calls = Arc::new(AtomicU32::new(0));
+        let engine = Arc::new(
+            KoraEngine::open(
+                Some(dir.path()),
+                Box::new(FailEmb {
+                    calls: Arc::clone(&calls),
+                }),
+            )
+            .expect("open"),
+        );
+        engine
+            .create_note(&crate::NoteInput {
+                title: "Pending".to_string(),
+                body: "MAPPO 无人机".to_string(),
+                space: "general".to_string(),
+                tags: vec![],
+                source: "human".to_string(),
+            })
+            .expect("note");
+        assert!(engine.needs_embedding_reindex().expect("needs"));
+        let started = Instant::now();
+        engine.spawn_background_reindex();
+        std::thread::sleep(Duration::from_millis(400));
+        let n = calls.load(Ordering::SeqCst);
+        assert!(n >= 1, "reindex should attempt at least once");
+        assert!(
+            n < 12,
+            "reindex spun {n} embed batches in {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn status_stays_responsive_while_ingest_embeds() {
+        use std::sync::Barrier;
+        use std::time::{Duration, Instant};
+
+        struct SlowEmb {
+            started: Arc<Barrier>,
+            dim: usize,
+        }
+        impl Embedder for SlowEmb {
+            fn model_name(&self) -> &str {
+                "slow-onnx"
+            }
+            fn dim(&self) -> usize {
+                self.dim
+            }
+            fn embed(&self, text: &str) -> Vec<f32> {
+                self.embed_batch(&[text]).into_iter().next().unwrap()
+            }
+            fn embed_batch(&self, texts: &[&str]) -> Vec<Vec<f32>> {
+                self.started.wait();
+                std::thread::sleep(Duration::from_millis(250));
+                texts
+                    .iter()
+                    .map(|text| {
+                        let mut vector = vec![0.0f32; self.dim];
+                        if self.dim > 0 {
+                            vector[0] = (text.len() as f32) + 1.0;
+                            crate::embedder::l2_normalize(&mut vector);
+                        }
+                        vector
+                    })
+                    .collect()
+            }
+            fn is_neural(&self) -> bool {
+                true
+            }
+        }
+
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let started = Arc::new(Barrier::new(2));
+        let engine = Arc::new(
+            KoraEngine::open(
+                Some(dir.path()),
+                Box::new(SlowEmb {
+                    started: Arc::clone(&started),
+                    dim: 16,
+                }),
+            )
+            .expect("open"),
+        );
+        let src = dir.path().join("ingest.txt");
+        std::fs::write(&src, "MAPPO UAV trajectory planning notes").expect("src");
+        let worker = Arc::clone(&engine);
+        let handle = std::thread::spawn(move || worker.ingest_file(&src, "general", None));
+        started.wait();
+        let t0 = Instant::now();
+        engine.status().expect("status");
+        let elapsed = t0.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(120),
+            "status blocked for {elapsed:?} during ingest embed"
+        );
+        handle.join().expect("join").expect("ingest");
     }
 }

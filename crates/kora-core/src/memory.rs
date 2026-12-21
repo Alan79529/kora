@@ -195,7 +195,7 @@ struct LoadedMemory {
     vector: Vec<f32>,
 }
 
-struct Draft {
+pub(crate) struct Draft {
     text: String,
     kind: MemoryKind,
     space: String,
@@ -208,7 +208,7 @@ struct Draft {
     vector: Vec<u8>,
 }
 
-struct Revision {
+pub(crate) struct Revision {
     text: Option<(String, String, Vec<u8>)>,
     space: Option<String>,
     kind: Option<MemoryKind>,
@@ -237,7 +237,15 @@ pub fn propose_memory(
     embedder: &dyn Embedder,
     input: &ProposeMemoryInput,
 ) -> KoraResult<MemoryRecord> {
-    let draft = prepare_draft(
+    let draft = prepare_proposal(embedder, input)?;
+    commit_draft(conn, &draft)
+}
+
+pub(crate) fn prepare_proposal(
+    embedder: &dyn Embedder,
+    input: &ProposeMemoryInput,
+) -> KoraResult<Draft> {
+    prepare_draft(
         embedder,
         &input.text,
         input.kind.as_deref(),
@@ -248,8 +256,11 @@ pub fn propose_memory(
         MemoryStatus::Inbox,
         false,
         "agent",
-    )?;
-    with_immediate_tx(conn, |tx| insert_draft(tx, &draft))
+    )
+}
+
+pub(crate) fn commit_draft(conn: &Connection, draft: &Draft) -> KoraResult<MemoryRecord> {
+    with_immediate_tx(conn, |tx| insert_draft(tx, draft))
 }
 
 /// Store a human memory as active.
@@ -258,7 +269,15 @@ pub fn create_memory(
     embedder: &dyn Embedder,
     input: &CreateMemoryInput,
 ) -> KoraResult<MemoryRecord> {
-    let draft = prepare_draft(
+    let draft = prepare_creation(embedder, input)?;
+    commit_draft(conn, &draft)
+}
+
+pub(crate) fn prepare_creation(
+    embedder: &dyn Embedder,
+    input: &CreateMemoryInput,
+) -> KoraResult<Draft> {
+    prepare_draft(
         embedder,
         &input.text,
         input.kind.as_deref(),
@@ -269,8 +288,7 @@ pub fn create_memory(
         MemoryStatus::Active,
         input.pinned,
         "human",
-    )?;
-    with_immediate_tx(conn, |tx| insert_draft(tx, &draft))
+    )
 }
 
 pub fn list_memories(
@@ -328,9 +346,19 @@ pub fn find_conflict_candidates(
         return Ok(Vec::new());
     }
     let vector = embedder.embed(text);
+    find_conflict_candidates_from_vector(conn, &vector, space, threshold, limit)
+}
+
+pub(crate) fn find_conflict_candidates_from_vector(
+    conn: &Connection,
+    vector: &[f32],
+    space: Option<&str>,
+    threshold: f32,
+    limit: usize,
+) -> KoraResult<Vec<ConflictCandidate>> {
     let active = load_memories(conn, Some("active"), None, false, 10_000)?;
     Ok(rank_conflicts_with(
-        &vector, space, &active, threshold, limit,
+        vector, space, &active, threshold, limit,
     ))
 }
 
@@ -346,9 +374,19 @@ pub fn approve_inbox_item(
     supersedes_id: Option<&str>,
 ) -> KoraResult<MemoryRecord> {
     let revision = prepare_revision(embedder, edited_text, space, kind)?;
+    approve_prepared(conn, id, pinned, supersedes_id, &revision)
+}
+
+pub(crate) fn approve_prepared(
+    conn: &Connection,
+    id: &str,
+    pinned: Option<bool>,
+    supersedes_id: Option<&str>,
+    revision: &Revision,
+) -> KoraResult<MemoryRecord> {
     validate_supersede_request(id, supersedes_id)?;
     with_immediate_tx(conn, |tx| {
-        apply_approval(tx, id, pinned, supersedes_id, &revision)
+        apply_approval(tx, id, pinned, supersedes_id, revision)
     })
 }
 
@@ -379,27 +417,24 @@ pub fn supersede_memory(
     old_id: &str,
     new_input: &CreateMemoryInput,
 ) -> KoraResult<MemoryRecord> {
-    let draft = prepare_draft(
-        embedder,
-        &new_input.text,
-        new_input.kind.as_deref(),
-        new_input.space.as_deref(),
-        new_input.importance,
-        new_input.source_agent.as_deref(),
-        &new_input.source_doc_ids,
-        MemoryStatus::Active,
-        new_input.pinned,
-        "human",
-    )?;
+    let draft = prepare_creation(embedder, new_input)?;
+    supersede_with_draft(conn, old_id, &draft)
+}
+
+pub(crate) fn supersede_with_draft(
+    conn: &Connection,
+    old_id: &str,
+    draft: &Draft,
+) -> KoraResult<MemoryRecord> {
     with_immediate_tx(conn, |tx| {
         let _old = fetch_required(tx, old_id)?;
-        let created = insert_draft(tx, &draft)?;
-        let now = utc_now();
+        let created = insert_draft(tx, draft)?;
+        let timestamp = utc_now();
         tx.execute(
             "UPDATE memories
              SET status = 'superseded', superseded_by = ?1, pinned = 0, updated_at = ?2
              WHERE id = ?3",
-            params![created.id, now, old_id],
+            params![created.id, timestamp, old_id],
         )?;
         Ok(created)
     })
@@ -449,13 +484,27 @@ pub fn recall_memories(
     if limit == 0 || query.trim().is_empty() {
         return Ok(Vec::new());
     }
+    let query_vector = embedder.embed(query);
+    recall_memories_from_vector(conn, query, &query_vector, space, include_superseded, limit)
+}
+
+pub(crate) fn recall_memories_from_vector(
+    conn: &Connection,
+    query: &str,
+    query_vector: &[f32],
+    space: Option<&str>,
+    include_superseded: bool,
+    limit: usize,
+) -> KoraResult<Vec<MemoryHit>> {
+    if limit == 0 || query.trim().is_empty() {
+        return Ok(Vec::new());
+    }
     let tokenized = tokenize_for_fts(query);
     let query_tokens: HashSet<&str> = tokenized.split_whitespace().collect();
-    let query_vector = embedder.embed(query);
     let candidates = load_recall(conn, space, include_superseded)?;
     let mut scored = Vec::new();
     for candidate in candidates {
-        let score = recall_score(&query_tokens, &query_vector, &candidate);
+        let score = recall_score(&query_tokens, query_vector, &candidate);
         if score <= 0.0 {
             continue;
         }
@@ -555,7 +604,7 @@ pub fn compile_briefing(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn prepare_draft(
+pub(crate) fn prepare_draft(
     embedder: &dyn Embedder,
     text: &str,
     kind: Option<&str>,
@@ -588,7 +637,7 @@ fn prepare_draft(
     })
 }
 
-fn prepare_revision(
+pub(crate) fn prepare_revision(
     embedder: &dyn Embedder,
     edited_text: Option<&str>,
     space: Option<&str>,
@@ -675,7 +724,7 @@ fn apply_approval(
     Ok(fetch_required(conn, id)?.record)
 }
 
-fn insert_draft(conn: &Connection, draft: &Draft) -> KoraResult<MemoryRecord> {
+pub(crate) fn insert_draft(conn: &Connection, draft: &Draft) -> KoraResult<MemoryRecord> {
     let now = utc_now();
     for _ in 0..4 {
         let id = new_memory_id();

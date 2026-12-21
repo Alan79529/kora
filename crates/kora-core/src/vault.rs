@@ -210,50 +210,22 @@ pub fn create_note(
     embedder: &dyn Embedder,
     input: &NoteInput,
 ) -> KoraResult<NoteRecord> {
-    paths.ensure_dirs()?;
-    let prepared = prepare_input(input)?;
     for _ in 0..4 {
-        let id = new_doc_id();
-        let now = utc_now();
-        let rel_path = format!("notes/{id}.md");
-        let meta = NoteFrontMatter {
-            id: id.clone(),
-            title: prepared.title.clone(),
-            space: prepared.space.clone(),
-            tags: prepared.tags.clone(),
-            source: prepared.source.clone(),
-            created_at: now.clone(),
-            updated_at: now.clone(),
-        };
-        let markdown = render_note_markdown(&meta, &prepared.body);
-        let record = NoteRecord {
-            id,
-            title: prepared.title.clone(),
-            space: prepared.space.clone(),
-            kind: "note".to_string(),
-            rel_path,
-            tags: prepared.tags.clone(),
-            source: prepared.source.clone(),
-            content_hash: sha256_hex(markdown.as_bytes()),
-            char_count: prepared.body.chars().count() as i64,
-            created_at: now.clone(),
-            updated_at: now,
-        };
-        match write_new_document(
-            conn,
-            paths,
-            embedder,
-            &record,
-            markdown.as_bytes(),
-            &prepared.body,
-        ) {
-            Err(err) if err.is_constraint() => continue,
-            other => return other,
+        let prepared = prepare_create_note(paths, embedder, input)?;
+        match commit_prepared_insert(conn, &prepared) {
+            Ok(()) => return Ok(prepared.record),
+            Err(err) if err.is_constraint() => {
+                restore_prepared_file(&prepared);
+                continue;
+            }
+            Err(err) => {
+                restore_prepared_file(&prepared);
+                return Err(err);
+            }
         }
     }
     Err(KoraError::invalid("could not allocate a note id"))
 }
-
 pub fn update_note(
     conn: &Connection,
     paths: &KoraPaths,
@@ -263,80 +235,19 @@ pub fn update_note(
 ) -> KoraResult<NoteRecord> {
     let existing =
         fetch_record(conn, id)?.ok_or_else(|| KoraError::NotFound { id: id.to_string() })?;
-    let prepared = prepare_input(input)?;
-    let updated_at = utc_now();
-    let meta = NoteFrontMatter {
-        id: existing.id.clone(),
-        title: prepared.title.clone(),
-        space: prepared.space.clone(),
-        tags: prepared.tags.clone(),
-        source: prepared.source.clone(),
-        created_at: existing.created_at.clone(),
-        updated_at: updated_at.clone(),
-    };
-    let markdown = render_note_markdown(&meta, &prepared.body);
-    let content_hash = if existing.kind == "file" {
-        existing.content_hash.clone()
-    } else {
-        sha256_hex(markdown.as_bytes())
-    };
-    let record = NoteRecord {
-        id: existing.id.clone(),
-        title: prepared.title.clone(),
-        space: prepared.space.clone(),
-        kind: existing.kind.clone(),
-        rel_path: existing.rel_path.clone(),
-        tags: prepared.tags.clone(),
-        source: prepared.source.clone(),
-        content_hash,
-        char_count: prepared.body.chars().count() as i64,
-        created_at: existing.created_at,
-        updated_at,
-    };
-    let path = paths.resolve_child(&record.rel_path)?;
-    let previous = std::fs::read(&path).ok();
-    write_file(&path, markdown.as_bytes())?;
-    let planned = plan_chunks(embedder, &record.title, &prepared.body)?;
-    let committed = with_immediate_tx(conn, |tx| {
-        tx.execute(
-            "UPDATE documents
-             SET title = ?1, space = ?2, tags_json = ?3, source = ?4,
-                 content_hash = ?5, char_count = ?6, updated_at = ?7
-             WHERE id = ?8",
-            params![
-                record.title,
-                record.space,
-                tags_json(&record.tags),
-                record.source,
-                record.content_hash,
-                record.char_count,
-                record.updated_at,
-                record.id,
-            ],
-        )?;
-        apply_chunk_plan(tx, &record.id, &record.space, &planned)?;
-        Ok(())
-    });
-    if let Err(err) = committed {
-        if let Some(bytes) = previous {
-            let _ = std::fs::write(&path, bytes);
+    let prepared = prepare_update_note(paths, embedder, &existing, input)?;
+    match commit_prepared_update(conn, &prepared) {
+        Ok(()) => Ok(prepared.record),
+        Err(err) => {
+            restore_prepared_file(&prepared);
+            Err(err)
         }
-        return Err(err);
     }
-    Ok(record)
 }
 
 pub fn get_note(conn: &Connection, paths: &KoraPaths, id: &str) -> KoraResult<NoteDetail> {
     let meta = fetch_record(conn, id)?.ok_or_else(|| KoraError::NotFound { id: id.to_string() })?;
-    let path = paths.resolve_child(&meta.rel_path)?;
-    let raw = std::fs::read_to_string(&path).map_err(|source| KoraError::io(&path, source))?;
-    let (_, body) = parse_note_markdown(&raw)?;
-    let wikilinks = extract_wikilinks(&body);
-    Ok(NoteDetail {
-        meta,
-        body,
-        wikilinks,
-    })
+    load_note_detail(paths, meta)
 }
 
 pub fn list_notes(
@@ -398,74 +309,18 @@ pub fn ingest_file(
     space: &str,
     title_override: Option<&str>,
 ) -> KoraResult<NoteRecord> {
-    paths.ensure_dirs()?;
-    let space = clean_space(space)?;
-    let bytes = std::fs::read(src_path).map_err(|source| KoraError::io(src_path, source))?;
-    let hash = sha256_hex(&bytes);
-    if let Some(existing) = find_file_by_hash(conn, &hash)? {
+    let hashed = hash_ingest_file(src_path, space, title_override)?;
+    if let Some(existing) = find_file_by_hash(conn, &hashed.hash)? {
         return Ok(existing);
     }
-    let text = extract_ingested_text(src_path, &bytes)?;
-    let file_name = src_path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("file");
-    let safe = safe_filename(file_name);
-    let original_rel = format!("originals/{hash}_{safe}");
-    let original_path = paths.resolve_child(&original_rel)?;
-    if let Some(parent) = original_path.parent() {
-        std::fs::create_dir_all(parent).map_err(|source| KoraError::io(parent, source))?;
+    let prepared = prepare_ingest_file(paths, embedder, &hashed)?;
+    match commit_prepared_insert(conn, &prepared) {
+        Ok(()) => Ok(prepared.record),
+        Err(err) => {
+            restore_prepared_file(&prepared);
+            Err(err)
+        }
     }
-    if !original_path.exists() {
-        write_file(&original_path, &bytes)?;
-    }
-    let title = title_override
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(ToOwned::to_owned)
-        .unwrap_or_else(|| default_title(src_path));
-    let input = NoteInput {
-        title,
-        body: text,
-        space,
-        tags: Vec::new(),
-        source: "import".to_string(),
-    };
-    let prepared = prepare_input(&input)?;
-    let id = new_doc_id();
-    let now = utc_now();
-    let rel_path = format!("notes/{id}.md");
-    let meta = NoteFrontMatter {
-        id: id.clone(),
-        title: prepared.title.clone(),
-        space: prepared.space.clone(),
-        tags: prepared.tags.clone(),
-        source: prepared.source.clone(),
-        created_at: now.clone(),
-        updated_at: now.clone(),
-    };
-    let markdown = render_note_markdown(&meta, &prepared.body);
-    let record = NoteRecord {
-        id,
-        title: prepared.title,
-        space: prepared.space,
-        kind: "file".to_string(),
-        rel_path,
-        tags: prepared.tags,
-        source: prepared.source,
-        content_hash: hash,
-        char_count: prepared.body.chars().count() as i64,
-        created_at: now.clone(),
-        updated_at: now,
-    };
-    write_new_document(
-        conn,
-        paths,
-        embedder,
-        &record,
-        markdown.as_bytes(),
-        &prepared.body,
-    )
 }
 
 /// Recursively ingest Markdown, text, and PDF files from an Obsidian vault or folder.
@@ -704,6 +559,354 @@ pub(crate) fn commit_prepared_import(
     })
 }
 
+/// File + embedding work for a new Markdown note. SQLite is not touched.
+pub(crate) struct PreparedDocument {
+    pub record: NoteRecord,
+    pub body: String,
+    pub note_path: PathBuf,
+    plan: ChunkPlan,
+    previous_bytes: Option<Vec<u8>>,
+}
+
+pub(crate) fn prepare_create_note(
+    paths: &KoraPaths,
+    embedder: &dyn Embedder,
+    input: &NoteInput,
+) -> KoraResult<PreparedDocument> {
+    paths.ensure_dirs()?;
+    let prepared = prepare_input(input)?;
+    let id = new_doc_id();
+    let now = utc_now();
+    let rel_path = format!("notes/{id}.md");
+    let meta = NoteFrontMatter {
+        id: id.clone(),
+        title: prepared.title.clone(),
+        space: prepared.space.clone(),
+        tags: prepared.tags.clone(),
+        source: prepared.source.clone(),
+        created_at: now.clone(),
+        updated_at: now.clone(),
+    };
+    let markdown = render_note_markdown(&meta, &prepared.body);
+    let record = NoteRecord {
+        id,
+        title: prepared.title,
+        space: prepared.space,
+        kind: "note".to_string(),
+        rel_path,
+        tags: prepared.tags,
+        source: prepared.source,
+        content_hash: sha256_hex(markdown.as_bytes()),
+        char_count: prepared.body.chars().count() as i64,
+        created_at: now.clone(),
+        updated_at: now,
+    };
+    write_document_file(
+        paths,
+        embedder,
+        record,
+        markdown.as_bytes(),
+        prepared.body,
+        None,
+    )
+}
+
+pub(crate) fn prepare_update_note(
+    paths: &KoraPaths,
+    embedder: &dyn Embedder,
+    existing: &NoteRecord,
+    input: &NoteInput,
+) -> KoraResult<PreparedDocument> {
+    let prepared = prepare_input(input)?;
+    let updated_at = utc_now();
+    let meta = NoteFrontMatter {
+        id: existing.id.clone(),
+        title: prepared.title.clone(),
+        space: prepared.space.clone(),
+        tags: prepared.tags.clone(),
+        source: prepared.source.clone(),
+        created_at: existing.created_at.clone(),
+        updated_at: updated_at.clone(),
+    };
+    let markdown = render_note_markdown(&meta, &prepared.body);
+    let content_hash = if existing.kind == "file" {
+        existing.content_hash.clone()
+    } else {
+        sha256_hex(markdown.as_bytes())
+    };
+    let record = NoteRecord {
+        id: existing.id.clone(),
+        title: prepared.title,
+        space: prepared.space,
+        kind: existing.kind.clone(),
+        rel_path: existing.rel_path.clone(),
+        tags: prepared.tags,
+        source: prepared.source,
+        content_hash,
+        char_count: prepared.body.chars().count() as i64,
+        created_at: existing.created_at.clone(),
+        updated_at,
+    };
+    let path = paths.resolve_child(&record.rel_path)?;
+    let previous = std::fs::read(&path).ok();
+    write_document_file(
+        paths,
+        embedder,
+        record,
+        markdown.as_bytes(),
+        prepared.body,
+        previous,
+    )
+}
+
+pub(crate) struct HashedIngest {
+    pub hash: String,
+    pub bytes: Vec<u8>,
+    pub src_path: PathBuf,
+    pub space: String,
+    pub title_override: Option<String>,
+}
+
+pub(crate) fn hash_ingest_file(
+    src_path: &Path,
+    space: &str,
+    title_override: Option<&str>,
+) -> KoraResult<HashedIngest> {
+    let space = clean_space(space)?;
+    let bytes = std::fs::read(src_path).map_err(|source| KoraError::io(src_path, source))?;
+    Ok(HashedIngest {
+        hash: sha256_hex(&bytes),
+        bytes,
+        src_path: src_path.to_path_buf(),
+        space,
+        title_override: title_override
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(ToOwned::to_owned),
+    })
+}
+
+pub(crate) fn prepare_ingest_file(
+    paths: &KoraPaths,
+    embedder: &dyn Embedder,
+    hashed: &HashedIngest,
+) -> KoraResult<PreparedDocument> {
+    paths.ensure_dirs()?;
+    let text = extract_ingested_text(&hashed.src_path, &hashed.bytes)?;
+    let file_name = hashed
+        .src_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("file");
+    let safe = safe_filename(file_name);
+    let original_rel = format!("originals/{}_{safe}", hashed.hash);
+    let original_path = paths.resolve_child(&original_rel)?;
+    if let Some(parent) = original_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|source| KoraError::io(parent, source))?;
+    }
+    if !original_path.exists() {
+        write_file(&original_path, &hashed.bytes)?;
+    }
+    let title = hashed
+        .title_override
+        .clone()
+        .unwrap_or_else(|| default_title(&hashed.src_path));
+    let input = NoteInput {
+        title,
+        body: text,
+        space: hashed.space.clone(),
+        tags: Vec::new(),
+        source: "import".to_string(),
+    };
+    let prepared = prepare_input(&input)?;
+    let id = new_doc_id();
+    let timestamp = utc_now();
+    let rel_path = format!("notes/{id}.md");
+    let meta = NoteFrontMatter {
+        id: id.clone(),
+        title: prepared.title.clone(),
+        space: prepared.space.clone(),
+        tags: prepared.tags.clone(),
+        source: prepared.source.clone(),
+        created_at: timestamp.clone(),
+        updated_at: timestamp.clone(),
+    };
+    let markdown = render_note_markdown(&meta, &prepared.body);
+    let record = NoteRecord {
+        id,
+        title: prepared.title,
+        space: prepared.space,
+        kind: "file".to_string(),
+        rel_path,
+        tags: prepared.tags,
+        source: prepared.source,
+        content_hash: hashed.hash.clone(),
+        char_count: prepared.body.chars().count() as i64,
+        created_at: timestamp.clone(),
+        updated_at: timestamp,
+    };
+    write_document_file(
+        paths,
+        embedder,
+        record,
+        markdown.as_bytes(),
+        prepared.body,
+        None,
+    )
+}
+
+pub(crate) fn commit_prepared_insert(
+    conn: &Connection,
+    prepared: &PreparedDocument,
+) -> KoraResult<()> {
+    with_immediate_tx(conn, |tx| {
+        insert_document(tx, &prepared.record)?;
+        apply_chunk_plan(
+            tx,
+            &prepared.record.id,
+            &prepared.record.space,
+            &prepared.plan,
+        )?;
+        Ok(())
+    })
+}
+
+pub(crate) fn commit_prepared_update(
+    conn: &Connection,
+    prepared: &PreparedDocument,
+) -> KoraResult<()> {
+    with_immediate_tx(conn, |tx| {
+        tx.execute(
+            "UPDATE documents
+             SET title = ?1, space = ?2, tags_json = ?3, source = ?4,
+                 content_hash = ?5, char_count = ?6, updated_at = ?7
+             WHERE id = ?8",
+            params![
+                prepared.record.title,
+                prepared.record.space,
+                tags_json(&prepared.record.tags),
+                prepared.record.source,
+                prepared.record.content_hash,
+                prepared.record.char_count,
+                prepared.record.updated_at,
+                prepared.record.id,
+            ],
+        )?;
+        apply_chunk_plan(
+            tx,
+            &prepared.record.id,
+            &prepared.record.space,
+            &prepared.plan,
+        )?;
+        Ok(())
+    })
+}
+
+pub(crate) fn restore_prepared_file(prepared: &PreparedDocument) {
+    if let Some(bytes) = &prepared.previous_bytes {
+        let _ = std::fs::write(&prepared.note_path, bytes);
+    } else {
+        let _ = std::fs::remove_file(&prepared.note_path);
+    }
+}
+
+pub(crate) fn fetch_record(conn: &Connection, id: &str) -> KoraResult<Option<NoteRecord>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, title, space, kind, rel_path, tags_json, source, content_hash,
+                char_count, created_at, updated_at
+         FROM documents WHERE id = ?1",
+    )?;
+    let mut rows = stmt.query(params![id])?;
+    if let Some(row) = rows.next()? {
+        Ok(Some(map_record(row)?))
+    } else {
+        Ok(None)
+    }
+}
+
+pub(crate) fn find_file_by_hash(conn: &Connection, hash: &str) -> KoraResult<Option<NoteRecord>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, title, space, kind, rel_path, tags_json, source, content_hash,
+                char_count, created_at, updated_at
+         FROM documents
+         WHERE content_hash = ?1 AND kind = 'file'
+         LIMIT 1",
+    )?;
+    let mut rows = stmt.query(params![hash])?;
+    if let Some(row) = rows.next()? {
+        Ok(Some(map_record(row)?))
+    } else {
+        Ok(None)
+    }
+}
+
+pub(crate) fn load_note_detail(paths: &KoraPaths, meta: NoteRecord) -> KoraResult<NoteDetail> {
+    let path = paths.resolve_child(&meta.rel_path)?;
+    let raw = std::fs::read_to_string(&path).map_err(|source| KoraError::io(&path, source))?;
+    let (_, body) = parse_note_markdown(&raw)?;
+    let wikilinks = extract_wikilinks(&body);
+    Ok(NoteDetail {
+        meta,
+        body,
+        wikilinks,
+    })
+}
+
+pub(crate) fn plan_document_reindex(
+    paths: &KoraPaths,
+    embedder: &dyn Embedder,
+    record: &NoteRecord,
+) -> KoraResult<(String, ChunkPlan)> {
+    let path = paths.resolve_child(&record.rel_path)?;
+    let raw = std::fs::read_to_string(&path).map_err(|source| KoraError::io(&path, source))?;
+    let (_, body) = parse_note_markdown(&raw)?;
+    let plan = plan_chunks(embedder, &record.title, &body)?;
+    Ok((body, plan))
+}
+
+pub(crate) fn commit_chunk_plan(
+    conn: &Connection,
+    record: &NoteRecord,
+    plan: &ChunkPlan,
+) -> KoraResult<()> {
+    with_immediate_tx(conn, |tx| {
+        apply_chunk_plan(tx, &record.id, &record.space, plan)
+    })
+}
+
+fn write_document_file(
+    paths: &KoraPaths,
+    embedder: &dyn Embedder,
+    record: NoteRecord,
+    file_bytes: &[u8],
+    body: String,
+    previous_bytes: Option<Vec<u8>>,
+) -> KoraResult<PreparedDocument> {
+    let note_path = paths.resolve_child(&record.rel_path)?;
+    if let Some(parent) = note_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|source| KoraError::io(parent, source))?;
+    }
+    write_file(&note_path, file_bytes)?;
+    let plan = match plan_chunks(embedder, &record.title, &body) {
+        Ok(plan) => plan,
+        Err(err) => {
+            if let Some(bytes) = &previous_bytes {
+                let _ = std::fs::write(&note_path, bytes);
+            } else {
+                let _ = std::fs::remove_file(&note_path);
+            }
+            return Err(err);
+        }
+    };
+    Ok(PreparedDocument {
+        record,
+        body,
+        note_path,
+        plan,
+        previous_bytes,
+    })
+}
+
 /// Rebuild FTS rows and vectors for one document from its file on disk.
 pub fn reindex_document(
     conn: &Connection,
@@ -714,13 +917,8 @@ pub fn reindex_document(
     let record = fetch_record(conn, doc_id)?.ok_or_else(|| KoraError::NotFound {
         id: doc_id.to_string(),
     })?;
-    let path = paths.resolve_child(&record.rel_path)?;
-    let raw = std::fs::read_to_string(&path).map_err(|source| KoraError::io(&path, source))?;
-    let (_, body) = parse_note_markdown(&raw)?;
-    let planned = plan_chunks(embedder, &record.title, &body)?;
-    with_immediate_tx(conn, |tx| {
-        apply_chunk_plan(tx, &record.id, &record.space, &planned)
-    })
+    let (_body, planned) = plan_document_reindex(paths, embedder, &record)?;
+    commit_chunk_plan(conn, &record, &planned)
 }
 
 fn write_new_document(
@@ -781,7 +979,7 @@ struct PlannedChunk {
     vector: Vec<u8>,
 }
 
-struct ChunkPlan {
+pub(crate) struct ChunkPlan {
     title_tokens: String,
     dim: i64,
     model: String,
@@ -798,10 +996,20 @@ fn plan_chunks(embedder: &dyn Embedder, title: &str, body: &str) -> KoraResult<C
             end_byte: 0,
         });
     }
+    let embed_texts: Vec<String> = drafts
+        .iter()
+        .map(|draft| embed_text(title, draft))
+        .collect();
+    let embed_refs: Vec<&str> = embed_texts.iter().map(String::as_str).collect();
+    let vectors = embedder.embed_batch(&embed_refs);
+    if vectors.len() != drafts.len() {
+        return Err(KoraError::invalid(
+            "embedder returned a batch size that does not match the chunk count",
+        ));
+    }
     let mut chunks = Vec::with_capacity(drafts.len());
-    for draft in drafts {
+    for (draft, embedded) in drafts.into_iter().zip(vectors) {
         let search_tokens = tokenize_for_fts(&format!("{}\n{}", draft.heading, draft.text));
-        let embedded = embedder.embed(&embed_text(title, &draft));
         let vector = if embedded.is_empty() {
             Vec::new()
         } else if embedded.len() != embedder.dim() {
@@ -881,20 +1089,6 @@ fn embed_text(title: &str, draft: &ChunkDraft) -> String {
     }
 }
 
-fn fetch_record(conn: &Connection, id: &str) -> KoraResult<Option<NoteRecord>> {
-    let mut stmt = conn.prepare(
-        "SELECT id, title, space, kind, rel_path, tags_json, source, content_hash,
-                char_count, created_at, updated_at
-         FROM documents WHERE id = ?1",
-    )?;
-    let mut rows = stmt.query(params![id])?;
-    if let Some(row) = rows.next()? {
-        Ok(Some(map_record(row)?))
-    } else {
-        Ok(None)
-    }
-}
-
 fn find_by_hash_and_space(
     conn: &Connection,
     hash: &str,
@@ -908,22 +1102,6 @@ fn find_by_hash_and_space(
          LIMIT 1",
     )?;
     let mut rows = stmt.query(params![hash, space])?;
-    if let Some(row) = rows.next()? {
-        Ok(Some(map_record(row)?))
-    } else {
-        Ok(None)
-    }
-}
-
-fn find_file_by_hash(conn: &Connection, hash: &str) -> KoraResult<Option<NoteRecord>> {
-    let mut stmt = conn.prepare(
-        "SELECT id, title, space, kind, rel_path, tags_json, source, content_hash,
-                char_count, created_at, updated_at
-         FROM documents
-         WHERE content_hash = ?1 AND kind = 'file'
-         LIMIT 1",
-    )?;
-    let mut rows = stmt.query(params![hash])?;
     if let Some(row) = rows.next()? {
         Ok(Some(map_record(row)?))
     } else {

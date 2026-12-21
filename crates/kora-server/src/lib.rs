@@ -14,13 +14,13 @@ use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::extract::{DefaultBodyLimit, Multipart};
-use axum::http::StatusCode;
+use axum::http::{HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use axum::Router;
 use kora_core::{KoraEngine, KoraError};
 use serde_json::json;
-use tower_http::cors::CorsLayer;
+use tower_http::cors::{AllowHeaders, AllowOrigin, CorsLayer};
 
 /// HTTP API version reported by `GET /health`.
 pub const SERVER_VERSION: &str = "0.6.0";
@@ -73,6 +73,8 @@ pub struct ServerConfig {
     pub port: u16,
     /// whisper-cs-asr base URL. Env `ASR_SERVER_URL`, default `http://127.0.0.1:8000`.
     pub asr_server_url: String,
+    /// Allow `clip_url` to fetch loopback hosts. Production stays `false`; tests may enable it.
+    pub allow_loopback_clips: bool,
 }
 
 impl ServerConfig {
@@ -85,6 +87,7 @@ impl ServerConfig {
                 .and_then(|value| value.trim().parse().ok())
                 .unwrap_or(7788),
             asr_server_url: env_string("ASR_SERVER_URL", "http://127.0.0.1:8000"),
+            allow_loopback_clips: false,
         }
     }
 }
@@ -93,9 +96,9 @@ impl ServerConfig {
 #[derive(Clone)]
 pub(crate) struct AppState {
     pub(crate) engine: Arc<KoraEngine>,
-    #[allow(dead_code)]
     pub(crate) config: ServerConfig,
-    pub(crate) http: reqwest::Client,
+    pub(crate) local_http: reqwest::Client,
+    pub(crate) external_http: reqwest::Client,
     pub(crate) asr_url: AsrUrlHandle,
     pub(crate) kora_home: PathBuf,
 }
@@ -123,18 +126,39 @@ pub fn build_router_with_existing_asr_handle(
     asr_url: AsrUrlHandle,
 ) -> Router {
     let kora_home = engine.kora_home().to_path_buf();
-    let http = reqwest::Client::builder()
+    let user_agent = format!("kora-server/{SERVER_VERSION}");
+    let local_http = reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(3))
         .timeout(std::time::Duration::from_secs(120))
         .no_proxy()
-        .user_agent(format!("kora-server/{SERVER_VERSION}"))
+        .user_agent(user_agent.clone())
         .build()
-        .expect("reqwest client");
+        .expect("local reqwest client");
+    let allow_loopback_clips = config.allow_loopback_clips;
+    let external_http = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::custom(move |attempt| {
+            if attempt.previous().len() >= 5 {
+                return attempt.stop();
+            }
+            match clipper::assert_url_target_allowed(attempt.url(), allow_loopback_clips) {
+                Ok(()) => attempt.follow(),
+                Err(err) => attempt.error(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    err,
+                )),
+            }
+        }))
+        .user_agent(user_agent)
+        .build()
+        .expect("external reqwest client");
     let engine_for_reindex = Arc::clone(&engine);
     let state = AppState {
         engine,
         config,
-        http,
+        local_http,
+        external_http,
         asr_url,
         kora_home,
     };
@@ -143,7 +167,7 @@ pub fn build_router_with_existing_asr_handle(
         .merge(asr_bridge::router())
         .fallback(routes::not_found)
         .layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES))
-        .layer(CorsLayer::permissive())
+        .layer(cors_layer())
         .with_state(state);
     engine_for_reindex.spawn_background_reindex();
     router
@@ -166,6 +190,54 @@ pub async fn serve(engine: Arc<KoraEngine>, config: ServerConfig) -> anyhow::Res
         })
         .await?;
     Ok(())
+}
+
+fn cors_layer() -> CorsLayer {
+    CorsLayer::new()
+        .allow_origin(AllowOrigin::predicate(|origin: &HeaderValue, _request| {
+            origin.to_str().is_ok_and(is_allowed_browser_origin)
+        }))
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::DELETE,
+            Method::PATCH,
+            Method::OPTIONS,
+            Method::HEAD,
+        ])
+        .allow_headers(AllowHeaders::mirror_request())
+}
+
+pub(crate) fn is_allowed_browser_origin(origin: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(origin) else {
+        return false;
+    };
+    if !matches!(url.scheme(), "http" | "https" | "tauri") {
+        return false;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let host = host.trim_matches(|ch| ch == '[' || ch == ']');
+    if matches!(host, "localhost" | "tauri.localhost") {
+        return true;
+    }
+    host.parse::<std::net::IpAddr>()
+        .ok()
+        .is_some_and(|ip| ip.is_loopback())
+}
+
+pub(crate) async fn block<T>(
+    job: impl FnOnce() -> Result<T, KoraError> + Send + 'static,
+) -> Result<T, ApiError>
+where
+    T: Send + 'static,
+{
+    match tokio::task::spawn_blocking(job).await {
+        Ok(result) => result.map_err(ApiError::from),
+        Err(err) => Err(ApiError::internal(format!("engine task failed: {err}"))),
+    }
 }
 
 #[derive(Debug)]
@@ -495,6 +567,21 @@ mod tests {
         let config = ServerConfig::from_env();
         assert!(!config.host.is_empty());
         assert!(!config.asr_server_url.is_empty());
+        assert!(!config.allow_loopback_clips);
+    }
+
+    #[test]
+    fn cors_origin_allowlist_covers_tauri_and_loopback_only() {
+        assert!(is_allowed_browser_origin("tauri://localhost"));
+        assert!(is_allowed_browser_origin("http://tauri.localhost"));
+        assert!(is_allowed_browser_origin("https://tauri.localhost"));
+        assert!(is_allowed_browser_origin("http://localhost"));
+        assert!(is_allowed_browser_origin("http://localhost:1420"));
+        assert!(is_allowed_browser_origin("https://127.0.0.1:7788"));
+        assert!(is_allowed_browser_origin("http://[::1]:7788"));
+        assert!(!is_allowed_browser_origin("https://evil.example"));
+        assert!(!is_allowed_browser_origin("https://example.com"));
+        assert!(!is_allowed_browser_origin("http://192.168.1.10"));
     }
 
     #[test]

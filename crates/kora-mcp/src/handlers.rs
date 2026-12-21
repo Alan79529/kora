@@ -60,7 +60,7 @@ impl McpServer {
     ///
     /// Returns an error when the vault directory or SQLite index cannot be opened.
     pub fn open(kora_home: Option<&Path>) -> anyhow::Result<Self> {
-        let engine = KoraEngine::open_auto(kora_home).map_err(|err| anyhow::anyhow!(err))?;
+        let engine = KoraEngine::open_auto_lazy(kora_home).map_err(|err| anyhow::anyhow!(err))?;
         Ok(Self { engine })
     }
 

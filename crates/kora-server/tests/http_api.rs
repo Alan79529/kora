@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
 use axum::extract::{Multipart, State};
-use axum::http::{Request, StatusCode};
+use axum::http::{header, HeaderMap, Request, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use http_body_util::BodyExt;
@@ -39,6 +39,10 @@ struct Captured {
 }
 
 fn harness(asr_server_url: &str) -> Harness {
+    harness_with(asr_server_url, false)
+}
+
+fn harness_with(asr_server_url: &str, allow_loopback_clips: bool) -> Harness {
     let home = TempDir::new().expect("temp home");
     let engine = Arc::new(
         KoraEngine::open(Some(home.path()), Box::new(LocalBilingualEmbedder)).expect("engine"),
@@ -49,6 +53,7 @@ fn harness(asr_server_url: &str) -> Harness {
             host: "127.0.0.1".to_string(),
             port: 7788,
             asr_server_url: asr_server_url.to_string(),
+            allow_loopback_clips,
         },
     );
     Harness { app, home }
@@ -112,8 +117,14 @@ async fn mock_feedback(
 }
 
 async fn send(app: &Router, request: Request<Body>) -> (StatusCode, Value) {
+    let (status, _headers, value) = send_full(app, request).await;
+    (status, value)
+}
+
+async fn send_full(app: &Router, request: Request<Body>) -> (StatusCode, HeaderMap, Value) {
     let response = app.clone().oneshot(request).await.expect("oneshot");
     let status = response.status();
+    let headers = response.headers().clone();
     let bytes = response
         .into_body()
         .collect()
@@ -126,7 +137,7 @@ async fn send(app: &Router, request: Request<Body>) -> (StatusCode, Value) {
         serde_json::from_slice(&bytes)
             .unwrap_or_else(|_| json!({"_raw": String::from_utf8_lossy(&bytes)}))
     };
-    (status, value)
+    (status, headers, value)
 }
 
 async fn get_json(app: &Router, uri: &str) -> (StatusCode, Value) {
@@ -932,6 +943,7 @@ async fn asr_config_rebuild_graph_and_note_snapshot() {
             host: "127.0.0.1".to_string(),
             port: 7788,
             asr_server_url: "http://127.0.0.1:9".to_string(),
+            allow_loopback_clips: false,
         },
     );
 
@@ -984,6 +996,7 @@ async fn asr_config_rebuild_graph_and_note_snapshot() {
                 host: "127.0.0.1".to_string(),
                 port: 7788,
                 asr_server_url: "http://127.0.0.1:9".to_string(),
+                allow_loopback_clips: false,
             },
         );
         let (status, health) = get_json(&reloaded, "/health").await;
@@ -1072,7 +1085,7 @@ async fn spawn_mock_html() -> String {
 #[tokio::test]
 async fn clip_url_strips_chrome_and_note_is_searchable() {
     let html_base = spawn_mock_html().await;
-    let harness = harness("http://127.0.0.1:9");
+    let harness = harness_with("http://127.0.0.1:9", true);
     let app = &harness.app;
     let url = format!("{html_base}/paper");
 
@@ -1185,4 +1198,84 @@ async fn embeddings_reindex_rewrites_vectors() {
     );
     assert_eq!(report["dim"], 384);
     assert_eq!(report["embedder_model"], "local-bilingual-hash-384");
+}
+
+#[tokio::test]
+async fn cors_allowlist_echoes_local_origins_and_hides_foreign() {
+    let harness = harness("http://127.0.0.1:9");
+    let app = &harness.app;
+
+    let (status, headers, _) = send_full(
+        app,
+        Request::builder()
+            .uri("/health")
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(headers.get(header::ACCESS_CONTROL_ALLOW_ORIGIN).is_none());
+
+    for origin in [
+        "tauri://localhost",
+        "http://tauri.localhost",
+        "https://tauri.localhost",
+        "http://localhost:1420",
+        "http://127.0.0.1:7788",
+    ] {
+        let (status, headers, _) = send_full(
+            app,
+            Request::builder()
+                .uri("/health")
+                .header("origin", origin)
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{origin}");
+        assert_eq!(
+            headers
+                .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .and_then(|value| value.to_str().ok()),
+            Some(origin),
+            "{origin}"
+        );
+    }
+
+    let (status, headers, _) = send_full(
+        app,
+        Request::builder()
+            .uri("/health")
+            .header("origin", "https://evil.example")
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_ne!(
+        headers
+            .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .and_then(|value| value.to_str().ok()),
+        Some("https://evil.example")
+    );
+}
+
+#[tokio::test]
+async fn clip_url_rejects_ssrf_targets() {
+    let harness = harness("http://127.0.0.1:9");
+    let app = &harness.app;
+    for url in [
+        "http://127.0.0.1:1/",
+        "http://localhost/",
+        "http://169.254.169.254/",
+        "http://10.0.0.1/",
+        "http://192.168.1.1/",
+        "http://[::1]/",
+        "http://100.64.0.1/",
+    ] {
+        let (status, body) =
+            send_json(app, "POST", "/v1/notes/clip-url", json!({ "url": url })).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{url} {body}");
+        assert_eq!(body["code"], "bad_request", "{url} {body}");
+    }
 }
