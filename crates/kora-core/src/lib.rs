@@ -39,7 +39,8 @@ pub use memory::{
 #[cfg(feature = "onnx")]
 pub use onnx_embedder::OnnxEmbedder;
 pub use onnx_embedder::{
-    auto_embedder, OnnxModelConfig, WordPieceTokenizer, DEFAULT_ONNX_DIM, DEFAULT_ONNX_MAX_SEQ_LEN,
+    auto_embedder, lazy_auto_embedder, OnnxModelConfig, WordPieceTokenizer, DEFAULT_ONNX_DIM,
+    DEFAULT_ONNX_MAX_SEQ_LEN,
 };
 pub use paths::KoraPaths;
 pub use rusqlite::Connection;

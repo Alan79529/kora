@@ -111,8 +111,15 @@ impl OnnxModelConfig {
                 self.max_seq_len
             )));
         }
-        let tokenizer = WordPieceTokenizer::load(&self.vocab_path)?;
-        if tokenizer.is_empty() {
+        if !self.vocab_path.is_file() {
+            return Err(KoraError::invalid(format!(
+                "onnx vocab missing: {}",
+                self.vocab_path.display()
+            )));
+        }
+        let vocab_meta = std::fs::metadata(&self.vocab_path)
+            .map_err(|source| KoraError::io(&self.vocab_path, source))?;
+        if vocab_meta.len() == 0 {
             return Err(KoraError::invalid("onnx vocab is empty"));
         }
         Ok(())
@@ -125,6 +132,8 @@ pub struct WordPieceTokenizer {
     vocab: HashMap<String, i32>,
     unk_token: String,
     max_input_chars: usize,
+    /// True when every ASCII-alphabetic vocab piece is lowercase (BERT / BGE uncased).
+    uncased: bool,
 }
 
 impl WordPieceTokenizer {
@@ -220,10 +229,12 @@ impl WordPieceTokenizer {
                 .map_err(|_| KoraError::invalid("wordpiece vocab exceeds i32"))?;
             vocab.insert("[UNK]".to_string(), id);
         }
+        let uncased = vocab_is_uncased(&vocab);
         Ok(Self {
             vocab,
             unk_token: "[UNK]".to_string(),
             max_input_chars: 200,
+            uncased,
         })
     }
 
@@ -250,11 +261,16 @@ impl WordPieceTokenizer {
             .unwrap_or_else(|| self.vocab.get(&self.unk_token).copied().unwrap_or(0))
     }
 
+    #[must_use]
+    pub fn is_uncased(&self) -> bool {
+        self.uncased
+    }
+
     /// WordPiece tokens for `text` (no special `[CLS]` / `[SEP]` wrappers).
     #[must_use]
     pub fn encode(&self, text: &str) -> Vec<String> {
         let mut tokens = Vec::new();
-        for piece in basic_tokens(text) {
+        for piece in basic_tokens(text, self.uncased) {
             tokens.extend(self.wordpiece(&piece));
         }
         tokens
@@ -289,6 +305,30 @@ impl WordPieceTokenizer {
         if word.chars().count() > self.max_input_chars {
             return vec![self.unk_token.clone()];
         }
+        if is_special_wordpiece_token(word) {
+            return if self.vocab.contains_key(word) {
+                vec![word.to_string()]
+            } else {
+                vec![self.unk_token.clone()]
+            };
+        }
+        if self.vocab.contains_key(word) {
+            return vec![word.to_string()];
+        }
+        let lowered = ascii_lower_preserve(word);
+        if lowered != word {
+            let pieces = self.wordpiece_greedy(&lowered);
+            if !pieces.is_empty() && pieces.iter().all(|token| token != &self.unk_token) {
+                return pieces;
+            }
+            if self.vocab.contains_key(&lowered) {
+                return vec![lowered];
+            }
+        }
+        self.wordpiece_greedy(word)
+    }
+
+    fn wordpiece_greedy(&self, word: &str) -> Vec<String> {
         if self.vocab.contains_key(word) {
             return vec![word.to_string()];
         }
@@ -306,8 +346,8 @@ impl WordPieceTokenizer {
                 if start > 0 {
                     substr = format!("##{substr}");
                 }
-                if self.vocab.contains_key(&substr) {
-                    cur = Some(substr);
+                if self.vocab_has(&substr) {
+                    cur = Some(self.canonicalize_piece(substr));
                     break;
                 }
                 end -= 1;
@@ -321,6 +361,29 @@ impl WordPieceTokenizer {
             }
         }
         tokens
+    }
+
+    fn vocab_has(&self, token: &str) -> bool {
+        if self.vocab.contains_key(token) {
+            return true;
+        }
+        if is_special_wordpiece_token(token) {
+            return false;
+        }
+        let lowered = ascii_lower_preserve(token);
+        lowered != token && self.vocab.contains_key(&lowered)
+    }
+
+    fn canonicalize_piece(&self, token: String) -> String {
+        if self.vocab.contains_key(&token) {
+            return token;
+        }
+        let lowered = ascii_lower_preserve(&token);
+        if self.vocab.contains_key(&lowered) {
+            lowered
+        } else {
+            token
+        }
     }
 }
 
@@ -379,6 +442,80 @@ pub fn auto_embedder(paths: &KoraPaths) -> Box<dyn Embedder> {
     match try_onnx_embedder(paths) {
         Some(embedder) => embedder,
         None => Box::new(LocalBilingualEmbedder),
+    }
+}
+
+/// Detect a local ONNX embedder without loading `onnxruntime` or the session.
+///
+/// [`Embedder::embed`] / [`Embedder::embed_batch`] load the runtime on first use
+/// so MCP tools such as `kora_briefing` stay cheap. Missing or invalid model
+/// files still fall back to [`LocalBilingualEmbedder`] immediately.
+#[must_use]
+pub fn lazy_auto_embedder(paths: &KoraPaths) -> Box<dyn Embedder> {
+    match OnnxModelConfig::detect(paths) {
+        Some(config) if config.validate().is_ok() => Box::new(LazyOnnxEmbedder::pending(config)),
+        _ => Box::new(LocalBilingualEmbedder),
+    }
+}
+
+/// Defers `onnxruntime` session load until the first neural embed call.
+struct LazyOnnxEmbedder {
+    pending_name: String,
+    pending_dim: usize,
+    pending_neural: bool,
+    config: OnnxModelConfig,
+    inner: std::sync::OnceLock<Box<dyn Embedder>>,
+}
+
+impl LazyOnnxEmbedder {
+    fn pending(config: OnnxModelConfig) -> Self {
+        Self {
+            pending_name: config.model_name.clone(),
+            pending_dim: config.dim,
+            pending_neural: true,
+            config,
+            inner: std::sync::OnceLock::new(),
+        }
+    }
+
+    fn resolve(&self) -> &dyn Embedder {
+        self.inner
+            .get_or_init(|| match load_onnx_embedder(self.config.clone()) {
+                Some(embedder) => embedder,
+                None => Box::new(LocalBilingualEmbedder),
+            })
+            .as_ref()
+    }
+}
+
+impl Embedder for LazyOnnxEmbedder {
+    fn model_name(&self) -> &str {
+        self.inner
+            .get()
+            .map(|embedder| embedder.model_name())
+            .unwrap_or(&self.pending_name)
+    }
+
+    fn dim(&self) -> usize {
+        self.inner
+            .get()
+            .map(|embedder| embedder.dim())
+            .unwrap_or(self.pending_dim)
+    }
+
+    fn embed(&self, text: &str) -> Vec<f32> {
+        self.resolve().embed(text)
+    }
+
+    fn embed_batch(&self, texts: &[&str]) -> Vec<Vec<f32>> {
+        self.resolve().embed_batch(texts)
+    }
+
+    fn is_neural(&self) -> bool {
+        self.inner
+            .get()
+            .map(|embedder| embedder.is_neural())
+            .unwrap_or(self.pending_neural)
     }
 }
 
@@ -690,26 +827,66 @@ fn json_string(value: &serde_json::Value, keys: &[&str]) -> Option<String> {
     None
 }
 
-fn basic_tokens(text: &str) -> Vec<String> {
+fn vocab_is_uncased(vocab: &HashMap<String, i32>) -> bool {
+    let mut saw_ascii = false;
+    for token in vocab.keys() {
+        if is_special_wordpiece_token(token) {
+            continue;
+        }
+        let core = token.strip_prefix("##").unwrap_or(token);
+        if !core.chars().any(|ch| ch.is_ascii_alphabetic()) {
+            continue;
+        }
+        saw_ascii = true;
+        if core.chars().any(|ch| ch.is_ascii_uppercase()) {
+            return false;
+        }
+    }
+    saw_ascii
+}
+
+fn is_special_wordpiece_token(token: &str) -> bool {
+    token.starts_with('[') && token.ends_with(']') && token.len() >= 3
+}
+
+fn ascii_lower_preserve(text: &str) -> String {
+    text.chars()
+        .map(|ch| {
+            if ch.is_ascii_uppercase() {
+                ch.to_ascii_lowercase()
+            } else {
+                ch
+            }
+        })
+        .collect()
+}
+
+fn basic_tokens(text: &str, uncased: bool) -> Vec<String> {
     let mut tokens = Vec::new();
     let mut current = String::new();
     for ch in text.chars() {
         if ch.is_whitespace() {
-            flush_basic(&mut current, &mut tokens);
+            flush_basic(&mut current, &mut tokens, uncased);
         } else if is_cjk_han(ch) || is_wordpiece_punct(ch) {
-            flush_basic(&mut current, &mut tokens);
+            flush_basic(&mut current, &mut tokens, uncased);
             tokens.push(ch.to_string());
         } else {
             current.push(ch);
         }
     }
-    flush_basic(&mut current, &mut tokens);
+    flush_basic(&mut current, &mut tokens, uncased);
     tokens
 }
 
-fn flush_basic(current: &mut String, tokens: &mut Vec<String>) {
-    if !current.is_empty() {
-        tokens.push(std::mem::take(current));
+fn flush_basic(current: &mut String, tokens: &mut Vec<String>, uncased: bool) {
+    if current.is_empty() {
+        return;
+    }
+    let token = std::mem::take(current);
+    if uncased && !is_special_wordpiece_token(&token) {
+        tokens.push(ascii_lower_preserve(&token));
+    } else {
+        tokens.push(token);
     }
 }
 
@@ -842,5 +1019,88 @@ mod tests {
         let tokenizer = WordPieceTokenizer::from_tokenizer_json(&path).unwrap();
         assert_eq!(tokenizer.encode("hello world"), vec!["hello", "world"]);
         assert_eq!(tokenizer.id("hello"), 1);
+    }
+
+    fn uncased_bge_vocab() -> &'static str {
+        "[PAD]\n[UNK]\n[CLS]\n[SEP]\n[MASK]\nmappo\nsqlite\nuav\ncursor\nrust\nhello\nworld\nun\n##aff\n##able\n无\n人\n机\n"
+    }
+
+    #[test]
+    fn uncased_wordpiece_keeps_acronyms_and_mixed_cjk_out_of_unk() {
+        let tokenizer = WordPieceTokenizer::from_vocab_lines(uncased_bge_vocab().lines()).unwrap();
+        assert!(
+            tokenizer.is_uncased(),
+            "lowercase ASCII vocab must be detected as uncased"
+        );
+        for term in ["MAPPO", "SQLite", "UAV", "Cursor", "Rust"] {
+            let tokens = tokenizer.encode(term);
+            assert!(
+                !tokens.iter().any(|token| token == "[UNK]"),
+                "{term} tokenized to {tokens:?}"
+            );
+            assert!(!tokens.is_empty(), "{term} produced no tokens");
+        }
+        let mixed = tokenizer.encode("MAPPO 无人机 SQLite UAV Cursor Rust");
+        assert!(
+            !mixed.iter().any(|token| token == "[UNK]"),
+            "mixed CJK+English tokenized to {mixed:?}"
+        );
+        assert!(mixed.contains(&"mappo".to_string()), "{mixed:?}");
+        assert!(mixed.contains(&"sqlite".to_string()), "{mixed:?}");
+        assert!(mixed.contains(&"uav".to_string()), "{mixed:?}");
+        assert!(mixed.contains(&"cursor".to_string()), "{mixed:?}");
+        assert!(mixed.contains(&"rust".to_string()), "{mixed:?}");
+        assert_eq!(
+            mixed
+                .iter()
+                .filter(|token| *token == "无" || *token == "人" || *token == "机")
+                .count(),
+            3,
+            "{mixed:?}"
+        );
+        let specials = tokenizer.encode_with_specials("MAPPO", 8);
+        assert_eq!(
+            specials.first().copied(),
+            Some(i64::from(tokenizer.id("[CLS]")))
+        );
+        assert_eq!(
+            specials.last().copied(),
+            Some(i64::from(tokenizer.id("[SEP]")))
+        );
+        assert_ne!(tokenizer.id("[CLS]"), tokenizer.unk_id());
+        assert_ne!(tokenizer.id("[SEP]"), tokenizer.unk_id());
+        assert_ne!(tokenizer.id("[PAD]"), tokenizer.unk_id());
+        assert_ne!(tokenizer.id("[MASK]"), tokenizer.unk_id());
+    }
+
+    #[test]
+    fn cased_vocab_keeps_exact_case_hits() {
+        let tokenizer =
+            WordPieceTokenizer::from_vocab_lines(["[UNK]", "[CLS]", "[SEP]", "Hello", "World"])
+                .unwrap();
+        assert!(!tokenizer.is_uncased());
+        assert_eq!(tokenizer.encode("Hello World"), vec!["Hello", "World"]);
+    }
+
+    #[test]
+    fn lazy_auto_embedder_skips_runtime_until_embed() {
+        let dir = TempDir::new().unwrap();
+        write_embedder_files(dir.path(), 384, sample_vocab());
+        let paths = KoraPaths::from_root(dir.path());
+        let embedder = lazy_auto_embedder(&paths);
+        assert_eq!(embedder.model_name(), "unit-onnx");
+        assert_eq!(embedder.dim(), 384);
+        assert!(
+            embedder.is_neural(),
+            "detected ONNX files must advertise neural before the session loads"
+        );
+        let vector = embedder.embed("hello");
+        assert_eq!(vector.len(), LocalBilingualEmbedder::DIM);
+        assert_eq!(
+            embedder.model_name(),
+            LocalBilingualEmbedder::MODEL,
+            "invalid ONNX weights must fall back on first embed"
+        );
+        assert!(!embedder.is_neural());
     }
 }

@@ -64,11 +64,29 @@ pub fn hybrid_search(
     embedder: &dyn Embedder,
     query: &SearchQuery,
 ) -> KoraResult<Vec<SearchHit>> {
+    let query_vector = if query.limit == 0
+        || query.query.trim().is_empty()
+        || matches!(query.mode, SearchMode::Bm25)
+    {
+        Vec::new()
+    } else {
+        embedder.embed(&query.query)
+    };
+    hybrid_search_with_vector(conn, query, &query_vector, embedder.model_name())
+}
+
+/// Rank with a precomputed query vector so callers can embed outside a DB lock.
+pub(crate) fn hybrid_search_with_vector(
+    conn: &Connection,
+    query: &SearchQuery,
+    query_vector: &[f32],
+    model: &str,
+) -> KoraResult<Vec<SearchHit>> {
     if query.limit == 0 || query.query.trim().is_empty() {
         return Ok(Vec::new());
     }
     let tx = conn.unchecked_transaction()?;
-    let hits = search_tx(&tx, embedder, query)?;
+    let hits = search_tx(&tx, query, query_vector, model)?;
     tx.commit()?;
     Ok(hits)
 }
@@ -83,8 +101,9 @@ struct Candidate {
 
 fn search_tx(
     conn: &Connection,
-    embedder: &dyn Embedder,
     query: &SearchQuery,
+    query_vector: &[f32],
+    model: &str,
 ) -> KoraResult<Vec<SearchHit>> {
     let (bm25_weight, vector_weight) = channel_weights(query.mode);
     let pool = i64::try_from(query.limit.saturating_mul(4).max(40)).unwrap_or(i64::MAX);
@@ -107,7 +126,7 @@ fn search_tx(
     }
     if vector_weight > 0.0 {
         for (chunk_id, doc_id, rank) in
-            vector_channel(conn, embedder, &query.query, query.space.as_deref(), pool)?
+            vector_channel(conn, query_vector, model, query.space.as_deref(), pool)?
         {
             merged
                 .entry(chunk_id)
@@ -224,17 +243,16 @@ fn bm25_channel(
 
 fn vector_channel(
     conn: &Connection,
-    embedder: &dyn Embedder,
-    raw_query: &str,
+    query_vector: &[f32],
+    model: &str,
     space: Option<&str>,
     pool: i64,
 ) -> KoraResult<Vec<(i64, String, usize)>> {
-    let query_vector = embedder.embed(raw_query);
     let cap = usize::try_from(pool).unwrap_or(usize::MAX);
-    if cap == 0 {
+    if cap == 0 || query_vector.is_empty() {
         return Ok(Vec::new());
     }
-    let expected_bytes = embedder.dim().saturating_mul(4);
+    let expected_bytes = query_vector.len().saturating_mul(4);
     let mut stmt = conn.prepare(
         "SELECT c.id, c.doc_id, v.vector
          FROM chunk_vectors v
@@ -242,7 +260,7 @@ fn vector_channel(
          JOIN documents d ON d.id = c.doc_id
          WHERE v.model = ?1 AND (?2 IS NULL OR d.space = ?2)",
     )?;
-    let mut rows = stmt.query(params![embedder.model_name(), space])?;
+    let mut rows = stmt.query(params![model, space])?;
     let mut heap = BinaryHeap::new();
     while let Some(row) = rows.next()? {
         let chunk_id: i64 = row.get(0)?;
@@ -255,7 +273,7 @@ fn vector_channel(
         if blob.is_empty() || blob.len() != expected_bytes {
             continue;
         }
-        let similarity = cosine_from_le_blob(&query_vector, blob);
+        let similarity = cosine_from_le_blob(query_vector, blob);
         if !similarity.is_finite() {
             continue;
         }

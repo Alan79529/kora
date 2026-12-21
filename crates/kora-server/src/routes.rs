@@ -10,14 +10,14 @@ use axum::routing::{delete, get, post};
 use axum::Router;
 use kora_core::{
     CreateMemoryInput, DomainGlossary, EmbeddingReindexReport, FolderImportReport, GlossaryEntry,
-    GraphNeighborhood, GraphRebuildReport, GraphSnapshot, InboxItem, KoraError, KoraStatus,
-    MemoryBriefing, MemoryHit, MemoryRecord, NoteDetail, NoteInput, NoteRecord, ProposeMemoryInput,
+    GraphNeighborhood, GraphRebuildReport, GraphSnapshot, InboxItem, KoraStatus, MemoryBriefing,
+    MemoryHit, MemoryRecord, NoteDetail, NoteInput, NoteRecord, ProposeMemoryInput,
     ReindexProgress, SearchHit, SearchMode, SearchQuery, SpaceSummary,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    blank_owned, blank_ref, read_multipart, write_upload, ApiError, AppState, SERVER_VERSION,
+    blank_owned, blank_ref, block, read_multipart, write_upload, ApiError, AppState, SERVER_VERSION,
 };
 
 pub(crate) fn router() -> Router<AppState> {
@@ -55,18 +55,6 @@ pub(crate) fn router() -> Router<AppState> {
 #[allow(clippy::unused_async)]
 pub(crate) async fn not_found() -> ApiError {
     ApiError::not_found("route not found")
-}
-
-async fn block<T>(
-    job: impl FnOnce() -> Result<T, KoraError> + Send + 'static,
-) -> Result<T, ApiError>
-where
-    T: Send + 'static,
-{
-    match tokio::task::spawn_blocking(job).await {
-        Ok(result) => result.map_err(ApiError::from),
-        Err(err) => Err(ApiError::internal(format!("engine task failed: {err}"))),
-    }
 }
 
 async fn health(State(state): State<AppState>) -> Result<Json<HealthBody>, ApiError> {
@@ -192,7 +180,9 @@ async fn clip_url(
 ) -> Result<(StatusCode, Json<ClipUrlResponse>), ApiError> {
     let body = json_body(body)?;
     let url = crate::clipper::validate_http_url(&body.url).map_err(ApiError::bad_request)?;
-    let html = crate::clipper::fetch_html(&state.http, &url).await?;
+    crate::clipper::assert_public_clip_url(&url, state.config.allow_loopback_clips)
+        .map_err(ApiError::bad_request)?;
+    let html = crate::clipper::fetch_html(&state.external_http, &url).await?;
     let date = crate::clipper::today_utc();
     let parse_url = url.clone();
     let clipped =

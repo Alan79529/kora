@@ -111,7 +111,7 @@ fn require_home_path(path: &str) -> Result<PathBuf, String> {
 ///
 /// Returns an error when the vault cannot be opened or status cannot be read.
 pub fn self_check_report(kora_home: Option<&Path>) -> anyhow::Result<SelfCheckReport> {
-    let engine = KoraEngine::open_auto(kora_home).context("failed to open Kora vault")?;
+    let engine = KoraEngine::open_auto_lazy(kora_home).context("failed to open Kora vault")?;
     let status = engine.status().context("failed to read vault status")?;
     Ok(SelfCheckReport {
         ok: true,
@@ -227,6 +227,32 @@ mod tests {
         assert!(
             home == expected || Path::new(home) == dir.path(),
             "kora_home {home} != {expected}"
+        );
+    }
+
+    #[test]
+    fn self_check_reports_onnx_config_without_loading_runtime() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let embedder = dir.path().join("models").join("embedder");
+        std::fs::create_dir_all(&embedder).expect("embedder dir");
+        std::fs::write(embedder.join("model.onnx"), b"onnx-placeholder").expect("onnx");
+        std::fs::write(
+            embedder.join("vocab.txt"),
+            "[PAD]\n[UNK]\n[CLS]\n[SEP]\nhello\n",
+        )
+        .expect("vocab");
+        std::fs::write(
+            embedder.join("config.json"),
+            r#"{"dim":384,"max_seq_len":128,"model_name":"unit-onnx"}"#,
+        )
+        .expect("config");
+        let mut buf = Vec::new();
+        print_self_check(Some(dir.path()), &mut buf).expect("self-check");
+        let value: serde_json::Value = serde_json::from_slice(&buf).expect("json");
+        assert_eq!(value["ok"], true);
+        assert_eq!(
+            value["embedder_model"], "unit-onnx",
+            "self-check must not load invalid ONNX weights: {value}"
         );
     }
 }

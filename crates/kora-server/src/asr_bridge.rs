@@ -28,7 +28,13 @@ async fn asr_health(State(state): State<AppState>) -> Json<AsrHealthBody> {
     let asr_server_url = crate::live_asr_url(&state);
     let base = asr_base(&asr_server_url);
     let url = format!("{base}/health");
-    match state.http.get(&url).timeout(HEALTH_TIMEOUT).send().await {
+    match state
+        .local_http
+        .get(&url)
+        .timeout(HEALTH_TIMEOUT)
+        .send()
+        .await
+    {
         Ok(response) => {
             let reachable = response.status().is_success();
             let bytes = response.bytes().await.unwrap_or_default();
@@ -70,9 +76,14 @@ async fn transcribe(
         return Err(ApiError::bad_request("audio file is empty"));
     }
     let space = blank_owned(form.fields.get("space").cloned());
-    let glossary = state
-        .engine
-        .export_glossary(space.as_deref(), DEFAULT_GLOSSARY_TOKENS)?;
+    let glossary = {
+        let engine = std::sync::Arc::clone(&state.engine);
+        let glossary_space = space.clone();
+        crate::block(move || {
+            engine.export_glossary(glossary_space.as_deref(), DEFAULT_GLOSSARY_TOKENS)
+        })
+        .await?
+    };
     let user_prompt = form.fields.get("prompt").map(String::as_str).unwrap_or("");
     let glossary_used = merge_prompts(&glossary.prompt, user_prompt);
     let speaker_profile =
@@ -95,12 +106,14 @@ async fn transcribe(
     let saved_note = if flag_true(form.fields.get("save_as_note").map(String::as_str))
         && !transcript.is_empty()
     {
-        Some(save_voice_note(
-            &state,
-            &form.fields,
-            &transcript,
-            space.as_deref(),
-        )?)
+        Some({
+            let engine = std::sync::Arc::clone(&state.engine);
+            let fields = form.fields.clone();
+            let transcript = transcript.clone();
+            let space = space.clone();
+            crate::block(move || save_voice_note(&engine, &fields, &transcript, space.as_deref()))
+                .await?
+        })
     } else {
         None
     };
@@ -120,7 +133,7 @@ async fn feedback(
     let base = asr_base(&crate::live_asr_url(&state));
     let url = format!("{base}/v1/feedback");
     let response = state
-        .http
+        .local_http
         .post(&url)
         .json(&body)
         .send()
@@ -175,7 +188,7 @@ async fn forward_transcription(
     }
     let url = format!("{base}/v1/audio/transcriptions");
     let response = state
-        .http
+        .local_http
         .post(&url)
         .multipart(form)
         .send()
@@ -193,11 +206,11 @@ async fn forward_transcription(
 }
 
 fn save_voice_note(
-    state: &AppState,
+    engine: &kora_core::KoraEngine,
     fields: &std::collections::HashMap<String, String>,
     transcript: &str,
     space: Option<&str>,
-) -> Result<NoteDetail, ApiError> {
+) -> Result<NoteDetail, kora_core::KoraError> {
     let input = NoteInput {
         title: voice_title(fields.get("title").map(String::as_str), transcript),
         body: transcript.to_string(),
@@ -205,8 +218,8 @@ fn save_voice_note(
         tags: Vec::new(),
         source: "voice".to_string(),
     };
-    let record = state.engine.create_note(&input)?;
-    Ok(state.engine.get_note(&record.id)?)
+    let record = engine.create_note(&input)?;
+    engine.get_note(&record.id)
 }
 
 fn unreachable(base: &str, err: &reqwest::Error) -> ApiError {
