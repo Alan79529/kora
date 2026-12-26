@@ -1,0 +1,47 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "kora-gate"
+version = "0.1.0"
+description = "Kora v4 Evaluation Suite & Local System-1 Memory Control Plane (Kora-Gate)"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+    "httpx>=0.28.0",
+    "numpy>=2.0.0",
+    "scipy>=1.14.0",
+    "pyyaml>=6.0.2",
+    "pydantic>=2.10.0",
+    "python-dotenv>=1.0.1",
+    "rich>=13.9.0",
+]
+
+[project.optional-dependencies]
+train = [
+    "torch>=2.5.0",
+    "transformers>=4.51.0",
+    "peft>=0.14.0",
+    "accelerate>=1.3.0",
+    "datasets>=3.2.0",
+    "onnx>=1.17.0",
+    "onnxruntime>=1.20.0",
+    "matplotlib>=3.9.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.0",
+    "ruff>=0.9.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/kora_gate"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"

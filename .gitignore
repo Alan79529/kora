@@ -14,3 +14,17 @@ Thumbs.db
 dist/
 *.dll
 apps/kora-desktop/src-tauri/resources/*.exe
+ml/.venv/
+ml/artifacts/
+ml/data/raw/
+ml/data/processed/
+**/__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+*.safetensors
+*.onnx
+*.pt
+*.pth
+*.bin
+_cursor_*.md
