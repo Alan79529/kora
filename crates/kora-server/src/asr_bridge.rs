@@ -618,11 +618,15 @@ fn voice_title(explicit: Option<&str>, transcript: &str) -> String {
     }
 }
 
+fn sanitize_transcript(raw: &str) -> String {
+    raw.replace('\u{FFFD}', "").trim().to_string()
+}
+
 fn transcript_from(value: &Value) -> String {
     if let Some(text) = value.get("text").and_then(Value::as_str) {
-        let trimmed = text.trim();
-        if !trimmed.is_empty() {
-            return trimmed.to_string();
+        let cleaned = sanitize_transcript(text);
+        if !cleaned.is_empty() {
+            return cleaned;
         }
     }
     if let Some(segments) = value.get("segments").and_then(Value::as_array) {
@@ -631,17 +635,16 @@ fn transcript_from(value: &Value) -> String {
             .filter_map(|segment| segment.get("text").and_then(Value::as_str))
             .collect::<Vec<_>>()
             .join("");
-        let trimmed = joined.trim();
-        if !trimmed.is_empty() {
-            return trimmed.to_string();
+        let cleaned = sanitize_transcript(&joined);
+        if !cleaned.is_empty() {
+            return cleaned;
         }
     }
     value
         .as_str()
-        .map(str::trim)
+        .map(sanitize_transcript)
         .filter(|text| !text.is_empty())
-        .unwrap_or("")
-        .to_string()
+        .unwrap_or_default()
 }
 
 fn speaker_diagnostics_from(upstream: &Value) -> Option<SpeakerDiagnostics> {

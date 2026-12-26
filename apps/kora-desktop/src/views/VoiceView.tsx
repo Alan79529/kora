@@ -12,14 +12,6 @@ import type {
   SpeakerProfileInfo,
   VoiceEngineStatus,
 } from "../api/types";
-import {
-  AsrWebSocketClient,
-  buildAsrWsUrl,
-  INITIAL_ASR_LIVE_STATE,
-  resolveAsrWsUrl,
-  startMicPcm16Capture,
-  type AsrLiveState,
-} from "../api/wsAsr";
 import { formatSpaceName, friendlyError, useI18n } from "../i18n";
 
 interface VoiceViewProps {
@@ -32,7 +24,7 @@ interface VoiceViewProps {
   onOpenSettings?: () => void;
 }
 
-type CaptureMode = "live" | "batch";
+type CaptureMode = "record" | "file";
 
 interface Recorder {
   context: AudioContext;
@@ -53,7 +45,7 @@ export function VoiceView({
   onOpenSettings,
 }: VoiceViewProps) {
   const { t } = useI18n();
-  const [mode, setMode] = useState<CaptureMode>("live");
+  const [mode, setMode] = useState<CaptureMode>("record");
   const [asrHealth, setAsrHealth] = useState<AsrHealth | null>(null);
   const [engineStatus, setEngineStatus] = useState<VoiceEngineStatus | null>(null);
   const [models, setModels] = useState<DiscoveredModel[]>([]);
@@ -68,7 +60,7 @@ export function VoiceView({
   const [enrollOpen, setEnrollOpen] = useState(false);
   const [denoise, setDenoise] = useState<DenoiseMode>("spectral");
   const [recording, setRecording] = useState(false);
-  const [liveState, setLiveState] = useState<AsrLiveState>(INITIAL_ASR_LIVE_STATE);
+  const [elapsedSec, setElapsedSec] = useState(0);
   const [transcript, setTranscript] = useState("");
   const [original, setOriginal] = useState("");
   const [diagnostics, setDiagnostics] = useState<SpeakerDiagnostics | null>(null);
@@ -77,8 +69,6 @@ export function VoiceView({
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const recorder = useRef<Recorder | null>(null);
-  const wsClient = useRef<AsrWebSocketClient | null>(null);
-  const stopMic = useRef<(() => void) | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -121,15 +111,24 @@ export function VoiceView({
   }, [activeDocId, client, space]);
 
   useEffect(() => {
+    if (!recording) {
+      setElapsedSec(0);
+      return;
+    }
+    const started = Date.now();
+    const timer = window.setInterval(() => {
+      setElapsedSec(Math.floor((Date.now() - started) / 1000));
+    }, 250);
+    return () => window.clearInterval(timer);
+  }, [recording]);
+
+  useEffect(() => {
     return () => {
-      teardownLive();
       stopRecorder(recorder.current);
       recorder.current = null;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- unmount-only teardown
   }, []);
 
-  const wsDisplay = resolveAsrWsUrl(asrHealth);
   const reachable = asrHealth?.reachable === true;
   const activeTier = detectActiveTier(asrHealth);
   const proModel = models.find((m) => m.tier === "pro");
@@ -141,17 +140,10 @@ export function VoiceView({
       : null;
 
   function applyTranscript(text: string) {
-    const next = text.trim();
-    if (!next) return;
-    setTranscript(text);
-    setOriginal(text);
-  }
-
-  function teardownLive() {
-    stopMic.current?.();
-    stopMic.current = null;
-    wsClient.current?.close();
-    wsClient.current = null;
+    const cleaned = text.replace(/\uFFFD/g, "").trim();
+    if (!cleaned) return;
+    setTranscript(cleaned);
+    setOriginal(cleaned);
   }
 
   async function switchTier(target: "pro" | "fast") {
@@ -173,95 +165,7 @@ export function VoiceView({
     }
   }
 
-  async function startLiveStream() {
-    setError(null);
-    setNotice(null);
-    setSavedNote(null);
-    setDiagnostics(null);
-    setLiveState({ ...INITIAL_ASR_LIVE_STATE, phase: "connecting" });
-    let glossaryPrompt = prompt;
-    try {
-      const glossary = await client.getGlossary({
-        space: voiceSpace.trim() || undefined,
-        active_doc_id: activeDocId ?? undefined,
-        budget_tokens: 100,
-      });
-      glossaryPrompt = glossary.prompt;
-      setPrompt(glossaryPrompt);
-      setHotwords(glossary.hotwords ?? "");
-      setTermCount(glossary.terms?.length ?? 0);
-    } catch {
-      // Keep last known glossary terms.
-    }
-    // Live streaming passes a concise prompt without aggressive CTranslate2 hotword logit bias
-    // to prevent hallucinated English tokens during short rolling windows or pauses.
-    const url = buildAsrWsUrl(wsDisplay, {
-      language: "zh",
-      step_sec: activeTier === "pro" ? 1.0 : 0.7,
-      prompt: glossaryPrompt.trim() || undefined,
-      speaker_profile: speaker.trim() || undefined,
-      denoise,
-    });
-    const stream = new AsrWebSocketClient(url, {
-      onState: (state) => {
-        setLiveState(state);
-        if (state.phase === "final" && state.text.trim()) applyTranscript(state.text);
-        if (state.phase === "error" && state.error) {
-          setError(t("errors.asrUnreachable"));
-        }
-      },
-      onError: () => {
-        setError(t("errors.asrUnreachable"));
-        stopMic.current?.();
-        stopMic.current = null;
-        setRecording(false);
-      },
-    });
-    wsClient.current = stream;
-    stream.connect();
-    try {
-      stopMic.current = await startMicPcm16Capture((pcm) => stream.sendPcm(pcm));
-      setRecording(true);
-    } catch (caught) {
-      teardownLive();
-      setLiveState({
-        ...INITIAL_ASR_LIVE_STATE,
-        phase: "error",
-        error: friendlyError(caught, t),
-      });
-      setError(friendlyError(caught, t));
-    }
-  }
-
-  async function stopLiveStream() {
-    stopMic.current?.();
-    stopMic.current = null;
-    setRecording(false);
-    const stream = wsClient.current;
-    if (!stream) return;
-    const finalsBefore = stream.finalCount;
-    stream.eof();
-    const started = Date.now();
-    while (
-      stream.isOpen &&
-      stream.finalCount === finalsBefore &&
-      stream.state.phase !== "error" &&
-      Date.now() - started < 5000
-    ) {
-      await delay(80);
-    }
-    const finalText = stream.state.text || stream.state.committed;
-    if (finalText.trim()) applyTranscript(finalText);
-    stream.close();
-    wsClient.current = null;
-  }
-
   async function toggleRecording() {
-    if (mode === "live") {
-      if (recording) await stopLiveStream();
-      else await startLiveStream();
-      return;
-    }
     if (recording) {
       const active = recorder.current;
       recorder.current = null;
@@ -278,10 +182,13 @@ export function VoiceView({
       await transcribe(encodePcm16Wav(samples, 16000), "capture.wav");
       return;
     }
+    setError(null);
+    setNotice(null);
+    setSavedNote(null);
+    setDiagnostics(null);
     try {
       recorder.current = await startBufferedRecorder();
       setRecording(true);
-      setError(null);
     } catch {
       setError(t("voice.micUnavailable"));
     }
@@ -291,6 +198,7 @@ export function VoiceView({
     setBusy(true);
     setNotice(null);
     setDiagnostics(null);
+    setError(null);
     try {
       const result = await client.transcribeAudio({
         file,
@@ -307,7 +215,6 @@ export function VoiceView({
       setDiagnostics(result.speaker_diagnostics ?? null);
       if (result.glossary_used) setPrompt(result.glossary_used);
       if (result.hotwords_used) setHotwords(result.hotwords_used);
-      setError(null);
     } catch (caught) {
       setError(friendlyError(caught, t));
     } finally {
@@ -369,10 +276,8 @@ export function VoiceView({
 
   function switchMode(next: CaptureMode) {
     if (next === mode || recording || busy) return;
-    teardownLive();
     stopRecorder(recorder.current);
     recorder.current = null;
-    setLiveState(INITIAL_ASR_LIVE_STATE);
     setMode(next);
   }
 
@@ -389,10 +294,7 @@ export function VoiceView({
         <header className="flex flex-wrap items-center justify-between gap-3">
           <h1 className="text-[23px] font-semibold tracking-[-0.03em]">{t("voice.title")}</h1>
           <div className="flex flex-wrap items-center gap-2">
-            <span
-              role="status"
-              className={`pill ${reachable ? "text-emerald" : "text-muted"}`}
-            >
+            <span role="status" className={`pill ${reachable ? "text-emerald" : "text-muted"}`}>
               <span
                 className={`h-1.5 w-1.5 rounded-full ${reachable ? "bg-emerald" : "bg-subtle/50"}`}
                 aria-hidden
@@ -405,7 +307,7 @@ export function VoiceView({
                 <button
                   type="button"
                   aria-pressed={activeTier === "fast"}
-                  disabled={switchingTier || recording}
+                  disabled={switchingTier || recording || busy}
                   onClick={() => void switchTier("fast")}
                   className="seg-item"
                 >
@@ -414,7 +316,7 @@ export function VoiceView({
                 <button
                   type="button"
                   aria-pressed={activeTier === "pro"}
-                  disabled={switchingTier || recording}
+                  disabled={switchingTier || recording || busy}
                   onClick={() => void switchTier("pro")}
                   className="seg-item"
                 >
@@ -434,18 +336,18 @@ export function VoiceView({
           <div className="seg-control" role="group" aria-label={t("voice.captureMode")}>
             <button
               type="button"
-              aria-pressed={mode === "live"}
+              aria-pressed={mode === "record"}
               disabled={recording || busy}
-              onClick={() => switchMode("live")}
+              onClick={() => switchMode("record")}
               className="seg-item"
             >
               {t("voice.liveStream")}
             </button>
             <button
               type="button"
-              aria-pressed={mode === "batch"}
+              aria-pressed={mode === "file"}
               disabled={recording || busy}
-              onClick={() => switchMode("batch")}
+              onClick={() => switchMode("file")}
               className="seg-item"
             >
               {t("voice.batchUpload")}
@@ -453,29 +355,34 @@ export function VoiceView({
           </div>
 
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              className={recording ? "btn-danger" : "btn-primary"}
-              onClick={() => void toggleRecording()}
-              disabled={busy}
-            >
-              {recording ? (
-                <Square size={13.5} strokeWidth={1.8} aria-hidden />
-              ) : (
-                <Mic size={14} strokeWidth={1.7} aria-hidden />
-              )}
-              {recording ? t("voice.stopRecording") : t("voice.recordMic")}
-            </button>
-            {mode === "batch" && (
+            {mode === "record" ? (
+              <button
+                type="button"
+                className={recording ? "btn-danger" : "btn-primary"}
+                onClick={() => void toggleRecording()}
+                disabled={busy}
+              >
+                {recording ? (
+                  <Square size={13.5} strokeWidth={1.8} aria-hidden />
+                ) : (
+                  <Mic size={14} strokeWidth={1.7} aria-hidden />
+                )}
+                {busy
+                  ? t("voice.transcribing")
+                  : recording
+                    ? t("voice.stopRecording")
+                    : t("voice.recordMic")}
+              </button>
+            ) : (
               <>
                 <button
                   type="button"
-                  className="btn-quiet"
+                  className="btn-primary"
                   onClick={() => fileRef.current?.click()}
                   disabled={busy}
                 >
                   <Upload size={13.5} strokeWidth={1.65} aria-hidden />
-                  {t("voice.uploadAudio")}
+                  {busy ? t("voice.transcribing") : t("voice.uploadAudio")}
                 </button>
                 <input
                   ref={fileRef}
@@ -579,7 +486,29 @@ export function VoiceView({
           )}
         </div>
 
-        {mode === "batch" && (
+        {mode === "record" ? (
+          <section className="card flex items-center justify-between gap-3 px-5 py-4" aria-live="polite">
+            <div className="flex items-center gap-3 text-[13.5px]">
+              <span
+                className={`h-2.5 w-2.5 rounded-full ${
+                  recording
+                    ? "animate-pulse bg-amber"
+                    : busy
+                      ? "animate-pulse bg-accent"
+                      : "bg-subtle/40"
+                }`}
+                aria-hidden
+              />
+              <span className={recording || busy ? "font-medium text-ink" : "text-muted"}>
+                {busy
+                  ? t("voice.transcribing")
+                  : recording
+                    ? t("voice.recordingElapsed", { time: formatElapsed(elapsedSec) })
+                    : t("voice.readyHint")}
+              </span>
+            </div>
+          </section>
+        ) : (
           <div
             className="rounded-2xl border border-dashed border-line bg-surface/60 px-4 py-8 text-center text-[13px] text-muted"
             onDragOver={(event) => event.preventDefault()}
@@ -591,35 +520,6 @@ export function VoiceView({
           >
             {t("voice.dropAudio")}
           </div>
-        )}
-
-        {mode === "live" && (
-          <section className="card p-5" aria-live="polite">
-            <div className="mb-2 flex items-center justify-between">
-              <span className="text-[12px] font-medium text-subtle">{t("voice.liveTranscript")}</span>
-              {recording && (
-                <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-amber">
-                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-amber" />
-                  {t("voice.listening")}
-                </span>
-              )}
-            </div>
-            <p className="min-h-[84px] text-[15px] leading-[1.75]">
-              <span data-testid="asr-committed" className="text-ink">
-                {liveState.committed}
-              </span>
-              <span data-testid="asr-tentative" className="italic text-muted">
-                {liveState.tentative}
-              </span>
-              {!liveState.committed && !liveState.tentative && (
-                <span className="text-subtle">
-                  {recording || liveState.phase === "connecting"
-                    ? t("voice.listening")
-                    : t("voice.liveHint")}
-                </span>
-              )}
-            </p>
-          </section>
         )}
 
         {error && (
@@ -658,7 +558,7 @@ export function VoiceView({
                 setTranscript(event.target.value);
                 setNotice(null);
               }}
-              className="field min-h-[124px] leading-7"
+              className="field min-h-[140px] leading-7"
             />
             <div className="mt-3.5 flex flex-wrap items-center gap-2">
               <button
@@ -831,6 +731,12 @@ function detectActiveTier(health: AsrHealth | null): "pro" | "fast" | null {
   return null;
 }
 
+function formatElapsed(sec: number): string {
+  const mins = Math.floor(sec / 60);
+  const rem = sec % 60;
+  return `${String(mins).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
+}
+
 async function startBufferedRecorder(): Promise<Recorder> {
   const AudioCtx =
     window.AudioContext ??
@@ -932,10 +838,4 @@ function writeAscii(view: DataView, offset: number, value: string) {
 function titleFromTranscript(text: string): string {
   const line = text.trim().split(/\r?\n/, 1)[0] ?? "Voice note";
   return line.slice(0, 72) || "Voice note";
-}
-
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    window.setTimeout(resolve, ms);
-  });
 }
