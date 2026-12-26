@@ -135,7 +135,8 @@ fn is_safe_relative(relative: &str) -> bool {
     if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
         return false;
     }
-    let path = Path::new(trimmed);
+    let normalized = trimmed.replace('\\', "/");
+    let path = Path::new(&normalized);
     if path.is_absolute() {
         return false;
     }
@@ -190,16 +191,11 @@ mod tests {
 
     #[test]
     fn from_root_uses_forward_layout_names() {
-        let paths = KoraPaths::from_root(r"D:\kora_data");
-        assert_eq!(paths.notes_dir, PathBuf::from(r"D:\kora_data\notes"));
-        assert_eq!(
-            paths.originals_dir,
-            PathBuf::from(r"D:\kora_data\originals")
-        );
-        assert_eq!(paths.index_dir, PathBuf::from(r"D:\kora_data\index"));
-        assert_eq!(
-            paths.db_path,
-            PathBuf::from(r"D:\kora_data\index\kora.sqlite")
-        );
+        let root = Path::new(r"D:\kora_data");
+        let paths = KoraPaths::from_root(root);
+        assert_eq!(paths.notes_dir, root.join("notes"));
+        assert_eq!(paths.originals_dir, root.join("originals"));
+        assert_eq!(paths.index_dir, root.join("index"));
+        assert_eq!(paths.db_path, root.join("index").join("kora.sqlite"));
     }
 }
