@@ -6,22 +6,18 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
-use kora_core::{KoraEngine, LocalBilingualEmbedder};
+use kora_core::{CreateMemoryInput, KoraEngine, LocalBilingualEmbedder};
 use serde_json::{json, Value};
 
 const SECRET: &str = "INBOX_SHOULD_NOT_LEAK_7f3a";
-const PROPOSE_RULE: &str = "Do NOT store repo-local coding style or build commands here (keep those in IDE rules). Only propose durable personal preferences, methodology, or cross-project conclusions; proposals stage into Inbox for user approval.";
+const SUPERSEDED: &str = "SUPERSEDED_SHOULD_NOT_LEAK_7f3a";
 
-const TOOLS: [&str; 9] = [
-    "kora_briefing",
-    "kora_search",
-    "kora_read_note",
-    "kora_list_notes",
-    "kora_save_note",
-    "kora_recall_memory",
-    "kora_propose_memory",
-    "kora_graph_neighbors",
-    "kora_get_glossary",
+const TOOLS: [&str; 5] = [
+    "kora_context",
+    "kora_find",
+    "kora_read",
+    "kora_write",
+    "kora_remember",
 ];
 
 struct Session {
@@ -191,6 +187,14 @@ fn resource_inbox_pending(text: &str) -> u64 {
         .unwrap_or_else(|_| panic!("bad inbox_pending in {text}"))
 }
 
+fn note_id(note: &Value) -> String {
+    note["meta"]["id"]
+        .as_str()
+        .or_else(|| note["id"].as_str())
+        .expect("note id")
+        .to_string()
+}
+
 #[test]
 fn help_and_unknown_flag_leave_stdout_empty() {
     let help = Command::new(env!("CARGO_BIN_EXE_kora-mcp"))
@@ -228,7 +232,7 @@ fn handshake_lists_tools_resources_and_prompts() {
     assert_eq!(initialized["capabilities"]["resources"], json!({}));
     assert_eq!(initialized["capabilities"]["prompts"], json!({}));
     assert_eq!(initialized["serverInfo"]["name"], "kora-mcp");
-    assert_eq!(initialized["serverInfo"]["version"], "0.6.0");
+    assert_eq!(initialized["serverInfo"]["version"], "3.0.0");
 
     session.notify("notifications/initialized");
     assert_eq!(session.call("ping", json!({})), json!({}));
@@ -238,7 +242,7 @@ fn handshake_lists_tools_resources_and_prompts() {
         .expect("resources")
         .clone();
     assert_eq!(resources.len(), 3);
-    assert_eq!(resources[0]["uri"], "kora://profile/briefing");
+    assert_eq!(resources[0]["uri"], "kora://context");
     assert_eq!(resources[0]["mimeType"], "text/markdown");
     assert_eq!(resources[1]["uri"], "kora://spaces");
     assert_eq!(resources[1]["mimeType"], "application/json");
@@ -254,82 +258,71 @@ fn handshake_lists_tools_resources_and_prompts() {
         assert_eq!(tool["name"], expected);
         let description = tool["description"].as_str().expect("description");
         assert!(
-            description.contains("repo-local") && description.contains("IDE"),
-            "{expected} description missing the anti-conflict boundary: {description}"
+            !description.contains("Do not store or retrieve repo-local"),
+            "{expected} still has the legacy boilerplate suffix: {description}"
         );
     }
-    let propose = tools
+    let remember = tools
         .iter()
-        .find(|tool| tool["name"] == "kora_propose_memory")
-        .expect("propose tool");
+        .find(|tool| tool["name"] == "kora_remember")
+        .expect("remember tool");
     assert!(
-        propose["description"]
+        remember["description"]
             .as_str()
             .expect("description")
-            .contains(PROPOSE_RULE),
+            .contains("Memory Inbox"),
         "{}",
-        propose["description"]
+        remember["description"]
     );
-    assert!(propose["inputSchema"]["required"]
+    assert!(remember["inputSchema"]["required"]
         .as_array()
         .expect("required")
         .iter()
-        .any(|item| item == "text"));
+        .any(|item| item == "content"));
+    let write = tools
+        .iter()
+        .find(|tool| tool["name"] == "kora_write")
+        .expect("write tool");
+    let write_required = write["inputSchema"]["required"]
+        .as_array()
+        .expect("required");
+    assert!(write_required.iter().any(|item| item == "body"));
+    assert!(!write_required.iter().any(|item| item == "title"));
 
     let prompts = session.call("prompts/list", json!({}))["prompts"]
         .as_array()
         .expect("prompts")
         .clone();
-    assert_eq!(prompts.len(), 3);
-    assert_eq!(prompts[0]["name"], "distill-space");
+    assert_eq!(prompts.len(), 2);
+    assert_eq!(prompts[0]["name"], "distill-notes");
     assert_eq!(prompts[0]["arguments"][0]["name"], "space");
     assert_eq!(prompts[0]["arguments"][0]["required"], true);
-    assert_eq!(prompts[1]["name"], "audit-memory-conflicts");
+    assert_eq!(prompts[1]["name"], "review-conflicts");
     assert_eq!(prompts[1]["arguments"][0]["required"], false);
-    assert_eq!(prompts[2]["name"], "session-briefing");
-    assert_eq!(prompts[2]["arguments"][0]["required"], false);
 
     let distill = session.call(
         "prompts/get",
-        json!({"name": "distill-space", "arguments": {"space": "uav-mec-rl"}}),
+        json!({"name": "distill-notes", "arguments": {"space": "uav-mec-rl"}}),
     );
     let distill_text = distill["messages"][0]["content"]["text"]
         .as_str()
         .expect("prompt");
-    for needle in [
-        "kora_list_notes",
-        "kora_read_note",
-        "kora_recall_memory",
-        "kora_propose_memory",
-        "source_doc_ids",
-        "supersedes_hint",
-        "uav-mec-rl",
-    ] {
+    for needle in ["kora_find", "kora_read", "kora_remember", "uav-mec-rl"] {
         assert!(
             distill_text.contains(needle),
             "{needle} missing in {distill_text}"
         );
     }
 
-    let audit = session.call("prompts/get", json!({"name": "audit-memory-conflicts"}));
-    let audit_text = audit["messages"][0]["content"]["text"]
+    let review = session.call("prompts/get", json!({"name": "review-conflicts"}));
+    let review_text = review["messages"][0]["content"]["text"]
         .as_str()
         .expect("prompt");
-    assert!(audit_text.contains("contradict"), "{audit_text}");
-    assert!(audit_text.contains("supersedes_hint"), "{audit_text}");
-
-    let session_prompt = session.call(
-        "prompts/get",
-        json!({"name": "session-briefing", "arguments": {"space": "uav-mec-rl"}}),
-    );
-    let session_text = session_prompt["messages"][0]["content"]["text"]
-        .as_str()
-        .expect("prompt");
-    assert!(session_text.contains("kora_briefing"), "{session_text}");
-    assert!(
-        session_text.contains("kora_recall_memory"),
-        "{session_text}"
-    );
+    assert!(review_text.contains("kora_find"), "{review_text}");
+    assert!(review_text.contains("scope"), "{review_text}");
+    assert!(review_text.contains("memories"), "{review_text}");
+    assert!(review_text.contains("kora_remember"), "{review_text}");
+    assert!(review_text.contains("replaces"), "{review_text}");
 
     assert!(
         !session.stderr_text().contains("jsonrpc"),
@@ -347,7 +340,7 @@ fn agent_workflow_hides_inbox_until_approved() {
     session.notify("notifications/initialized");
 
     let saved = tool_json(&session.tool(
-        "kora_save_note",
+        "kora_write",
         json!({
             "title": "MAPPO 轨迹笔记",
             "body": "无人机轨迹优化采用 MAPPO 进行多机协同。MAPPO coordinates [[GRPO]].",
@@ -356,104 +349,93 @@ fn agent_workflow_hides_inbox_until_approved() {
             "source": "integration-test"
         }),
     ));
-    let doc_id = saved["id"].as_str().expect("doc id").to_string();
+    let doc_id = note_id(&saved);
 
-    let notes = tool_json(&session.tool(
-        "kora_list_notes",
-        json!({"space": "uav-mec-rl", "limit": 10, "offset": 0}),
-    ));
-    assert!(notes
-        .as_array()
-        .expect("notes")
-        .iter()
-        .any(|note| note["id"] == doc_id));
-
-    let hits = tool_json(&session.tool(
-        "kora_search",
+    let found = tool_json(&session.tool(
+        "kora_find",
         json!({
             "query": "无人机轨迹优化 MAPPO",
             "space": "uav-mec-rl",
-            "mode": "hybrid",
-            "limit": 5
+            "related_to": "MAPPO",
+            "limit": 8
         }),
     ));
-    assert!(hits
+    assert!(found["notes"]
         .as_array()
-        .expect("hits")
+        .expect("notes")
         .iter()
         .any(|hit| hit["doc_id"] == doc_id));
 
-    let note = tool_json(&session.tool("kora_read_note", json!({"doc_id": doc_id})));
+    let note = tool_json(&session.tool("kora_read", json!({"id": doc_id})));
     assert!(note["body"].as_str().expect("body").contains("MAPPO"));
     assert!(note["wikilinks"]
         .as_array()
         .expect("wikilinks")
         .iter()
         .any(|link| link == "GRPO"));
+    assert!(note["backlinks"].as_array().is_some());
 
-    let graph = tool_json(&session.tool(
-        "kora_graph_neighbors",
-        json!({"entity": "MAPPO", "hops": 1, "limit": 20}),
-    ));
-    assert_eq!(graph["matched"]["name"], "MAPPO");
-    assert!(graph["doc_ids"]
-        .as_array()
-        .expect("doc ids")
-        .iter()
-        .any(|id| id == &doc_id));
+    let by_title = tool_json(&session.tool("kora_read", json!({"title": "MAPPO"})));
+    assert_eq!(note_id(&by_title), doc_id);
 
-    let glossary = tool_json(&session.tool(
-        "kora_get_glossary",
-        json!({"space": "uav-mec-rl", "budget_tokens": 180}),
-    ));
-    let prompt = glossary["prompt"].as_str().expect("whisper prompt");
-    assert!(
-        prompt.contains("GRPO"),
-        "glossary prompt missing the note's wikilink: {glossary}"
-    );
+    let glossary = session.call("resources/read", json!({"uri": "kora://glossary"}));
+    assert_eq!(glossary["contents"][0]["mimeType"], "application/json");
+    let glossary_json: Value = serde_json::from_str(
+        glossary["contents"][0]["text"]
+            .as_str()
+            .expect("glossary text"),
+    )
+    .expect("glossary json");
+    assert!(glossary_json["terms"].as_array().is_some());
+    assert!(glossary_json["prompt"].as_str().is_some());
+    assert!(glossary_json["hotwords"].as_str().is_some());
+    assert!(glossary_json["token_estimate"].as_u64().is_some());
 
     let proposed = tool_json(&session.tool(
-        "kora_propose_memory",
+        "kora_remember",
         json!({
-            "text": SECRET,
-            "kind": "principle",
+            "content": SECRET,
+            "category": "principle",
             "space": "uav-mec-rl",
-            "importance": 0.9,
-            "source_agent": "integration-test",
-            "source_doc_ids": [doc_id],
-            "supersedes_hint": "older-principle"
+            "agent": "integration-test",
+            "sources": [doc_id],
+            "replaces": "older-principle"
         }),
     ));
     assert_eq!(proposed["status"], "inbox");
+    assert_eq!(proposed["space"], "uav-mec-rl");
+    assert_eq!(proposed["category"], "principle");
+    assert!(proposed["conflict_candidates_count"].as_u64().is_some());
     let memory_id = proposed["id"].as_str().expect("memory id").to_string();
-    assert!(proposed["source_doc_ids"]
-        .as_array()
-        .expect("source docs")
-        .iter()
-        .any(|id| id == &doc_id));
 
     let recalled = tool_json(&session.tool(
-        "kora_recall_memory",
+        "kora_find",
         json!({
             "query": SECRET,
+            "scope": "memories",
             "space": "uav-mec-rl",
-            "include_superseded": false,
             "limit": 5
         }),
     ));
     assert!(
         !recalled.to_string().contains(SECRET),
-        "recall leaked inbox text: {recalled}"
+        "find leaked inbox text: {recalled}"
     );
 
-    let briefing_result = session.tool("kora_briefing", json!({"budget_tokens": 500}));
-    let briefing_text = tool_text(&briefing_result).to_string();
-    let briefing = tool_json(&briefing_result);
-    assert_eq!(briefing["inbox_pending"], 1);
-    assert!(!briefing["markdown"].as_str().unwrap_or("").contains(SECRET));
-    assert!(!briefing_text.contains(SECRET), "{briefing_text}");
+    let context_result = session.tool(
+        "kora_context",
+        json!({"budget_tokens": 600, "space": "uav-mec-rl", "topic": SECRET}),
+    );
+    let context_text = tool_text(&context_result).to_string();
+    let context = tool_json(&context_result);
+    assert_eq!(context["pending_inbox_count"], 1);
+    assert!(!context["profile_markdown"]
+        .as_str()
+        .unwrap_or("")
+        .contains(SECRET));
+    assert!(!context_text.contains(SECRET), "{context_text}");
 
-    let profile = session.call("resources/read", json!({"uri": "kora://profile/briefing"}));
+    let profile = session.call("resources/read", json!({"uri": "kora://context"}));
     let profile_text = resource_text(&profile);
     assert_eq!(resource_inbox_pending(profile_text), 1);
     assert!(!profile_text.contains(SECRET), "{profile_text}");
@@ -461,33 +443,179 @@ fn agent_workflow_hides_inbox_until_approved() {
     let engine = KoraEngine::open(Some(&home_path), Box::new(LocalBilingualEmbedder))
         .expect("open vault from the test process");
     engine
+        .create_memory(&CreateMemoryInput {
+            text: SUPERSEDED.to_string(),
+            space: Some("uav-mec-rl".to_string()),
+            ..CreateMemoryInput::default()
+        })
+        .expect("seed superseded source");
+    let old = engine
+        .list_memories(Some("active"), Some("uav-mec-rl"), false, 20)
+        .expect("list")
+        .into_iter()
+        .find(|item| item.text.contains(SUPERSEDED))
+        .expect("superseded source");
+    engine
+        .supersede_memory(
+            &old.id,
+            &CreateMemoryInput {
+                text: "ACTIVE replacement critic policy".to_string(),
+                space: Some("uav-mec-rl".to_string()),
+                ..CreateMemoryInput::default()
+            },
+        )
+        .expect("supersede");
+    engine
         .approve_inbox_item(&memory_id, None, None, None, Some(true), None)
         .expect("approve inbox memory");
     drop(engine);
 
-    let approved = tool_json(&session.tool("kora_briefing", json!({"budget_tokens": 500})));
-    assert_eq!(approved["inbox_pending"], 0);
+    let approved = tool_json(&session.tool("kora_context", json!({"budget_tokens": 600})));
+    assert_eq!(approved["pending_inbox_count"], 0);
     assert!(
-        approved["markdown"]
+        approved["profile_markdown"]
             .as_str()
             .expect("markdown")
             .contains(SECRET),
-        "approved memory missing from briefing: {approved}"
+        "approved memory missing from context: {approved}"
     );
-    let approved_profile =
-        session.call("resources/read", json!({"uri": "kora://profile/briefing"}));
+    assert!(
+        !approved.to_string().contains(SUPERSEDED),
+        "context leaked superseded text: {approved}"
+    );
+    let approved_profile = session.call("resources/read", json!({"uri": "kora://context"}));
     let approved_text = resource_text(&approved_profile);
     assert_eq!(resource_inbox_pending(approved_text), 0);
     assert!(approved_text.contains(SECRET), "{approved_text}");
+    assert!(!approved_text.contains(SUPERSEDED), "{approved_text}");
 
     let recalled_after = tool_json(&session.tool(
-        "kora_recall_memory",
-        json!({"query": SECRET, "space": "uav-mec-rl", "limit": 5}),
+        "kora_find",
+        json!({"query": SECRET, "scope": "memories", "space": "uav-mec-rl", "limit": 5}),
     ));
     assert!(
         recalled_after.to_string().contains(SECRET),
-        "approved memory missing from recall: {recalled_after}"
+        "approved memory missing from find: {recalled_after}"
     );
+    let superseded_find = tool_json(&session.tool(
+        "kora_find",
+        json!({"query": SUPERSEDED, "scope": "all", "space": "uav-mec-rl", "limit": 8}),
+    ));
+    assert!(
+        !superseded_find.to_string().contains(SUPERSEDED),
+        "find leaked superseded text: {superseded_find}"
+    );
+}
+
+#[test]
+fn write_modes_batch_read_and_remember_conflicts() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let home_path = home.path().to_path_buf();
+    let mut session = Session::spawn(&home_path);
+    session.call("initialize", json!({}));
+    session.notify("notifications/initialized");
+
+    let first = tool_json(&session.tool(
+        "kora_write",
+        json!({
+            "title": "Flight Plan",
+            "body": "Original MAPPO notes.",
+            "space": "uav-mec-rl",
+            "tags": ["plan"],
+            "source": "integration-test"
+        }),
+    ));
+    let first_id = note_id(&first);
+    assert_eq!(first["meta"]["title"], "Flight Plan");
+
+    let second = tool_json(&session.tool(
+        "kora_write",
+        json!({
+            "title": "Reward Notes",
+            "body": "Sparse penalty details.",
+            "space": "uav-mec-rl"
+        }),
+    ));
+    let second_id = note_id(&second);
+
+    let batch = tool_json(&session.tool(
+        "kora_read",
+        json!({"ids": [first_id.clone(), second_id.clone()]}),
+    ));
+    let notes = batch["notes"].as_array().expect("notes");
+    assert_eq!(notes.len(), 2);
+    assert_eq!(note_id(&notes[0]), first_id);
+    assert_eq!(note_id(&notes[1]), second_id);
+
+    let replaced = tool_json(&session.tool(
+        "kora_write",
+        json!({
+            "id": first_id,
+            "body": "Replaced MAPPO notes with GRPO mention."
+        }),
+    ));
+    assert_eq!(replaced["meta"]["title"], "Flight Plan");
+    assert_eq!(replaced["meta"]["space"], "uav-mec-rl");
+    assert_eq!(replaced["meta"]["tags"], json!(["plan"]));
+    assert!(replaced["body"]
+        .as_str()
+        .expect("body")
+        .contains("Replaced MAPPO"));
+
+    let appended = tool_json(&session.tool(
+        "kora_write",
+        json!({
+            "id": first_id,
+            "mode": "append",
+            "body": "Appended landing checklist."
+        }),
+    ));
+    let appended_body = appended["body"].as_str().expect("body");
+    assert!(appended_body.contains("Replaced MAPPO"), "{appended_body}");
+    assert!(
+        appended_body.contains("Appended landing checklist."),
+        "{appended_body}"
+    );
+
+    let engine =
+        KoraEngine::open(Some(&home_path), Box::new(LocalBilingualEmbedder)).expect("open vault");
+    engine
+        .create_memory(&CreateMemoryInput {
+            text: "Prefer MAPPO for multi-UAV trajectory planning.".to_string(),
+            kind: Some("preference".to_string()),
+            space: Some("uav-mec-rl".to_string()),
+            pinned: true,
+            ..CreateMemoryInput::default()
+        })
+        .expect("active memory");
+    drop(engine);
+
+    let conflicted = tool_json(&session.tool(
+        "kora_remember",
+        json!({
+            "content": "Prefer MAPPO for multi-UAV trajectory planning.",
+            "category": "preference",
+            "space": "uav-mec-rl"
+        }),
+    ));
+    assert_eq!(conflicted["status"], "inbox");
+    assert!(
+        conflicted["conflict_candidates_count"]
+            .as_u64()
+            .expect("count")
+            >= 1,
+        "expected a conflict candidate: {conflicted}"
+    );
+
+    let missing_read = session.tool("kora_read", json!({}));
+    assert_eq!(missing_read["isError"], true, "{missing_read}");
+    assert!(
+        tool_text(&missing_read).contains("provide id, ids, or title"),
+        "{missing_read}"
+    );
+
+    let missing_title = session.tool("kora_write", json!({"body": "no title"}));
+    assert_eq!(missing_title["isError"], true, "{missing_title}");
 }
 
 #[test]
@@ -502,7 +630,7 @@ fn invalid_json_and_missing_note_are_reported() {
 
     assert_eq!(session.call("ping", json!({})), json!({}));
 
-    let missing = session.tool("kora_read_note", json!({"doc_id": "doc_missing_note"}));
+    let missing = session.tool("kora_read", json!({"id": "doc_missing_note"}));
     assert_eq!(missing["isError"], true, "{missing}");
     assert!(tool_text(&missing).contains("not found"), "{missing}");
     assert!(missing.get("error").is_none());
@@ -519,6 +647,12 @@ fn invalid_json_and_missing_note_are_reported() {
     let unknown_prompt = session.request("prompts/get", json!({"name": "missing-prompt"}));
     assert_eq!(unknown_prompt["error"]["code"], -32601, "{unknown_prompt}");
 
-    let missing_space = session.request("prompts/get", json!({"name": "distill-space"}));
+    let missing_space = session.request("prompts/get", json!({"name": "distill-notes"}));
     assert_eq!(missing_space["error"]["code"], -32602, "{missing_space}");
+
+    let legacy = session.request(
+        "tools/call",
+        json!({"name": "kora_briefing", "arguments": {}}),
+    );
+    assert_eq!(legacy["error"]["code"], -32601, "{legacy}");
 }

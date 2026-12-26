@@ -108,7 +108,17 @@ CREATE INDEX IF NOT EXISTS idx_edges_dst_id ON edges(dst_id, src_id);
 CREATE INDEX IF NOT EXISTS idx_entities_mention_count ON entities(mention_count DESC, name ASC, id ASC);
 CREATE INDEX IF NOT EXISTS idx_entities_kind ON entities(kind, mention_count DESC);
 
-INSERT INTO schema_meta (key, value) VALUES ('schema_version', '2')
+CREATE TABLE IF NOT EXISTS note_voice_meta (
+    doc_id TEXT PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,
+    asr_raw TEXT NOT NULL,
+    asr_model TEXT NOT NULL DEFAULT '',
+    speaker_profile TEXT NOT NULL DEFAULT '',
+    prompt_used TEXT NOT NULL DEFAULT '',
+    feedback_sent INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+
+INSERT INTO schema_meta (key, value) VALUES ('schema_version', '3')
 ON CONFLICT(key) DO UPDATE SET value = excluded.value;
 "#;
 
@@ -126,7 +136,7 @@ pub fn configure_connection(conn: &Connection) -> KoraResult<()> {
     Ok(())
 }
 
-/// Create the v2 schema. Safe to call on every open.
+/// Create the v3 schema. Safe to call on every open.
 pub fn init_schema(conn: &Connection) -> KoraResult<()> {
     retry_busy(|| {
         conn.execute_batch(SCHEMA)?;

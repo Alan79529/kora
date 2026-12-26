@@ -108,7 +108,7 @@ export async function registerKoraInUserPath(): Promise<PathRegisterResult> {
   return invokeCommand<PathRegisterResult>("register_kora_in_user_path");
 }
 
-export function buildCursorMcpSnippet(info: {
+export function buildMcpConfigSnippet(info: {
   kora_home: string;
   mcp_exe_path: string;
 }): string {

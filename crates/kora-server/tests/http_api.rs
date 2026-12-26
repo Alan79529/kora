@@ -30,12 +30,18 @@ struct MockAsr {
 #[derive(Default)]
 struct Captured {
     prompt: String,
+    hotwords: String,
+    glossary_postprocess: String,
     response_format: String,
     speaker_profile: String,
     denoise: String,
     language: String,
     file_name: String,
     feedback: Option<Value>,
+    switch: Option<Value>,
+    enroll_name: String,
+    enroll_files: usize,
+    deleted_speaker: String,
 }
 
 fn harness(asr_server_url: &str) -> Harness {
@@ -63,9 +69,32 @@ async fn spawn_mock_asr() -> MockAsr {
     let captured = Arc::new(Mutex::new(Captured::default()));
     let state = Arc::clone(&captured);
     let app = Router::new()
-        .route("/health", get(|| async { Json(json!({"status": "ok"})) }))
+        .route(
+            "/health",
+            get(|| async {
+                Json(json!({
+                    "status": "ok",
+                    "loaded": true,
+                    "model": "v6-large-v3-pro",
+                    "model_path": "D:/hf_cache/exported/v6/exp13_v6_large_v3_grpo/ct2_int8_fp16",
+                    "device": "cuda",
+                    "compute_type": "int8_float16",
+                    "vram_mb": 2040.0,
+                    "cold_start_sec": 1.2,
+                    "speaker_encoder": "cam++"
+                }))
+            }),
+        )
         .route("/v1/audio/transcriptions", post(mock_transcribe))
         .route("/v1/feedback", post(mock_feedback))
+        .route("/v1/feedback/hotwords", get(mock_feedback_hotwords))
+        .route("/v1/models/switch", post(mock_switch))
+        .route("/v1/speakers", get(mock_list_speakers))
+        .route("/v1/speakers/enroll", post(mock_enroll_speaker))
+        .route(
+            "/v1/speakers/{name}",
+            axum::routing::delete(mock_delete_speaker),
+        )
         .with_state(state);
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock");
     let port = listener.local_addr().expect("mock addr").port();
@@ -92,6 +121,8 @@ async fn mock_transcribe(
             let text = field.text().await.expect("asr text");
             match name.as_str() {
                 "prompt" => seen.prompt = text,
+                "hotwords" => seen.hotwords = text,
+                "glossary_postprocess" => seen.glossary_postprocess = text,
                 "response_format" => seen.response_format = text,
                 "speaker_profile" => seen.speaker_profile = text,
                 "denoise" => seen.denoise = text,
@@ -100,12 +131,85 @@ async fn mock_transcribe(
             }
         }
     }
-    *captured.lock().expect("capture") = seen;
+    {
+        let mut slot = captured.lock().expect("capture");
+        seen.feedback = slot.feedback.clone();
+        seen.switch = slot.switch.clone();
+        seen.enroll_name = slot.enroll_name.clone();
+        seen.enroll_files = slot.enroll_files;
+        seen.deleted_speaker = slot.deleted_speaker.clone();
+        *slot = seen;
+    }
     Json(json!({
         "text": "transcribed ZXCVBN utterance",
         "language": "zh",
-        "segments": [{"text": "transcribed ZXCVBN utterance"}]
+        "model": "v6-large-v3-pro",
+        "segments": [{"text": "transcribed ZXCVBN utterance"}],
+        "speaker_segments_kept": 12,
+        "speaker_segments_rejected": 4,
+        "speaker_mean_similarity": 0.81
     }))
+}
+
+async fn mock_feedback_hotwords() -> Json<Value> {
+    Json(json!({
+        "terms": ["MAPPO", "MEC"],
+        "hotwords_string": "MAPPO, MEC",
+        "count": 2
+    }))
+}
+
+async fn mock_switch(
+    State(captured): State<Arc<Mutex<Captured>>>,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    captured.lock().expect("capture").switch = Some(body.clone());
+    Json(json!({
+        "loaded": true,
+        "model": body.get("model_name").and_then(Value::as_str).unwrap_or("v6-large-v3-pro"),
+        "model_path": body.get("model_path").cloned().unwrap_or(Value::Null),
+        "vram_mb": 2040.0
+    }))
+}
+
+async fn mock_list_speakers() -> Json<Value> {
+    Json(json!({
+        "object": "list",
+        "data": [{"name": "cam-plus"}]
+    }))
+}
+
+async fn mock_enroll_speaker(
+    State(captured): State<Arc<Mutex<Captured>>>,
+    mut multipart: Multipart,
+) -> Json<Value> {
+    let mut name = String::new();
+    let mut files = 0usize;
+    while let Some(field) = multipart.next_field().await.expect("enroll field") {
+        let field_name = field.name().unwrap_or("").to_string();
+        if field_name == "file" || field_name == "files" {
+            let bytes = field.bytes().await.expect("enroll audio");
+            if !bytes.is_empty() {
+                files += 1;
+            }
+        } else if field_name == "name" {
+            name = field.text().await.expect("enroll name");
+        }
+    }
+    {
+        let mut slot = captured.lock().expect("capture");
+        slot.enroll_name = name.clone();
+        slot.enroll_files = files;
+    }
+    Json(json!({"name": name, "clips": files}))
+}
+
+async fn mock_delete_speaker(
+    State(captured): State<Arc<Mutex<Captured>>>,
+    axum::extract::Path(name): axum::extract::Path<String>,
+) -> Json<Value> {
+    captured.lock().expect("capture").deleted_speaker = name.clone();
+    Json(json!({"deleted": true, "name": name}))
 }
 
 async fn mock_feedback(
@@ -218,6 +322,49 @@ fn post_multipart(uri: &str, fields: &[(&str, &str)], file: Option<FilePart<'_>>
         .expect("multipart request")
 }
 
+fn post_multipart_files(
+    uri: &str,
+    fields: &[(&str, &str)],
+    files: &[(&str, FilePart<'_>)],
+) -> Request<Body> {
+    let boundary = "----KoraTestBoundary7MA";
+    let mut body = Vec::new();
+    for (name, value) in fields {
+        body.extend_from_slice(
+            format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").as_bytes(),
+        );
+    }
+    for (field_name, file) in files {
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"{field_name}\"; filename=\"{}\"\r\nContent-Type: {}\r\n\r\n",
+                file.filename, file.content_type
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(file.bytes);
+        body.extend_from_slice(b"\r\n");
+    }
+    body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+    Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header(
+            "content-type",
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(Body::from(body))
+        .expect("multipart request")
+}
+
+fn delete_request(uri: &str) -> Request<Body> {
+    Request::builder()
+        .method("DELETE")
+        .uri(uri)
+        .body(Body::empty())
+        .expect("delete request")
+}
+
 #[tokio::test]
 async fn health_notes_search_and_import() {
     let harness = harness("http://127.0.0.1:9");
@@ -225,7 +372,7 @@ async fn health_notes_search_and_import() {
 
     let (status, health) = get_json(app, "/health").await;
     assert_eq!(status, StatusCode::OK, "{health}");
-    assert_eq!(health["version"], "0.6.0");
+    assert_eq!(health["version"], "3.0.0");
     assert!(
         health["state_fingerprint"]
             .as_str()
@@ -620,6 +767,11 @@ async fn asr_transcribe_injects_glossary_and_saves_note() {
         )
     );
     assert_eq!(health["upstream"]["status"], "ok");
+    assert_eq!(health["loaded"], true);
+    assert_eq!(health["model"], "v6-large-v3-pro");
+    assert_eq!(health["device"], "cuda");
+    assert_eq!(health["compute_type"], "int8_float16");
+    assert_eq!(health["speaker_encoder"], "cam++");
 
     let (status, transcribed) = send(
         app,
@@ -662,6 +814,22 @@ async fn asr_transcribe_injects_glossary_and_saves_note() {
         .as_str()
         .unwrap()
         .contains("transcribed ZXCVBN utterance"));
+    assert_eq!(
+        transcribed["saved_note"]["voice_meta"]["asr_raw"],
+        "transcribed ZXCVBN utterance"
+    );
+    assert_eq!(
+        transcribed["saved_note"]["voice_meta"]["asr_model"],
+        "v6-large-v3-pro"
+    );
+    assert_eq!(
+        transcribed["saved_note"]["voice_meta"]["speaker_profile"],
+        "cam-plus"
+    );
+    assert_eq!(
+        transcribed["saved_note"]["voice_meta"]["feedback_sent"],
+        false
+    );
     let saved_id = transcribed["saved_note"]["meta"]["id"]
         .as_str()
         .unwrap()
@@ -690,6 +858,12 @@ async fn asr_transcribe_injects_glossary_and_saves_note() {
             "{}",
             captured.prompt
         );
+        assert!(
+            !captured.hotwords.trim().is_empty(),
+            "transcribe must forward hotwords: {}",
+            captured.hotwords
+        );
+        assert_eq!(captured.glossary_postprocess, "true");
     }
 
     let (status, stored) = get_json(app, &format!("/v1/notes/{saved_id}")).await;
@@ -758,11 +932,11 @@ async fn asr_transcribe_unreachable_is_bad_gateway() {
     assert_eq!(status, StatusCode::BAD_GATEWAY, "{failed}");
     assert_eq!(failed["code"], "asr_unreachable");
     let message = failed["error"].as_str().unwrap();
+    assert_eq!(message, "Local voice engine is unreachable");
     assert!(
-        message.contains("Local whisper-cs-asr server unreachable at"),
+        !message.to_ascii_lowercase().contains("reqwest"),
         "{message}"
     );
-    assert!(message.contains(&base), "{message}");
 }
 
 #[tokio::test]
@@ -900,11 +1074,11 @@ async fn asr_transcribe_dropped_connection_is_bad_gateway() {
     assert_eq!(status, StatusCode::BAD_GATEWAY, "{failed}");
     assert_eq!(failed["code"], "asr_unreachable");
     let message = failed["error"].as_str().unwrap();
+    assert_eq!(message, "Local voice engine is unreachable");
     assert!(
-        message.contains("Local whisper-cs-asr server unreachable at"),
+        !message.to_ascii_lowercase().contains("reqwest"),
         "{message}"
     );
-    assert!(message.contains(&base), "{message}");
 }
 
 #[tokio::test]
@@ -915,8 +1089,8 @@ async fn asr_transcribe_upstream_500_is_bad_gateway() {
     assert_eq!(status, StatusCode::BAD_GATEWAY, "{failed}");
     assert_eq!(failed["code"], "asr_upstream");
     let message = failed["error"].as_str().unwrap();
-    assert!(message.contains("HTTP 500"), "{message}");
-    assert!(message.contains(&base), "{message}");
+    assert_eq!(message, "Local voice engine returned an error");
+    assert!(!message.contains("boom"), "{message}");
 }
 
 #[tokio::test]
@@ -927,8 +1101,8 @@ async fn asr_transcribe_malformed_json_is_bad_gateway() {
     assert_eq!(status, StatusCode::BAD_GATEWAY, "{failed}");
     assert_eq!(failed["code"], "asr_upstream");
     let message = failed["error"].as_str().unwrap();
-    assert!(message.contains("malformed JSON"), "{message}");
-    assert!(message.contains(&base), "{message}");
+    assert_eq!(message, "Local voice engine returned an invalid response");
+    assert!(!message.contains("{not-json"), "{message}");
 }
 
 #[tokio::test]
@@ -977,7 +1151,7 @@ async fn asr_config_rebuild_graph_and_note_snapshot() {
     assert_eq!(status, StatusCode::OK, "{health}");
     assert_eq!(health["asr_server_url"], "http://127.0.0.1:9001");
     assert_eq!(health["asr_ws_url"], "ws://127.0.0.1:9001/v1/audio/stream");
-    assert_eq!(health["version"], "0.6.0");
+    assert_eq!(health["version"], "3.0.0");
 
     let persisted = std::fs::read_to_string(home.path().join("asr_config.json")).expect("asr json");
     assert!(persisted.contains("http://127.0.0.1:9001"), "{persisted}");
@@ -1261,6 +1435,115 @@ async fn cors_allowlist_echoes_local_origins_and_hides_foreign() {
 }
 
 #[tokio::test]
+async fn m1_find_suggest_update_and_glossary_routes() {
+    let harness = harness("http://127.0.0.1:9");
+    let app = &harness.app;
+
+    let (status, target) = send_json(
+        app,
+        "POST",
+        "/v1/notes",
+        note("MAPPO Planner", "Target note for backlinks.", "uav-mec-rl"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{target}");
+    let target_id = target["meta"]["id"].as_str().unwrap().to_string();
+
+    let (status, source) = send_json(
+        app,
+        "POST",
+        "/v1/notes",
+        note(
+            "Experiment Log",
+            "Discuss MAPPO Planner and MAPPO in this log. MAPPO again.",
+            "uav-mec-rl",
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{source}");
+
+    let (status, suggestions) = send_json(
+        app,
+        "POST",
+        "/v1/notes/suggest-links",
+        json!({
+            "body": "Please cite MAPPO Planner and MAPPO here.",
+            "limit": 8
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{suggestions}");
+    assert!(suggestions["suggestions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| item["term"] == "MAPPO Planner"));
+
+    let (status, memory) = send_json(
+        app,
+        "POST",
+        "/v1/memories",
+        json!({
+            "text": "ACTIVE_FIND prefer MAPPO.",
+            "kind": "preference",
+            "space": "uav-mec-rl",
+            "pinned": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{memory}");
+    let memory_id = memory["id"].as_str().unwrap().to_string();
+
+    let (status, updated) = send_json(
+        app,
+        "PUT",
+        &format!("/v1/memories/{memory_id}"),
+        json!({
+            "text": "ACTIVE_FIND prefer GRPO now.",
+            "kind": "principle",
+            "pinned": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    assert_eq!(updated["text"], "ACTIVE_FIND prefer GRPO now.");
+    assert_eq!(updated["kind"], "principle");
+
+    let (status, found) =
+        get_json(app, "/v1/find?q=MAPPO&scope=all&space=uav-mec-rl&limit=8").await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    assert!(found["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|hit| { hit["title"] == "MAPPO Planner" || hit["title"] == "Experiment Log" }));
+    assert!(found["memories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|hit| hit["memory"]["status"] == "active"));
+
+    let (status, glossary) = get_json(
+        app,
+        &format!("/v1/glossary?budget_tokens=180&active_doc_id={target_id}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{glossary}");
+    assert!(glossary["hotwords"].is_string(), "{glossary}");
+    assert!(glossary["prompt"].is_string(), "{glossary}");
+    assert!(glossary.get("token_estimate").is_some(), "{glossary}");
+
+    let (status, missing) = send_json(
+        app,
+        "POST",
+        &format!("/v1/notes/{target_id}/voice-feedback-sent"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{missing}");
+}
+
+#[tokio::test]
 async fn clip_url_rejects_ssrf_targets() {
     let harness = harness("http://127.0.0.1:9");
     let app = &harness.app;
@@ -1278,4 +1561,241 @@ async fn clip_url_rejects_ssrf_targets() {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{url} {body}");
         assert_eq!(body["code"], "bad_request", "{url} {body}");
     }
+}
+
+#[tokio::test]
+async fn asr_v6_switch_speakers_and_dual_channel_transcribe() {
+    let mock = spawn_mock_asr().await;
+    let harness = harness(&mock.base);
+    let app = &harness.app;
+
+    let (status, blank) =
+        send_json(app, "POST", "/v1/asr/switch", json!({"model_path": "   "})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{blank}");
+    assert_eq!(blank["code"], "asr_bad_request");
+
+    let (status, switched) = send_json(
+        app,
+        "POST",
+        "/v1/asr/switch",
+        json!({
+            "model_path": "D:/hf_cache/exported/v5/exp10_tech_overlap_sft/ct2_int8_fp16",
+            "model_name": "v5-turbo-fast"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{switched}");
+    assert_eq!(switched["ok"], true);
+    assert_eq!(switched["model"], "v5-turbo-fast");
+    assert_eq!(
+        switched["model_path"],
+        "D:/hf_cache/exported/v5/exp10_tech_overlap_sft/ct2_int8_fp16"
+    );
+    assert_eq!(switched["vram_mb"], 2040.0);
+    {
+        let captured = mock.captured.lock().expect("capture");
+        let forwarded = captured.switch.as_ref().expect("switch");
+        assert_eq!(
+            forwarded["model_path"],
+            "D:/hf_cache/exported/v5/exp10_tech_overlap_sft/ct2_int8_fp16"
+        );
+        assert_eq!(forwarded["model_name"], "v5-turbo-fast");
+    }
+
+    let (status, speakers) = get_json(app, "/v1/asr/speakers").await;
+    assert_eq!(status, StatusCode::OK, "{speakers}");
+    assert_eq!(speakers["data"][0]["name"], "cam-plus");
+
+    let (status, enrolled) = send(
+        app,
+        post_multipart_files(
+            "/v1/asr/speakers/enroll",
+            &[("name", "author")],
+            &[
+                (
+                    "file",
+                    FilePart {
+                        filename: "clip-a.wav",
+                        content_type: "audio/wav",
+                        bytes: b"RIFFenroll-a",
+                    },
+                ),
+                (
+                    "files",
+                    FilePart {
+                        filename: "clip-b.wav",
+                        content_type: "audio/wav",
+                        bytes: b"RIFFenroll-b",
+                    },
+                ),
+            ],
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{enrolled}");
+    assert_eq!(enrolled["name"], "author");
+    {
+        let captured = mock.captured.lock().expect("capture");
+        assert_eq!(captured.enroll_name, "author");
+        assert_eq!(captured.enroll_files, 2);
+    }
+
+    let (status, deleted) = send(app, delete_request("/v1/asr/speakers/author")).await;
+    assert_eq!(status, StatusCode::OK, "{deleted}");
+    assert_eq!(deleted["deleted"], true);
+    assert_eq!(
+        mock.captured.lock().expect("capture").deleted_speaker,
+        "author"
+    );
+
+    let (status, memory) = send_json(
+        app,
+        "POST",
+        "/v1/memories",
+        json!({
+            "text": "ZXCVBN anchors the glossary",
+            "kind": "principle",
+            "space": "uav-mec-rl",
+            "pinned": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{memory}");
+
+    let (status, transcribed) = send(
+        app,
+        post_multipart(
+            "/v1/asr/transcribe",
+            &[
+                ("space", "uav-mec-rl"),
+                ("prompt", "custom-term"),
+                ("hotwords", "sqlite-vec"),
+                ("speaker_profile", "cam-plus"),
+                ("save_as_note", "true"),
+                ("title", "V6 capture"),
+            ],
+            Some(FilePart {
+                filename: "sample.wav",
+                content_type: "audio/wav",
+                bytes: b"RIFFv6-wav",
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{transcribed}");
+    assert_eq!(transcribed["transcript"], "transcribed ZXCVBN utterance");
+    assert_eq!(transcribed["asr_model"], "v6-large-v3-pro");
+    assert_eq!(transcribed["speaker_diagnostics"]["kept"], 12);
+    assert_eq!(transcribed["speaker_diagnostics"]["rejected"], 4);
+    assert_eq!(transcribed["speaker_diagnostics"]["mean_similarity"], 0.81);
+    let hotwords_used = transcribed["hotwords_used"].as_str().unwrap();
+    assert!(
+        hotwords_used
+            .split_whitespace()
+            .any(|term| term.eq_ignore_ascii_case("sqlite-vec")),
+        "{hotwords_used}"
+    );
+    assert_eq!(
+        transcribed["saved_note"]["voice_meta"]["prompt_used"],
+        transcribed["glossary_used"]
+    );
+    let saved_id = transcribed["saved_note"]["meta"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    {
+        let captured = mock.captured.lock().expect("capture");
+        assert!(
+            captured.prompt.contains("custom-term"),
+            "{}",
+            captured.prompt
+        );
+        assert!(
+            captured
+                .hotwords
+                .split_whitespace()
+                .any(|term| term.eq_ignore_ascii_case("sqlite-vec")),
+            "{}",
+            captured.hotwords
+        );
+        assert_eq!(captured.glossary_postprocess, "true");
+        assert_eq!(captured.response_format, "verbose_json");
+    }
+
+    let (status, feedback) = send_json(
+        app,
+        "POST",
+        "/v1/asr/feedback",
+        json!({
+            "asr_raw": "transcribed ZXCVBN utterance",
+            "user_corrected": "transcribed ZXCVBN utterance corrected",
+            "speaker_profile": "cam-plus",
+            "domain": "uav-mec-rl",
+            "prompt_used": transcribed["glossary_used"],
+            "doc_id": saved_id
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{feedback}");
+    {
+        let captured = mock.captured.lock().expect("capture");
+        let forwarded = captured.feedback.as_ref().expect("feedback");
+        assert_eq!(forwarded["prompt_used"], transcribed["glossary_used"]);
+        assert!(forwarded.get("doc_id").is_none(), "{forwarded}");
+    }
+    let (status, stored) = get_json(app, &format!("/v1/notes/{saved_id}")).await;
+    assert_eq!(status, StatusCode::OK, "{stored}");
+    assert_eq!(stored["voice_meta"]["feedback_sent"], true);
+}
+
+#[tokio::test]
+async fn asr_transcribe_maps_busy_loading_and_missing_speaker() {
+    for (upstream, expected_status, expected_code, expected_message) in [
+        (
+            StatusCode::TOO_MANY_REQUESTS,
+            StatusCode::TOO_MANY_REQUESTS,
+            "asr_busy",
+            "Local voice engine is busy",
+        ),
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "asr_loading",
+            "Local voice engine is still loading",
+        ),
+        (
+            StatusCode::NOT_FOUND,
+            StatusCode::NOT_FOUND,
+            "speaker_not_found",
+            "Speaker profile was not found",
+        ),
+        (
+            StatusCode::BAD_REQUEST,
+            StatusCode::BAD_REQUEST,
+            "asr_bad_request",
+            "Invalid transcription request",
+        ),
+    ] {
+        let base = spawn_raw_asr(upstream, "busy").await;
+        let harness = harness(&base);
+        let (status, failed) = post_transcribe_sample(&harness.app).await;
+        assert_eq!(status, expected_status, "{failed}");
+        assert_eq!(failed["code"], expected_code, "{failed}");
+        assert_eq!(failed["error"], expected_message, "{failed}");
+    }
+}
+
+#[tokio::test]
+async fn asr_switch_unsupported_when_upstream_missing() {
+    let base = spawn_raw_asr(StatusCode::OK, "{}").await;
+    let harness = harness(&base);
+    let (status, failed) = send_json(
+        &harness.app,
+        "POST",
+        "/v1/asr/switch",
+        json!({"model_path": "D:/models/v6"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{failed}");
+    assert_eq!(failed["code"], "switch_unsupported");
 }

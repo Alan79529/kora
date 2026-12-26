@@ -9,25 +9,30 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::db::with_immediate_tx;
 use crate::embedder::{encode_f32_le, Embedder, PendingEmbedder};
-use crate::glossary::{export_domain_glossary, DomainGlossary};
+use crate::glossary::{export_domain_glossary, export_domain_glossary_for_context, DomainGlossary};
 use crate::graph::{
-    graph_neighbors, graph_snapshot_with_options as snapshot_with_options,
-    rebuild_graph as rebuild_graph_store, sync_document_graph, sync_memory_graph, unlink_target,
-    GraphNeighborhood, GraphRebuildReport, GraphSnapshot, GraphSnapshotOptions,
+    get_backlinks, graph_neighbors, graph_snapshot_with_options as snapshot_with_options,
+    rebuild_graph as rebuild_graph_store, suggest_wikilinks, sync_document_graph,
+    sync_memory_graph, unlink_target, BacklinkRef, GraphNeighborhood, GraphNode,
+    GraphRebuildReport, GraphSnapshot, GraphSnapshotOptions, WikilinkSuggestion,
 };
 use crate::memory::{
-    approve_prepared, commit_draft, compile_briefing, delete_memory,
-    find_conflict_candidates_from_vector, list_inbox, list_memories, prepare_creation,
-    prepare_proposal, prepare_revision, recall_memories_from_vector, reject_inbox_item, set_pin,
-    supersede_with_draft, ConflictCandidate, CreateMemoryInput, InboxItem, MemoryBriefing,
-    MemoryHit, MemoryRecord, ProposeMemoryInput,
+    apply_memory_update, approve_prepared, commit_draft, compile_briefing,
+    compile_context_from_vector, delete_memory, find_conflict_candidates_from_vector, list_inbox,
+    list_memories, prepare_creation, prepare_memory_update, prepare_proposal, prepare_revision,
+    recall_memories_from_vector, reject_inbox_item, set_pin, supersede_with_draft, AgentContext,
+    ConflictCandidate, CreateMemoryInput, InboxItem, MemoryBriefing, MemoryHit, MemoryRecord,
+    ProposeMemoryInput, UpdateMemoryInput,
 };
 use crate::onnx_embedder::{auto_embedder, lazy_auto_embedder};
 use crate::paths::KoraPaths;
-use crate::search::{hybrid_search_with_vector, SearchHit, SearchMode, SearchQuery};
+use crate::search::{
+    hybrid_search_with_vector, FindScope, SearchHit, SearchMode, SearchQuery, UnifiedFindQuery,
+    UnifiedFindResult,
+};
 use crate::vault::{
     self, extract_inline_tags, extract_wikilinks, list_notes, list_spaces, NoteDetail, NoteInput,
-    NoteRecord, SpaceSummary, DEFAULT_IMPORT_MAX_FILES,
+    NoteRecord, SpaceSummary, VoiceNoteMeta, VoiceNoteMetaInput, DEFAULT_IMPORT_MAX_FILES,
 };
 use crate::{open_db, KoraError, KoraResult};
 
@@ -348,7 +353,73 @@ impl KoraEngine {
             vault::fetch_record(&conn, id)?
                 .ok_or_else(|| KoraError::NotFound { id: id.to_string() })?
         };
-        vault::load_note_detail(&self.paths, meta)
+        let mut detail = vault::load_note_detail(&self.paths, meta)?;
+        let conn = self.lock()?;
+        vault::enrich_note_detail(&conn, &mut detail)?;
+        Ok(detail)
+    }
+
+    pub fn find_note_by_title(&self, title: &str) -> KoraResult<Option<NoteRecord>> {
+        let conn = self.lock()?;
+        vault::find_note_by_title(&conn, title)
+    }
+
+    pub fn append_to_note(&self, doc_id: &str, addition: &str) -> KoraResult<NoteDetail> {
+        let existing = self.get_note(doc_id)?;
+        let addition = addition.trim();
+        if addition.is_empty() {
+            return Err(KoraError::invalid("append text is empty"));
+        }
+        let body = if existing.body.trim().is_empty() {
+            addition.to_string()
+        } else {
+            format!("{}\n\n{addition}", existing.body.trim_end())
+        };
+        self.update_note(
+            doc_id,
+            &NoteInput {
+                title: existing.meta.title,
+                body,
+                space: existing.meta.space,
+                tags: existing.meta.tags,
+                source: existing.meta.source,
+            },
+        )?;
+        self.get_note(doc_id)
+    }
+
+    pub fn set_voice_meta(
+        &self,
+        doc_id: &str,
+        input: &VoiceNoteMetaInput,
+    ) -> KoraResult<VoiceNoteMeta> {
+        let conn = self.lock()?;
+        vault::set_voice_meta(&conn, doc_id, input)
+    }
+
+    pub fn get_voice_meta(&self, doc_id: &str) -> KoraResult<Option<VoiceNoteMeta>> {
+        let conn = self.lock()?;
+        vault::get_voice_meta(&conn, doc_id)
+    }
+
+    pub fn mark_voice_feedback_sent(&self, doc_id: &str) -> KoraResult<()> {
+        let conn = self.lock()?;
+        vault::mark_voice_feedback_sent(&conn, doc_id)
+    }
+
+    pub fn get_backlinks(&self, doc_id: &str) -> KoraResult<Vec<BacklinkRef>> {
+        let conn = self.lock()?;
+        get_backlinks(&conn, doc_id)
+    }
+
+    pub fn suggest_wikilinks(
+        &self,
+        doc_id: Option<&str>,
+        body: &str,
+        limit: usize,
+    ) -> KoraResult<Vec<WikilinkSuggestion>> {
+        let conn = self.lock()?;
+        suggest_wikilinks(&conn, doc_id, body, limit)
     }
 
     pub fn list_notes(
@@ -531,6 +602,14 @@ impl KoraEngine {
         delete_memory(&conn, id)
     }
 
+    pub fn update_memory(&self, id: &str, input: &UpdateMemoryInput) -> KoraResult<MemoryRecord> {
+        let prepared = prepare_memory_update(self.embedder.as_ref(), input)?;
+        let conn = self.lock()?;
+        let record = apply_memory_update(&conn, id, &prepared)?;
+        sync_memory_graph(&conn, &record.id, &record.space, &record.text)?;
+        Ok(record)
+    }
+
     pub fn recall_memories(
         &self,
         query: &str,
@@ -560,6 +639,99 @@ impl KoraEngine {
     ) -> KoraResult<MemoryBriefing> {
         let conn = self.lock()?;
         compile_briefing(&conn, budget_tokens, space)
+    }
+
+    pub fn compile_context(
+        &self,
+        space: Option<&str>,
+        topic: Option<&str>,
+        budget_tokens: usize,
+    ) -> KoraResult<AgentContext> {
+        let topic = topic.map(str::trim).filter(|value| !value.is_empty());
+        let topic_vector = match topic {
+            Some(value) => self.embedder.embed(value),
+            None => Vec::new(),
+        };
+        let conn = self.lock()?;
+        compile_context_from_vector(&conn, space, topic, &topic_vector, budget_tokens)
+    }
+
+    pub fn unified_find(&self, query: &UnifiedFindQuery) -> KoraResult<UnifiedFindResult> {
+        let limit = if query.limit == 0 { 8 } else { query.limit };
+        let raw_query = query
+            .query
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let query_vector = match raw_query {
+            Some(value) => self.embedder.embed(value),
+            None => Vec::new(),
+        };
+        let model = self.embedder.model_name().to_string();
+        let conn = self.lock()?;
+        let mut result = UnifiedFindResult {
+            notes: Vec::new(),
+            recent_notes: Vec::new(),
+            memories: Vec::new(),
+            related_entities: Vec::new(),
+        };
+        match raw_query {
+            None => {
+                if matches!(query.scope, FindScope::All | FindScope::Notes) {
+                    result.recent_notes = list_notes(
+                        &conn,
+                        query.space.as_deref(),
+                        i64::try_from(limit).unwrap_or(i64::MAX),
+                        0,
+                    )?;
+                }
+                if matches!(query.scope, FindScope::All | FindScope::Memories) {
+                    result.memories =
+                        list_memories(&conn, Some("active"), query.space.as_deref(), false, limit)?
+                            .into_iter()
+                            .map(|memory| MemoryHit {
+                                score: memory.effective_strength,
+                                memory,
+                            })
+                            .collect();
+                }
+            }
+            Some(text) => {
+                if matches!(query.scope, FindScope::All | FindScope::Notes) {
+                    let mut search = SearchQuery::new(text);
+                    search.space = query.space.clone();
+                    search.limit = limit;
+                    search.dedup_by_doc = true;
+                    result.notes =
+                        hybrid_search_with_vector(&conn, &search, &query_vector, &model)?;
+                }
+                if matches!(query.scope, FindScope::All | FindScope::Memories) {
+                    result.memories = recall_memories_from_vector(
+                        &conn,
+                        text,
+                        &query_vector,
+                        query.space.as_deref(),
+                        false,
+                        limit,
+                    )?;
+                }
+            }
+        }
+        if let Some(related) = query
+            .related_to
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            match graph_neighbors(&conn, related, 1, limit) {
+                Ok(neighborhood) => {
+                    result.related_entities = neighborhood_nodes(neighborhood);
+                }
+                Err(KoraError::NotFound { .. } | KoraError::Invalid { .. }) => {}
+                Err(err) => return Err(err),
+            }
+        }
+        Ok(result)
     }
 
     pub fn graph_snapshot(
@@ -617,6 +789,23 @@ impl KoraEngine {
     ) -> KoraResult<DomainGlossary> {
         let conn = self.lock()?;
         export_domain_glossary(&conn, space, budget_tokens)
+    }
+
+    pub fn export_glossary_for_context(
+        &self,
+        space: Option<&str>,
+        active_doc_id: Option<&str>,
+        extra_hotwords: &[String],
+        budget_tokens: usize,
+    ) -> KoraResult<DomainGlossary> {
+        let conn = self.lock()?;
+        export_domain_glossary_for_context(
+            &conn,
+            space,
+            active_doc_id,
+            extra_hotwords,
+            budget_tokens,
+        )
     }
 
     /// Re-embed every live chunk and memory with the active embedder.
@@ -1103,6 +1292,13 @@ fn chunk_embed_text(title: &str, heading: &str, text: &str) -> String {
     } else {
         format!("{title}\n{heading}\n{text}")
     }
+}
+
+fn neighborhood_nodes(neighborhood: GraphNeighborhood) -> Vec<GraphNode> {
+    let mut nodes = Vec::with_capacity(neighborhood.nodes.len() + 1);
+    nodes.push(neighborhood.matched);
+    nodes.extend(neighborhood.nodes);
+    nodes
 }
 
 #[cfg(test)]

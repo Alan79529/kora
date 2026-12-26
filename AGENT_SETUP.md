@@ -23,7 +23,7 @@ Do **not** put binaries or vault data inside a git worktree, and do **not** hard
 
 ## Step 1 — Install `kora-mcp` onto PATH
 
-1. Run `kora-mcp --version` (Windows: `kora-mcp.exe --version`). If it prints `kora-mcp 0.6.0` (or newer) and the binary's directory has **no spaces** *or* is already on the **User** PATH, skip to Step 2.
+1. Run `kora-mcp --version` (Windows: `kora-mcp.exe --version`). If it prints `kora-mcp 3.0.0` (or newer) and the binary's directory has **no spaces** *or* is already on the **User** PATH, skip to Step 2.
 2. If missing, install:
    - **Windows (preferred, zero compile):** from this repo run:
      ```powershell
@@ -142,7 +142,7 @@ Success = exit code 0 and stdout JSON containing `"ok": true`. Expected keys:
 ```json
 {
   "ok": true,
-  "version": "0.6.0",
+  "version": "3.0.0",
   "kora_home": "<default_vault>",
   "embedder_model": "<hash-or-onnx-model-id>",
   "note_count": 0,
@@ -163,11 +163,12 @@ Counts may be nonzero on an existing vault. If `"ok"` is missing or the process 
    | :--- | :--- |
    | Cursor | `~/.cursor/skills/kora/SKILL.md` (or project `.cursor/skills/kora/SKILL.md`) |
    | Claude Code | `~/.claude/skills/kora/SKILL.md` |
+   | Antigravity | `~/.gemini/config/skills/kora/SKILL.md` |
    | Other | skip if no skill directory exists |
 
 2. Tell the human (one short sentence): **toggle/reload the Kora MCP server once** (or restart the agent window) so it picks up PATH + `mcp.json`.
 
-3. After reload, call `kora_briefing` to confirm the connection. Empty briefing on a new vault is success.
+3. After reload, call `kora_context` to confirm the connection. Empty context on a new vault is success.
 
 ---
 
@@ -175,10 +176,10 @@ Counts may be nonzero on an existing vault. If `"ok"` is missing or the process 
 
 Follow [`skills/kora/SKILL.md`](skills/kora/SKILL.md):
 
-1. Session / cross-project start → `kora_briefing`
-2. Domain lookup → `kora_search` + `kora_read_note` + `kora_graph_neighbors`
-3. Durable preferences / conclusions → `kora_propose_memory` (Inbox only; never repo-local lint/build rules)
-4. Structured notes → `kora_save_note` with `[[wikilinks]]` and `#tags`
+1. Session / cross-project start → `kora_context`
+2. Domain lookup → `kora_find` + `kora_read`
+3. Durable preferences / conclusions → `kora_remember` (Inbox only; never repo-local lint/build rules)
+4. Structured notes → `kora_write` with `[[wikilinks]]` and `#tags`
 
 ---
 

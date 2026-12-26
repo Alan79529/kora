@@ -1,12 +1,20 @@
+<div align="center">
+
 # Kora
 
-**Local-First Personal Context OS for Every AI Agent (Zero Cloud LLM API Keys)**
+**Your local vault. Every AI agent's memory.**
 
-Your local vault. Every agent's memory.
+*Local-First Personal Context OS — Apple-inspired desktop knowledge base, human-approved evolving memory, and a 5-tool MCP hub. Zero cloud LLM API keys.*
 
-Kora is a personal knowledge vault, evolving memory, and knowledge graph that lives on your machine. Any MCP-capable agent (for example Cursor, Claude Code, Claude Desktop, Windsurf, Cline, Codex, Antigravity) can read and propose — humans approve. The desktop app never calls a cloud LLM.
+[![Version](https://img.shields.io/badge/release-v3.0.0-007aff?style=flat-square)](https://github.com/Alan79529/kora/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-34c759?style=flat-square)](LICENSE)
+[![Rust](https://img.shields.io/badge/rust-1.87%2B-1d1d1f?style=flat-square)](Cargo.toml)
+[![Tauri 2](https://img.shields.io/badge/desktop-Tauri%202-0a84ff?style=flat-square)](apps/kora-desktop)
+[![MCP](https://img.shields.io/badge/MCP-2024--11--05%20%C2%B7%205%20tools-5856d6?style=flat-square)](crates/kora-mcp)
 
-[English](#english) · [简体中文](#simplified-chinese)
+[English](#english) · [简体中文](#简体中文) · [Agent Self-Install](AGENT_SETUP.md) · [v3 Architecture](docs/plans/kora-v3-architecture-and-design.md)
+
+</div>
 
 ---
 
@@ -14,173 +22,170 @@ Kora is a personal knowledge vault, evolving memory, and knowledge graph that li
 
 ## English
 
-### 🤖 1-Sentence Agent Self-Install
+### Why Kora Exists
 
-Paste into Cursor / Claude Code / Windsurf / Antigravity:
+Modern AI assistants each trap your preferences, domain notes, and hard-won lessons inside their own vendor silo. **Kora belongs to the person, not to a single editor or git repository.**
 
-```text
-Install and connect Kora as my cross-agent knowledge base and memory system following https://github.com/Alan79529/kora/blob/main/AGENT_SETUP.md
-```
-
-Agents: start at [`AGENT_SETUP.md`](AGENT_SETUP.md) (also listed in [`llms.txt`](llms.txt)). Do not ask redundant questions — follow the four steps.
-
-### Why Kora
-
-| Agent-native memory | Kora |
-| :--- | :--- |
-| How to code **in this repo** (lint, build, architecture) | Who **you** are across every agent |
-| Lives in editor rules / `AGENTS.md` | Lives in `$KORA_HOME` (notes, memories, graph) |
-| Per-project | Cross-project, human-governed Inbox |
-
-Kora never replaces project rules. Do not store repo-local lint rules or build commands in Kora.
-
-### Architecture
-
-```text
-  MCP clients (any standard MCP host)
-            │  stdio JSON-RPC 2024-11-05
-            ▼
-     kora-mcp  ──  9 tools + briefing / spaces / glossary resources
-            │
-            ▼
-     kora-core (Rust)                 C++ ONNX Runtime
-       SQLite WAL + FTS5                bge-small-zh-v1.5
-       CJK-bigram + EN hybrid RRF       (optional; hash embedder otherwise)
-       Evolving Memory + Inbox
-       Knowledge graph + glossary
-            ▲
-            │
-     Kora.exe  Tauri 2  macOS-style 3-pane UI
-               Memory Inbox governance (Approve / Edit / Supersede / Reject)
-            │
-            └── optional kora-server 127.0.0.1 HTTP + whisper-cs-asr bridge
-```
-
-| Piece | Role |
-| :--- | :--- |
-| **`kora-core`** | Rust engine: Markdown vault, SQLite WAL, bilingual hybrid search, Inbox memories, graph |
-| **`kora-mcp`** | Standalone stdio MCP server (`kora-mcp.exe` on Windows) |
-| **`kora-desktop`** | Tauri 2 desktop app — Spotlight search, notes, Memory Inbox, graph, local voice capture |
-| **`whisper-cs-asr`** | Optional, decoupled local voice engine (not bundled; glossary via `GET /v1/glossary`) |
-
-**9 MCP tools:** `kora_briefing`, `kora_search`, `kora_read_note`, `kora_list_notes`, `kora_save_note`, `kora_recall_memory`, `kora_propose_memory`, `kora_graph_neighbors`, `kora_get_glossary`.
-
-Agent writes land in the **Memory Inbox** (`status = inbox`) and stay out of briefing/recall until you approve them in Kora.
-
-### Verified performance
-
-Measured on a real 36-file / 1.15 MB folder and a 10k-note bilingual graph (release profile):
-
-| Metric | Result |
-| :--- | :--- |
-| Folder import (36 files, 1.15 MB) | **0.35 s** |
-| Concurrent `GET /health` during import | **2.7 ms p99** |
-| C++ ONNX Runtime embedding (`bge-small-zh-v1.5`) | **18.7 ms / 256 tok** (batched) |
-| 10k-note `graph_snapshot` vs unoptimized baseline | **28.8×** |
-
-No cloud LLM API keys. Embeddings run locally (hash baseline, or ONNX when weights are present).
-
-### Quickstart — end users (Windows)
-
-**Option A — Desktop installer**
-
-1. Download `Kora_*_x64-setup.exe` from [GitHub Releases](https://github.com/Alan79529/kora/releases).
-2. Run the NSIS installer. Open **Kora** and use **Connect** next to any detected MCP client, or follow [`AGENT_SETUP.md`](AGENT_SETUP.md).
-
-**Option B — MCP-only (zero compile)**
-
-Install `kora-mcp.exe` into a PATH-registered directory (`%LOCALAPPDATA%\Kora` by default):
-
-```powershell
-# From a clone of this repo:
-powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Repo "Alan79529/kora"
-
-# Offline / CI (copy a local build instead of hitting GitHub):
-powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 `
-  -LocalReleaseDir .\dist\kora-mcp-windows-x64 `
-  -InstallDir "$env:LOCALAPPDATA\Kora"
-```
-
-Then wire MCP as in [`AGENT_SETUP.md`](AGENT_SETUP.md). Binaries go to `%LOCALAPPDATA%\Kora`. Vault data goes to `$KORA_HOME` (see below) — not into the git checkout.
-
-### Quickstart — developers
-
-Prerequisites: Rust (MSRV 1.87+), Node 22+, and (for the desktop installer) the Tauri 2 Windows toolchain.
-
-```sh
-# Engine + MCP + local HTTP
-cargo test -p kora-core -p kora-mcp -p kora-server
-cargo clippy -p kora-core -p kora-mcp -p kora-server --all-targets -- -D warnings
-cargo build --release -p kora-mcp -p kora-server
-
-# Desktop UI
-cd apps/kora-desktop
-npm ci
-npm run typecheck && npm test && npm run build
-npx @tauri-apps/cli@2 build
-```
-
-`kora-mcp --version` prints `kora-mcp 0.6.0`. `kora-mcp --self-check` prints JSON with `"ok": true`.
-
-### Default paths
-
-| | Windows | macOS / Linux |
-| :--- | :--- | :--- |
-| **`kora-mcp` install** | `%LOCALAPPDATA%\Kora` | `~/.local/bin` |
-| **Vault `$KORA_HOME`** | `KORA_HOME` if set; else `D:\kora_data` when `D:\` exists; else `%LOCALAPPDATA%\Kora` | `KORA_HOME` if set; else `~/.local/share/kora` |
-
-Keep `$KORA_HOME` off cloud-synced folders when you can. Never commit `notes/`, `originals/`, or `*.sqlite`.
-
-### License
-
-MIT. See [`LICENSE`](LICENSE).
+- **Keep repo-local rules** (linters, build commands, repo conventions) in `AGENTS.md` or editor project rules.
+- **Keep who YOU are** — papers, research notes, clipped documentation, cross-project engineering habits, and evolving conclusions — in **Kora**, stored locally on your disk and shared across Cursor, Claude Desktop, Claude Code, Windsurf, Antigravity, or any standard MCP client.
+- **Zero cloud LLM API keys**: your connected AI agents act as the reasoning brain; Kora handles local storage, CJK + English hybrid retrieval (FTS5 + C++ ONNX Runtime), conflict detection, and human approval.
 
 ---
 
-<a id="simplified-chinese"></a>
+### Start in 3 Steps (Zero Compile)
+
+Everything you need is **already bundled inside the desktop installer** (`kora-desktop.exe` with embedded local server, `kora-mcp.exe`, and C++ ONNX Runtime DLLs):
+
+1. **Install**: Download and run `Kora_3.0.0_x64-setup.exe` from [GitHub Releases](https://github.com/Alan79529/kora/releases).
+2. **Import**: Open **Kora** → drag in Markdown/PDF folders, clip web pages, or take notes.
+3. **One-Click Connect**: Open **Guide** or **Settings → AI Assistants** and click **Connect** next to any detected assistant. Kora non-destructively writes its MCP config **and** installs the latest `SKILL.md` automatically. Reload your assistant once—done.
+
+> **Prefer Agent Self-Install?** Paste this into any MCP-capable coding agent:
+> ```text
+> Install and connect Kora as my cross-agent knowledge base and memory system following https://github.com/Alan79529/kora/blob/main/AGENT_SETUP.md
+> ```
+
+---
+
+### What's New in Kora v3.0.0
+
+| Area | Highlights |
+| :--- | :--- |
+| **Apple-Inspired Desktop UI** | Seamless frameless window chrome, calm light/dark Sequoia surfaces, streamlined 4+2 navigation (`Notes · Memory · Graph · Voice` + `Guide · Settings`), zero developer jargon, and an evergreen re-openable Guide. |
+| **Unified Memory Governance** | Pending agent proposals appear inline at the top of **Memory** with real source note titles and Before → After conflict comparisons, vanish when clear, and **never leak** into active agent context until you approve. |
+| **5 Precision MCP v3 Tools** | Replaced 9 fragmented v2 tools with 5 intuitive, high-leverage actions (`kora_context`, `kora_find`, `kora_read`, `kora_write`, `kora_remember`) plus auto-synced `SKILL.md`. |
+| **Smarter Offline Vault** | Hierarchical Markdown heading breadcrumbs (`H1 > H2 > H3`), single-embed unified search across notes + memories, backlinks, non-destructive `[[wikilink]]` suggestions, and one-click Extract-to-Memory. |
+| **Shared Local Voice (v6)** | Coexists seamlessly with [WhisperFlow](https://github.com/Alan79529/whisper-flow) & [`whisper-cs-asr`](https://github.com/Alan79529/whisper-cs-asr) on port `:18000` with **zero duplicate GPU VRAM**, in-place `v5 Fast ↔ v6 Pro` switching, CAM++ speaker gating, and context-aware `prompt + hotwords` injection. |
+
+---
+
+### Architecture
+
+```mermaid
+flowchart LR
+    subgraph AGENTS["Any MCP Client (Cursor · Claude · Windsurf · Antigravity)"]
+        A["AI Assistant + Kora SKILL.md"]
+    end
+
+    subgraph KORA["Kora v3 (100% Local, Zero Cloud LLM Keys)"]
+        MCP["kora-mcp.exe (stdio)\n5 tools · 3 resources · 2 prompts"]
+        CORE["kora-core (Rust · SQLite WAL v3)\nL1 Vault · L2 Evolving Memory · L3 Graph & Glossary\nFTS5 CJK/EN + C++ ONNX Runtime (bge-small-zh)"]
+        APP["Kora Desktop (Tauri 2 + React 19)\nEmbedded HTTP :7788 · Apple HIG UI"]
+    end
+
+    subgraph VOICE["Optional Local Voice Ecosystem (127.0.0.1:18000)"]
+        ASR["whisper-cs-asr v6\nv6 Pro / v5 Fast · CAM++ · Step A"]
+        WF["WhisperFlow\nSystem-wide dictation"]
+    end
+
+    A <-->|"MCP JSON-RPC"| MCP
+    MCP <--> CORE
+    APP <--> CORE
+    APP <-->|"Shared single GPU instance"| ASR
+    WF <-->|"Shared single GPU instance"| ASR
+    WF -.->|"GET /v1/glossary"| APP
+```
+
+### The 5 MCP v3 Tools
+
+| Tool | Purpose |
+| :--- | :--- |
+| **`kora_context`** | One-shot session boot: loads your pinned profile, topic-relevant active memories, space catalog, and pending review count (never leaks unapproved inbox text). |
+| **`kora_find`** | Single-embed bilingual (CJK + English) hybrid search or browse across notes, active memories, and optional 1-hop graph neighbors. |
+| **`kora_read`** | Read full Markdown body, metadata, wikilinks, and backlinks for a single note, up to 5 notes in batch, or by title. |
+| **`kora_write`** | Create, replace, or append to a Markdown note with immediate FTS5 & graph indexing. |
+| **`kora_remember`** | Propose a durable preference, principle, or conclusion into the review queue; backend automatically calibrates importance and detects semantic conflicts. |
+
+---
+
+### Verified Real-Dataset Performance (v3.0.0 Release Binary)
+
+Benchmarked on real compiled release binaries with `bge-small-zh-v1.5-onnx` (C++ ONNX Runtime) importing a **1.01 MB bilingual dataset (40 files / 1,000 chunks)**:
+
+| Metric | Result |
+| :--- | :--- |
+| Bulk folder import (40 files, 1.01 MB, FTS5 + graph) | **0.65 s** |
+| Concurrent `GET /health` during import & live ONNX indexing | **20.5 ms p50 · 58.7 ms p99 · 0 errors** |
+| C++ ONNX Runtime batch embedding (256 tokens) | **18.7 ms** |
+| Desktop cold window launch | **< 200 ms** |
+
+---
+
+### Build from Source (Developers)
+
+Prerequisites: **Rust 1.87+**, **Node.js 22+**, and the **Tauri 2** desktop toolchain.
+
+```powershell
+# 1. Test & lint core crates
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+
+# 2. Build release CLI binaries
+cargo build --release -p kora-mcp -p kora-server
+
+# 3. Verify & build desktop app
+cd apps/kora-desktop
+npm ci && npm run typecheck && npm test && npm run build
+npx @tauri-apps/cli@2 build
+```
+
+Verify the MCP binary:
+
+```powershell
+kora-mcp --version      # kora-mcp 3.0.0
+kora-mcp --self-check   # { "ok": true, "version": "3.0.0", ... }
+```
+
+---
+
+<a id="简体中文"></a>
 
 ## 简体中文
 
-**Kora — 本地优先的个人上下文操作系统，接入每一个 AI Agent（桌面端零云端 LLM API Key）。**
+### Kora 是什么？
 
-Kora 是运行在你自己机器上的知识库、演化记忆与知识图谱。任何兼容 MCP 的 Agent 都可以读取并**提议**记忆；由你在桌面端审批。桌面应用本身不调用任何云端大模型。
+每个 AI 助手都在建自己的封闭记忆墙，换一个工具就得重新教它你是谁、你习惯怎么写代码、你读过哪些论文。**Kora 属于你个人，而不是某一个编辑器或代码仓库。**
 
-### 🤖 一句话 Agent 自安装
+- **仓库级规则**（Lint、构建命令、单项目规范）留在项目的 `AGENTS.md` 或编辑器规则中；
+- **个人级上下文**——你平时读的论文与技术文档、网页剪藏、口述灵感，以及与 AI 协作沉淀下来的长期偏好、原则与跨项目经验——统一保存在本机 **Kora** 中，任何兼容 MCP 的 AI 助手接入即可读取与提议记忆，由你在桌面端一键审核。
+- **零云端 LLM API Key**：所有检索、语义向量（C++ ONNX Runtime）与图谱都在本地离线运行，外部 AI 助手充当可随时替换的推理大脑。
 
-粘贴到 Cursor / Claude Code / Windsurf / Antigravity：
+---
 
-```text
-按照 https://github.com/Alan79529/kora/blob/main/AGENT_SETUP.md 安装并接入 Kora，作为我的跨 Agent 知识库与记忆系统。
-```
+### 新用户 3 步零门槛上手（无需编译）
 
-Agent 请直接执行 [`AGENT_SETUP.md`](AGENT_SETUP.md)（索引见 [`llms.txt`](llms.txt)），不要反复追问安装细节。
+Windows 安装包（`Kora_3.0.0_x64-setup.exe`）**已经完整内嵌**了桌面主程序（含内置本地服务端）、`kora-mcp.exe` 和 `onnxruntime.dll`，新用户不需要单独部署任何服务：
 
-### 定位
+1. **下载安装**：从 [GitHub Releases](https://github.com/Alan79529/kora/releases) 下载并运行 `Kora_3.0.0_x64-setup.exe`。
+2. **导入资料**：打开 **Kora**，拖入 Markdown / Obsidian 文件夹或 PDF，也可以剪藏网页或随手记录。
+3. **一键连接 AI 助手**：打开左下角 **使用引导** 或 **设置 → AI 助手连接**，点击你使用的助手旁的 **连接**。Kora 会非破坏性地写入 MCP 配置，并自动同步最新版 `SKILL.md` 技能文件；重载一次助手即可开始使用。
 
-Kora 属于**人**，不属于某个 git 仓库。仓库内的编码规范、构建命令应留在编辑器规则 / `AGENTS.md` 中；Kora 只保存跨 Agent 的偏好、原则、领域笔记与经过你批准的结论。Agent 写入默认进入 **Memory Inbox**，批准前不会进入 briefing。
+> **也可以一句话让 AI 助手自己装**：把下面这句粘贴给 Cursor / Claude Code / Windsurf / Antigravity：
+> ```text
+> 按照 https://github.com/Alan79529/kora/blob/main/AGENT_SETUP.md 安装并接入 Kora，作为我的跨 Agent 知识库与记忆系统。
+> ```
 
-### 架构要点
+---
 
-- **`kora-core`**：Rust + SQLite WAL + 中英混合检索；可选 C++ ONNX Runtime（`bge-small-zh-v1.5`）。
-- **`kora-mcp`**：9 个标准 MCP 工具的独立 stdio 服务。
-- **`kora-desktop`**：Tauri 2、macOS 风格三栏界面，含 Memory Inbox 治理。
-- **`whisper-cs-asr`**：可选、解耦的本地语音引擎。
+### v3.0.0 核心升级亮点
 
-### 已验证性能
+- **Apple 风格静谧桌面端**：无边框沉浸式标题栏、清爽浅色/石墨深色外观、4+2 极简导航（`笔记 · 记忆 · 图谱 · 语音` + `使用引导 · 设置`），彻底清除界面上的代码变量与多余干扰，所有引导说明收纳进可随时重开的「使用引导」。
+- **统一记忆治理**：AI 助手提出的记忆建议会浮现在「记忆」顶部等待你确认，展示来源笔记真实标题与新旧冲突对比；清空后自动隐身，未经你批准绝不会进入活跃上下文。
+- **极简 5 工具 MCP v3**：将旧版 9 个繁琐工具重构为 `kora_context`、`kora_find`、`kora_read`、`kora_write`、`kora_remember` 5 个直觉工具，把冲突检测、多路融合与图谱扩展全部藏在后端。
+- **离线知识增强**：Markdown 标题层级感知分块、单次嵌入统一检索笔记与记忆、双向引用（Backlinks）、离线非破坏性 `[[双链]]` 建议，以及笔记内一键「摘录为记忆」。
+- **与 WhisperFlow / `whisper-cs-asr` v6 零显存翻倍协同**：默认对齐本机 `127.0.0.1:18000` 自动共享单 GPU 实例，支持 `v5 极速 ↔ v6 高精度` 原位热切、CAM++ 声纹过滤、上下文热词双通道注入，以及语音改错自动回流优化。
 
-| 指标 | 结果 |
-| :--- | :--- |
-| 36 个文件 / 1.15 MB 文件夹导入 | **0.35 s** |
-| 导入期间并发 `/health` | **p99 2.7 ms** |
-| C++ ONNX Runtime 批处理 | **18.7 ms / 256 tok** |
-| 1 万笔记图谱快照 | **28.8×** 于优化前基线 |
+---
 
-### 快速开始
+### 默认存储路径
 
-- **终端用户**：从 GitHub Releases 下载 `Kora_setup.exe`，或运行 `scripts/install.ps1`（默认安装到 `%LOCALAPPDATA%\Kora`）。
-- **开发者**：`cargo test -p kora-core -p kora-mcp -p kora-server`，然后在 `apps/kora-desktop` 执行 `npm ci && npm run typecheck && npm test`。
-- **AI Agent**：打开 [`AGENT_SETUP.md`](AGENT_SETUP.md)。
+| 项目 | Windows | macOS / Linux |
+| :--- | :--- | :--- |
+| **知识库目录 `$KORA_HOME`** | 优先读取环境变量 `KORA_HOME`；否则有 `D:\` 时默认 `D:\kora_data`；否则 `%LOCALAPPDATA%\Kora` | `KORA_HOME` 或 `~/.local/share/kora` |
+| **MCP 服务端** | 内嵌于桌面端安装目录 `resources\kora-mcp.exe`（或通过 `scripts/install.ps1` 安装到 `%LOCALAPPDATA%\Kora`） | `~/.local/bin/kora-mcp` |
 
-### 许可
+---
 
-MIT，见 [`LICENSE`](LICENSE)。
+### 许可协议
+
+MIT License · 详见 [LICENSE](LICENSE)。

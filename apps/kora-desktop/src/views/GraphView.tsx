@@ -1,9 +1,8 @@
 import { Minus, Plus, RotateCcw, SlidersHorizontal } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { errorMessage, type KoraClient } from "../api/client";
-import type { GraphEdge, GraphNeighborhood, GraphNode, GraphRebuildReport, GraphSnapshot, SpaceSummary } from "../api/types";
-import { SpaceFilterBar } from "../components/Sidebar";
-import { useI18n } from "../i18n";
+import type { GraphEdge, GraphNeighborhood, GraphNode, GraphRebuildReport, GraphSnapshot } from "../api/types";
+import { formatSpaceName, useI18n } from "../i18n";
 
 const WIDTH = 1200;
 const HEIGHT = 760;
@@ -33,9 +32,7 @@ const KIND_COLOR: Record<GraphKind, string> = {
 interface GraphViewProps {
   client: KoraClient;
   space: string | null;
-  spaces: SpaceSummary[];
   revision: number;
-  onSpaceChange: (space: string | null) => void;
   onOpenNote: (id: string) => void;
   onOpenMemory: (id: string) => void;
 }
@@ -59,9 +56,7 @@ type DragState =
 export function GraphView({
   client,
   space,
-  spaces,
   revision,
-  onSpaceChange,
   onOpenNote,
   onOpenMemory,
 }: GraphViewProps) {
@@ -306,20 +301,21 @@ export function GraphView({
     : [];
 
   const noteDocId = selected?.kind === "note" ? selected.doc_ids[0] : undefined;
-  const showAllSpacesHint =
-    !hintDismissed && space === null && spaces.length > 1 && snapshot.nodes.length >= maxNodes;
+  const showAllSpacesHint = !hintDismissed && space === null && snapshot.nodes.length >= maxNodes;
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      <div className="flex flex-wrap items-center gap-3 border-b border-line px-5 py-3">
-        <h1 className="text-[16px] font-semibold tracking-[-0.02em]">{t("graph.title")}</h1>
-        <SpaceFilterBar spaces={spaces} space={space} onSpaceChange={onSpaceChange} />
+    <div className="flex h-full min-h-0 flex-col bg-canvas">
+      <div className="flex flex-wrap items-center gap-3 border-b border-line px-6 py-3">
+        <div className="flex items-baseline gap-2">
+          <h1 className="text-[18px] font-semibold tracking-[-0.025em]">{t("graph.title")}</h1>
+          {space && <span className="text-[12.5px] text-muted">· {formatSpaceName(space, t)}</span>}
+        </div>
         <input
-          aria-label={t("graph.highlightEntity")}
+          aria-label={t("graph.highlightPlaceholder")}
           value={query}
           onChange={(event) => setQuery(event.target.value)}
           placeholder={t("graph.highlightPlaceholder")}
-          className="field ml-auto max-w-[220px]"
+          className="field ml-auto max-w-[220px] py-1.5 text-[12.5px]"
         />
         <div className="flex items-center gap-1">
           <button
@@ -558,10 +554,9 @@ export function GraphView({
             </button>
             {rebuild && (
               <p role="status" className="mt-2 text-center text-[12px] text-muted">
-                {t("graph.rebuilt", {
+                {t("settings.rebuilt", {
                   notes: rebuild.notes_indexed,
                   entities: rebuild.entity_count,
-                  edges: rebuild.edge_count,
                 })}
               </p>
             )}

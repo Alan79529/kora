@@ -1,7 +1,7 @@
 use std::path::{Component, Path, PathBuf};
 
 use chrono::SecondsFormat;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -51,6 +51,31 @@ pub struct NoteDetail {
     pub meta: NoteRecord,
     pub body: String,
     pub wikilinks: Vec<String>,
+    #[serde(default)]
+    pub backlinks: Vec<crate::graph::BacklinkRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice_meta: Option<VoiceNoteMeta>,
+}
+
+/// ASR provenance stored alongside a voice-captured note.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct VoiceNoteMeta {
+    pub doc_id: String,
+    pub asr_raw: String,
+    pub asr_model: String,
+    pub speaker_profile: String,
+    pub prompt_used: String,
+    pub feedback_sent: bool,
+    pub created_at: String,
+}
+
+/// Fields accepted when writing [`VoiceNoteMeta`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, Default)]
+pub struct VoiceNoteMetaInput {
+    pub asr_raw: String,
+    pub asr_model: String,
+    pub speaker_profile: String,
+    pub prompt_used: String,
 }
 
 /// YAML-like frontmatter written above a note body.
@@ -247,7 +272,146 @@ pub fn update_note(
 
 pub fn get_note(conn: &Connection, paths: &KoraPaths, id: &str) -> KoraResult<NoteDetail> {
     let meta = fetch_record(conn, id)?.ok_or_else(|| KoraError::NotFound { id: id.to_string() })?;
-    load_note_detail(paths, meta)
+    let mut detail = load_note_detail(paths, meta)?;
+    enrich_note_detail(conn, &mut detail)?;
+    Ok(detail)
+}
+
+/// Case-insensitive exact title match first, then a unique or best substring match.
+pub fn find_note_by_title(conn: &Connection, title: &str) -> KoraResult<Option<NoteRecord>> {
+    let needle = title.trim();
+    if needle.is_empty() {
+        return Ok(None);
+    }
+    let mut exact = conn.prepare(
+        "SELECT id, title, space, kind, rel_path, tags_json, source, content_hash,
+                char_count, created_at, updated_at
+         FROM documents
+         WHERE LOWER(title) = LOWER(?1)
+         ORDER BY updated_at DESC, id ASC
+         LIMIT 1",
+    )?;
+    let mut exact_rows = exact.query(params![needle])?;
+    if let Some(row) = exact_rows.next()? {
+        return Ok(Some(map_record(row)?));
+    }
+    let pattern = format!("%{}%", escape_like(&needle.to_lowercase()));
+    let mut stmt = conn.prepare(
+        "SELECT id, title, space, kind, rel_path, tags_json, source, content_hash,
+                char_count, created_at, updated_at
+         FROM documents
+         WHERE LOWER(title) LIKE ?1 ESCAPE '\\'
+         ORDER BY updated_at DESC, id ASC",
+    )?;
+    let rows = stmt.query_map(params![pattern], map_record)?;
+    let matches = rows.collect::<Result<Vec<_>, _>>()?;
+    Ok(best_title_match(needle, matches))
+}
+
+/// Append Markdown to an existing note and return the updated detail.
+pub fn append_to_note(
+    conn: &Connection,
+    paths: &KoraPaths,
+    embedder: &dyn Embedder,
+    doc_id: &str,
+    addition: &str,
+) -> KoraResult<NoteDetail> {
+    let existing = get_note(conn, paths, doc_id)?;
+    let addition = addition.trim();
+    if addition.is_empty() {
+        return Err(KoraError::invalid("append text is empty"));
+    }
+    let body = if existing.body.trim().is_empty() {
+        addition.to_string()
+    } else {
+        format!("{}\n\n{addition}", existing.body.trim_end())
+    };
+    update_note(
+        conn,
+        paths,
+        embedder,
+        doc_id,
+        &NoteInput {
+            title: existing.meta.title,
+            body,
+            space: existing.meta.space,
+            tags: existing.meta.tags,
+            source: existing.meta.source,
+        },
+    )?;
+    get_note(conn, paths, doc_id)
+}
+
+/// Insert or replace ASR provenance for a note.
+pub fn set_voice_meta(
+    conn: &Connection,
+    doc_id: &str,
+    input: &VoiceNoteMetaInput,
+) -> KoraResult<VoiceNoteMeta> {
+    if fetch_record(conn, doc_id)?.is_none() {
+        return Err(KoraError::NotFound {
+            id: doc_id.to_string(),
+        });
+    }
+    if input.asr_raw.trim().is_empty() {
+        return Err(KoraError::invalid("asr_raw is empty"));
+    }
+    let now = utc_now();
+    conn.execute(
+        "INSERT INTO note_voice_meta (
+            doc_id, asr_raw, asr_model, speaker_profile, prompt_used, feedback_sent, created_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6)
+         ON CONFLICT(doc_id) DO UPDATE SET
+            asr_raw = excluded.asr_raw,
+            asr_model = excluded.asr_model,
+            speaker_profile = excluded.speaker_profile,
+            prompt_used = excluded.prompt_used",
+        params![
+            doc_id,
+            input.asr_raw,
+            input.asr_model,
+            input.speaker_profile,
+            input.prompt_used,
+            now,
+        ],
+    )?;
+    get_voice_meta(conn, doc_id)?.ok_or_else(|| KoraError::invalid("voice meta was not stored"))
+}
+
+/// Load stored ASR provenance for a note, if any.
+pub fn get_voice_meta(conn: &Connection, doc_id: &str) -> KoraResult<Option<VoiceNoteMeta>> {
+    conn.query_row(
+        "SELECT doc_id, asr_raw, asr_model, speaker_profile, prompt_used, feedback_sent, created_at
+         FROM note_voice_meta WHERE doc_id = ?1",
+        [doc_id],
+        |row| {
+            Ok(VoiceNoteMeta {
+                doc_id: row.get(0)?,
+                asr_raw: row.get(1)?,
+                asr_model: row.get(2)?,
+                speaker_profile: row.get(3)?,
+                prompt_used: row.get(4)?,
+                feedback_sent: row.get::<_, i64>(5)? != 0,
+                created_at: row.get(6)?,
+            })
+        },
+    )
+    .optional()
+    .map_err(KoraError::from)
+}
+
+/// Mark that ASR correction feedback has been sent for this note.
+pub fn mark_voice_feedback_sent(conn: &Connection, doc_id: &str) -> KoraResult<()> {
+    let updated = conn.execute(
+        "UPDATE note_voice_meta SET feedback_sent = 1 WHERE doc_id = ?1",
+        [doc_id],
+    )?;
+    if updated == 0 {
+        return Err(KoraError::NotFound {
+            id: doc_id.to_string(),
+        });
+    }
+    Ok(())
 }
 
 pub fn list_notes(
@@ -849,7 +1013,15 @@ pub(crate) fn load_note_detail(paths: &KoraPaths, meta: NoteRecord) -> KoraResul
         meta,
         body,
         wikilinks,
+        backlinks: Vec::new(),
+        voice_meta: None,
     })
+}
+
+pub(crate) fn enrich_note_detail(conn: &Connection, detail: &mut NoteDetail) -> KoraResult<()> {
+    detail.backlinks = crate::graph::get_backlinks(conn, &detail.meta.id)?;
+    detail.voice_meta = get_voice_meta(conn, &detail.meta.id)?;
+    Ok(())
 }
 
 pub(crate) fn plan_document_reindex(
@@ -1009,7 +1181,7 @@ fn plan_chunks(embedder: &dyn Embedder, title: &str, body: &str) -> KoraResult<C
     }
     let mut chunks = Vec::with_capacity(drafts.len());
     for (draft, embedded) in drafts.into_iter().zip(vectors) {
-        let search_tokens = tokenize_for_fts(&format!("{}\n{}", draft.heading, draft.text));
+        let search_tokens = tokenize_for_fts(&chunk_index_text(&draft.heading, &draft.text));
         let vector = if embedded.is_empty() {
             Vec::new()
         } else if embedded.len() != embedder.dim() {
@@ -1080,12 +1252,14 @@ fn apply_chunk_plan(
 }
 
 fn embed_text(title: &str, draft: &ChunkDraft) -> String {
-    let heading = &draft.heading;
-    let text = &draft.text;
+    format!("{title}\n{}", chunk_index_text(&draft.heading, &draft.text))
+}
+
+fn chunk_index_text(heading: &str, text: &str) -> String {
     if heading.is_empty() {
-        format!("{title}\n{text}")
+        text.to_string()
     } else {
-        format!("{title}\n{heading}\n{text}")
+        format!("{heading}\n{text}")
     }
 }
 
@@ -1227,6 +1401,36 @@ fn new_doc_id() -> String {
 
 fn utc_now() -> String {
     chrono::Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+fn escape_like(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        if matches!(ch, '\\' | '%' | '_') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn best_title_match(needle: &str, matches: Vec<NoteRecord>) -> Option<NoteRecord> {
+    if matches.is_empty() {
+        return None;
+    }
+    if matches.len() == 1 {
+        return matches.into_iter().next();
+    }
+    let needle_lower = needle.to_lowercase();
+    matches.into_iter().min_by(|left, right| {
+        let left_starts = left.title.to_lowercase().starts_with(&needle_lower);
+        let right_starts = right.title.to_lowercase().starts_with(&needle_lower);
+        right_starts
+            .cmp(&left_starts)
+            .then_with(|| left.title.chars().count().cmp(&right.title.chars().count()))
+            .then_with(|| right.updated_at.cmp(&left.updated_at))
+            .then_with(|| left.id.cmp(&right.id))
+    })
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -1376,21 +1580,26 @@ struct Section {
 fn split_sections(body: &str) -> Vec<Section> {
     let mut sections = Vec::new();
     let mut heading = String::new();
+    let mut stack: Vec<(usize, String)> = Vec::new();
     let mut content_start = 0usize;
-    let mut in_fence = false;
+    let mut fence: Option<char> = None;
     let mut offset = 0usize;
     for line in body.split_inclusive('\n') {
         let line_start = offset;
         offset += line.len();
         let content = line.trim_end_matches(['\n', '\r']);
-        if content.starts_with("```") {
-            in_fence = !in_fence;
+        if let Some(marker) = fence_marker(content) {
+            match fence {
+                None => fence = Some(marker),
+                Some(open) if open == marker => fence = None,
+                Some(_) => {}
+            }
             continue;
         }
-        if in_fence {
+        if fence.is_some() {
             continue;
         }
-        if let Some(title) = parse_atx_heading(content) {
+        if let Some((level, title)) = parse_atx_heading_level(content) {
             if line_start > content_start || !heading.is_empty() {
                 sections.push(Section {
                     heading: std::mem::take(&mut heading),
@@ -1398,7 +1607,11 @@ fn split_sections(body: &str) -> Vec<Section> {
                     end: line_start,
                 });
             }
-            heading = title;
+            while stack.last().is_some_and(|(open, _)| *open >= level) {
+                stack.pop();
+            }
+            stack.push((level, title));
+            heading = heading_breadcrumb(&stack);
             content_start = offset;
         }
     }
@@ -1412,7 +1625,31 @@ fn split_sections(body: &str) -> Vec<Section> {
     sections
 }
 
+fn heading_breadcrumb(stack: &[(usize, String)]) -> String {
+    stack
+        .iter()
+        .map(|(_, title)| title.as_str())
+        .filter(|title| !title.is_empty())
+        .collect::<Vec<_>>()
+        .join(" > ")
+}
+
+fn fence_marker(line: &str) -> Option<char> {
+    let trimmed = line.trim_start();
+    if trimmed.starts_with("```") {
+        Some('`')
+    } else if trimmed.starts_with("~~~") {
+        Some('~')
+    } else {
+        None
+    }
+}
+
 fn parse_atx_heading(line: &str) -> Option<String> {
+    parse_atx_heading_level(line).map(|(_, title)| title)
+}
+
+fn parse_atx_heading_level(line: &str) -> Option<(usize, String)> {
     let mut rest = line;
     let mut skipped = 0;
     while rest.starts_with(' ') && skipped < 3 {
@@ -1428,7 +1665,7 @@ fn parse_atx_heading(line: &str) -> Option<String> {
         return None;
     }
     let title = after.trim().trim_end_matches('#').trim();
-    Some(title.to_string())
+    Some((hashes, title.to_string()))
 }
 
 fn pack_section(body: &str, section: &Section, max_chars: usize, out: &mut Vec<ChunkDraft>) {
@@ -2100,13 +2337,66 @@ mod tests {
     }
 
     #[test]
+    fn chunker_builds_hierarchical_heading_breadcrumbs() {
+        let body = "\
+# Method
+
+intro
+
+## Reward
+
+dense
+
+### Sparse
+
+penalty
+
+```
+# Not A Heading
+## Still ignored
+```
+
+~~~
+# Also ignored
+~~~
+
+## Other
+
+tail
+";
+        let chunks = chunk_markdown(body, 900);
+        let headings: Vec<&str> = chunks.iter().map(|chunk| chunk.heading.as_str()).collect();
+        assert!(headings.contains(&"Method"), "{headings:?}");
+        assert!(headings.contains(&"Method > Reward"), "{headings:?}");
+        assert!(
+            headings.contains(&"Method > Reward > Sparse"),
+            "{headings:?}"
+        );
+        assert!(headings.contains(&"Method > Other"), "{headings:?}");
+        assert!(
+            chunks
+                .iter()
+                .any(|chunk| chunk.text.contains("# Not A Heading")),
+            "fenced hashes must stay in chunk text"
+        );
+        assert!(
+            !headings
+                .iter()
+                .any(|heading| heading.contains("Not A Heading")
+                    || heading.contains("Still ignored")
+                    || heading.contains("Also ignored")),
+            "{headings:?}"
+        );
+    }
+
+    #[test]
     fn chunker_keeps_utf8_spans() {
         let mut body = String::from("# 标题\n\n无人机轨迹优化\n\n## Detail\n\n");
         body.push_str(&"a".repeat(2000));
         let chunks = chunk_markdown(&body, 900);
         assert!(chunks.len() >= 2);
         assert!(chunks.iter().any(|chunk| chunk.heading == "标题"));
-        assert!(chunks.iter().any(|chunk| chunk.heading == "Detail"));
+        assert!(chunks.iter().any(|chunk| chunk.heading == "标题 > Detail"));
         for chunk in &chunks {
             assert!(body.is_char_boundary(chunk.start_byte));
             assert!(body.is_char_boundary(chunk.end_byte));

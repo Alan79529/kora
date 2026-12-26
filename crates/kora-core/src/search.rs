@@ -153,6 +153,9 @@ fn search_tx(
         })
         .filter(|candidate| candidate.score > 0.0)
         .collect();
+    for candidate in &mut ranked {
+        candidate.score += heading_title_tag_boost(conn, candidate.chunk_id, &query.query)?;
+    }
     ranked.sort_by(|left, right| {
         right
             .score
@@ -176,6 +179,89 @@ fn channel_weights(mode: SearchMode) -> (f64, f64) {
         SearchMode::Bm25 => (1.0, 0.0),
         SearchMode::Vector => (0.0, 1.0),
     }
+}
+
+const HEADING_TITLE_BOOST: f64 = 0.008;
+const TAG_BOOST: f64 = 0.004;
+
+fn heading_title_tag_boost(conn: &Connection, chunk_id: i64, query: &str) -> KoraResult<f64> {
+    let mut stmt = conn.prepare(
+        "SELECT d.title, c.heading, d.tags_json
+         FROM chunks c
+         JOIN documents d ON d.id = c.doc_id
+         WHERE c.id = ?1",
+    )?;
+    let mut rows = stmt.query(params![chunk_id])?;
+    let Some(row) = rows.next()? else {
+        return Ok(0.0);
+    };
+    let title: String = row.get(0)?;
+    let heading: String = row.get(1)?;
+    let tags_json: String = row.get(2)?;
+    let tags: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
+    let mut boost = 0.0;
+    if field_matches_query(&title, query) || field_matches_query(&heading, query) {
+        boost += HEADING_TITLE_BOOST;
+    }
+    if tags.iter().any(|tag| field_matches_query(tag, query)) {
+        boost += TAG_BOOST;
+    }
+    Ok(boost)
+}
+
+fn field_matches_query(field: &str, query: &str) -> bool {
+    let field_lower = field.to_lowercase();
+    let query_lower = query.trim().to_lowercase();
+    if query_lower.is_empty() || field_lower.is_empty() {
+        return false;
+    }
+    if field_lower.contains(&query_lower) {
+        return true;
+    }
+    tokenize_for_fts(query)
+        .split_whitespace()
+        .any(|token| token.chars().count() >= 2 && field_lower.contains(&token.to_lowercase()))
+}
+
+/// Which collections [`unified_find`] should populate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FindScope {
+    #[default]
+    All,
+    Notes,
+    Memories,
+}
+
+/// Unified notes + memories + graph lookup.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct UnifiedFindQuery {
+    pub query: Option<String>,
+    pub scope: FindScope,
+    pub space: Option<String>,
+    pub related_to: Option<String>,
+    pub limit: usize,
+}
+
+impl Default for UnifiedFindQuery {
+    fn default() -> Self {
+        Self {
+            query: None,
+            scope: FindScope::All,
+            space: None,
+            related_to: None,
+            limit: 8,
+        }
+    }
+}
+
+/// Combined retrieval payload for Spotlight-style find.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct UnifiedFindResult {
+    pub notes: Vec<SearchHit>,
+    pub recent_notes: Vec<crate::vault::NoteRecord>,
+    pub memories: Vec<crate::memory::MemoryHit>,
+    pub related_entities: Vec<crate::graph::GraphNode>,
 }
 
 fn rrf_score(

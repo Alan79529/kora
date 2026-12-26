@@ -67,7 +67,26 @@ fn wal_pragmas_and_schema_version() {
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(version, "2");
+    assert_eq!(version, "3");
+    let voice_table: i64 = env
+        .conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'note_voice_meta'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(voice_table, 1);
+    kora_core::init_schema(&env.conn).unwrap();
+    let version_again: String = env
+        .conn
+        .query_row(
+            "SELECT value FROM schema_meta WHERE key = 'schema_version'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(version_again, "3");
     assert!(env.paths.notes_dir.is_dir());
     assert!(env.paths.originals_dir.is_dir());
     assert!(env.paths.index_dir.is_dir());

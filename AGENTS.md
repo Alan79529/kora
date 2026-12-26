@@ -1,18 +1,18 @@
-# AGENTS.md — Kora (`main`)
+# AGENTS.md — Kora (`v3`)
 
-Kora is a **Local-First Personal Context OS & Cross-Agent MCP Memory Hub** (Rust + SQLite WAL + C++ ONNX Runtime + Tauri 2 desktop app, zero cloud LLM API keys).
+Kora is a **Local-First Personal Context OS & Cross-Agent MCP Memory Hub** (Rust + SQLite WAL Schema v3 + C++ ONNX Runtime + Tauri 2 Apple-inspired desktop app, zero cloud LLM API keys).
 
 ## Required Reading Before Editing
 1. [docs/rules.md](docs/rules.md) — **Highest-priority engineering rules & release gates (Rules 1–14)**
-2. [docs/kora-v2-architecture.md](docs/kora-v2-architecture.md) — Core architecture (L1 Vault, L2 Evolving Memory Inbox, L3 Knowledge Graph, MCP & Voice bridge)
+2. [docs/plans/kora-v3-architecture-and-design.md](docs/plans/kora-v3-architecture-and-design.md) — v3 product, Apple HIG UI, 5-tool MCP & WhisperFlow shared ASR blueprint
 3. [AGENT_SETUP.md](AGENT_SETUP.md) — Agent-first onboarding contract & `kora-mcp` CLI expectations
 
 ## Repository Map
-- `crates/kora-core/` — Storage, SQLite WAL, FTS5 + C++ ONNX Runtime (`ort`) hybrid RRF search, denoised entity graph, evolving memory (`#![forbid(unsafe_code)]`)
-- `crates/kora-mcp/` — Standalone stdio MCP server (`9` tools, `--version`, `--self-check`)
-- `crates/kora-server/` — Local Axum HTTP API, URL web clipper, and decoupled `whisper-cs-asr` proxy
-- `apps/kora-desktop/` — Tauri 2 + React 19 + Tailwind v4 macOS-style desktop app (native folder picker, one-click multi-agent connector, Ollama-style voice engine manager)
-- `skills/kora/SKILL.md` — Cross-agent MCP behavior skill
+- `crates/kora-core/` — Storage, SQLite WAL (Schema v3), hierarchical heading chunking, FTS5 + C++ ONNX Runtime (`ort`) hybrid RRF + unified single-embed `find`, backlinks, offline wikilink suggestions, context-aware dual-channel glossary (`hotwords` + `prompt`), evolving memory (`#![forbid(unsafe_code)]`)
+- `crates/kora-mcp/` — Standalone stdio MCP server (`5` v3 tools: `kora_context`, `kora_find`, `kora_read`, `kora_write`, `kora_remember`; `--version`, `--self-check`)
+- `crates/kora-server/` — Local Axum HTTP API, URL web clipper, and shared-instance `:18000` `whisper-cs-asr` v6 proxy (switch, speakers, dual-channel hotwords, feedback)
+- `apps/kora-desktop/` — Tauri 2 + React 19 + Tailwind v4 Apple HIG desktop app (seamless titlebar, 4+2 navigation, unified Memory + inline pending review, one-click multi-agent MCP + Skill installer, shared WhisperFlow voice integration)
+- `skills/kora/SKILL.md` — Cross-agent MCP v3 behavior skill
 
 ## Core Non-Negotiable Guardrails (Summary of `docs/rules.md`)
 - **Zero Cloud LLM Keys**: Desktop & Rust crates must never require external LLM API keys; all indexing/embeddings run offline.

@@ -4,21 +4,21 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use kora_core::{
-    KoraEngine, MemoryBriefing, NoteInput, ProposeMemoryInput, SearchMode, SearchQuery,
+    FindScope, KoraEngine, LocalBilingualEmbedder, NoteInput, ProposeMemoryInput, UnifiedFindQuery,
+    DEFAULT_CONTEXT_TOKENS, DEFAULT_GLOSSARY_TOKENS, HASH_CONFLICT_THRESHOLD,
+    NEURAL_CONFLICT_THRESHOLD,
 };
 use serde_json::{json, Map, Value};
 
 use crate::protocol::{self, ParsedLine};
 use crate::{PROTOCOL_VERSION, SERVER_NAME, SERVER_VERSION};
 
-/// Shared anti-conflict sentence appended to every tool description.
-const ANTI_CONFLICT: &str = " Do not store or retrieve repo-local coding style, build commands, or IDE-native rules and memories here; keep those in the editor's project rules. Kora only holds personal cross-agent context, the domain vault, and human-approved memories.";
-
-const PROPOSE_RULE: &str = "Do NOT store repo-local coding style or build commands here (keep those in IDE rules). Only propose durable personal preferences, methodology, or cross-project conclusions; proposals stage into Inbox for user approval.";
-
-const BRIEFING_URI: &str = "kora://profile/briefing";
+const CONTEXT_URI: &str = "kora://context";
 const SPACES_URI: &str = "kora://spaces";
 const GLOSSARY_URI: &str = "kora://glossary";
+const FIND_DEFAULT_LIMIT: usize = 8;
+const FIND_MAX_LIMIT: usize = 50;
+const READ_MAX_IDS: usize = 5;
 
 struct ProtocolError {
     code: i64,
@@ -120,9 +120,9 @@ fn resources_list() -> Value {
     json!({
         "resources": [
             {
-                "uri": BRIEFING_URI,
-                "name": "Profile briefing",
-                "description": "Markdown briefing of pinned and active personal context from compile_briefing. Inbox and superseded memory text is omitted. A trailing HTML comment reports inbox_pending.",
+                "uri": CONTEXT_URI,
+                "name": "Personal context",
+                "description": "Markdown profile of approved personal context. Inbox and superseded memory text is omitted. A trailing HTML comment reports inbox_pending.",
                 "mimeType": "text/markdown"
             },
             {
@@ -134,7 +134,7 @@ fn resources_list() -> Value {
             {
                 "uri": GLOSSARY_URI,
                 "name": "Domain glossary",
-                "description": "JSON domain glossary (terms and Whisper prompt) shared with whisper-cs-asr.",
+                "description": "JSON dual-channel glossary with terms, prompt, hotwords, and token_estimate.",
                 "mimeType": "application/json"
             }
         ]
@@ -144,7 +144,7 @@ fn resources_list() -> Value {
 fn read_resource(engine: &KoraEngine, params: &Value) -> Result<Value, ProtocolError> {
     let uri = required_str(params, "uri").map_err(ProtocolError::invalid_params)?;
     match uri {
-        BRIEFING_URI => briefing_resource(engine).map_err(ProtocolError::internal),
+        CONTEXT_URI => context_resource(engine).map_err(ProtocolError::internal),
         SPACES_URI => {
             let spaces = engine
                 .list_spaces()
@@ -155,7 +155,7 @@ fn read_resource(engine: &KoraEngine, params: &Value) -> Result<Value, ProtocolE
         }
         GLOSSARY_URI => {
             let glossary = engine
-                .export_glossary(None, 180)
+                .export_glossary(None, DEFAULT_GLOSSARY_TOKENS)
                 .map_err(|err| ProtocolError::internal(err.to_string()))?;
             let text = serde_json::to_string(&glossary)
                 .map_err(|err| ProtocolError::internal(err.to_string()))?;
@@ -167,29 +167,26 @@ fn read_resource(engine: &KoraEngine, params: &Value) -> Result<Value, ProtocolE
     }
 }
 
-fn briefing_resource(engine: &KoraEngine) -> Result<Value, String> {
-    let briefing = engine
-        .compile_briefing(500, None)
+fn context_resource(engine: &KoraEngine) -> Result<Value, String> {
+    let context = engine
+        .compile_context(None, None, DEFAULT_CONTEXT_TOKENS)
         .map_err(|err| err.to_string())?;
     Ok(resource_contents(
-        BRIEFING_URI,
+        CONTEXT_URI,
         "text/markdown",
-        briefing_markdown(&briefing),
+        context_markdown(&context.profile_markdown, context.pending_inbox_count),
     ))
 }
 
-/// Briefing markdown plus a machine-readable pending count.
+/// Profile markdown plus a machine-readable pending count.
 ///
 /// The comment is not inbox text. Unapproved proposals stay out of the body.
-fn briefing_markdown(briefing: &MemoryBriefing) -> String {
-    let mut text = briefing.markdown.clone();
+fn context_markdown(profile_markdown: &str, pending_inbox_count: i64) -> String {
+    let mut text = profile_markdown.to_string();
     if !text.is_empty() && !text.ends_with('\n') {
         text.push('\n');
     }
-    text.push_str(&format!(
-        "<!-- inbox_pending: {} -->\n",
-        briefing.inbox_pending
-    ));
+    text.push_str(&format!("<!-- inbox_pending: {pending_inbox_count} -->\n"));
     text
 }
 
@@ -207,110 +204,72 @@ fn tools_list() -> Value {
     json!({
         "tools": [
             tool_def(
-                "kora_briefing",
-                "Returns a personal context briefing under the token budget (default 500) of pinned and active cross-agent preferences and principles. Never includes inbox or superseded memories. The JSON result includes markdown and inbox_pending.",
+                "kora_context",
+                "Load the user's approved personal profile, relevant active memories for the current space or topic, and available spaces. Call at the start of a session or when switching domains. Never returns unapproved inbox or superseded items.",
                 schema(
                     &[
-                        ("budget_tokens", int_prop("Maximum briefing tokens. Default 500.")),
-                        ("space", string_prop("Optional domain space filter.")),
+                        ("space", string_prop("Domain space to focus on.")),
+                        ("topic", string_prop("Current task or topic used to surface relevant active memories.")),
+                        ("budget_tokens", int_prop("Token budget for the profile section. Default 600.")),
                     ],
                     &[],
                 ),
             ),
             tool_def(
-                "kora_search",
-                "Bilingual CJK and English hybrid reciprocal-rank-fusion search over personal vault notes.",
+                "kora_find",
+                "Unified bilingual (CJK + English) search and browse across personal vault notes, active memories, and optional knowledge-graph neighbors.",
                 schema(
                     &[
-                        ("query", string_prop("Search text in Chinese, English, or mixed technical language.")),
-                        ("space", string_prop("Optional domain space filter.")),
-                        ("mode", json!({"type": "string", "enum": ["hybrid", "bm25", "vector"], "description": "Retrieval mode. Default hybrid."})),
-                        ("limit", int_prop("Maximum hits. Default 10.")),
-                    ],
-                    &["query"],
-                ),
-            ),
-            tool_def(
-                "kora_read_note",
-                "Reads the full Markdown body, metadata, and wikilinks of one personal vault note.",
-                schema(&[("doc_id", string_prop("Note id returned by kora_save_note or kora_search."))], &["doc_id"]),
-            ),
-            tool_def(
-                "kora_list_notes",
-                "Lists personal vault notes with titles, spaces, tags, and timestamps.",
-                schema(
-                    &[
-                        ("space", string_prop("Optional domain space filter.")),
-                        ("limit", int_prop("Page size. Default 50.")),
-                        ("offset", int_prop("Number of notes to skip. Default 0.")),
+                        ("query", string_prop("Search query. Omit to browse recent notes and active memories.")),
+                        ("scope", json!({"type": "string", "enum": ["all", "notes", "memories"], "description": "Which collections to search. Default all."})),
+                        ("space", string_prop("Domain space filter.")),
+                        ("related_to", string_prop("Entity or wikilink term for 1-hop graph neighbor expansion.")),
+                        ("limit", int_prop("Maximum hits. Default 8, max 50.")),
                     ],
                     &[],
                 ),
             ),
             tool_def(
-                "kora_save_note",
-                "Saves a note into the L1 vault. The note is indexed and graph-linked immediately.",
+                "kora_read",
+                "Read full Markdown content, metadata, wikilinks, and backlinks of one or more notes by id or title.",
                 schema(
                     &[
-                        ("title", string_prop("Note title.")),
-                        ("body", string_prop("Markdown body. Wikilinks and tags are indexed.")),
+                        ("id", string_prop("Single note ID.")),
+                        ("ids", json!({"type": "array", "items": {"type": "string"}, "description": "Up to 5 note IDs to read in one call."})),
+                        ("title", string_prop("Lookup a note by exact or partial title when its ID is unknown.")),
+                    ],
+                    &[],
+                ),
+            ),
+            tool_def(
+                "kora_write",
+                "Create a new note or update/append to an existing note in the personal vault. Indexed and graph-linked immediately.",
+                schema(
+                    &[
+                        ("title", string_prop("Note title. Required when creating; omitted updates keep the existing title.")),
+                        ("body", string_prop("Markdown content to write or append.")),
+                        ("id", string_prop("Existing note ID to update or append to.")),
+                        ("mode", json!({"type": "string", "enum": ["create", "replace", "append"], "description": "Defaults to create when id is absent, replace when id is present."})),
+                        ("space", string_prop("Domain space. Default general on create; omitted updates keep the existing space.")),
+                        ("tags", json!({"type": "array", "items": {"type": "string"}, "description": "Tags. Omitted updates keep existing tags."})),
+                        ("source", string_prop("Provenance label. Default kora-mcp.")),
+                    ],
+                    &["body"],
+                ),
+            ),
+            tool_def(
+                "kora_remember",
+                "Propose a durable personal preference, principle, habit, or cross-project conclusion into Kora's Memory Inbox for human confirmation. Never store repo-local lint rules, build commands, or secrets.",
+                schema(
+                    &[
+                        ("content", string_prop("Concise standalone takeaway (1-2 sentences).")),
+                        ("category", json!({"type": "string", "enum": ["profile", "preference", "principle", "conclusion", "fact"], "description": "Memory category."})),
                         ("space", string_prop("Domain space. Default general.")),
-                        ("tags", json!({"type": "array", "items": {"type": "string"}, "description": "Optional tags."})),
-                        ("source", string_prop("Optional provenance label. Default kora-mcp.")),
+                        ("replaces", string_prop("Older memory ID or hint that this memory should supersede after human approval.")),
+                        ("sources", json!({"type": "array", "items": {"type": "string"}, "description": "Supporting note IDs."})),
+                        ("agent", string_prop("Originating agent label, such as cursor, claude-code, or antigravity.")),
                     ],
-                    &["title", "body"],
-                ),
-            ),
-            tool_def(
-                "kora_recall_memory",
-                "Recalls active evolving memories and applies Ebbinghaus reinforcement. Inbox memories are excluded unless a person has approved them. Superseded memories stay hidden unless include_superseded is true.",
-                schema(
-                    &[
-                        ("query", string_prop("What to recall from active personal memory.")),
-                        ("space", string_prop("Optional domain space filter.")),
-                        ("include_superseded", json!({"type": "boolean", "description": "Include superseded memories. Default false."})),
-                        ("limit", int_prop("Maximum hits. Default 10.")),
-                    ],
-                    &["query"],
-                ),
-            ),
-            tool_def(
-                "kora_propose_memory",
-                &format!("Proposes a cross-project personal preference, principle, or conclusion into Kora's Memory Inbox for human review in Kora. {PROPOSE_RULE}"),
-                schema(
-                    &[
-                        ("text", string_prop("Durable personal preference, methodology, or cross-project conclusion.")),
-                        ("kind", string_prop("Optional kind: profile, preference, principle, conclusion, or fact.")),
-                        ("space", string_prop("Optional domain space. Default general.")),
-                        ("importance", json!({"type": "number", "description": "Importance from 0.1 to 1.0."})),
-                        ("source_agent", string_prop("Optional agent name that authored the proposal.")),
-                        ("source_doc_ids", json!({"type": "array", "items": {"type": "string"}, "description": "Note ids that support the proposal."})),
-                        ("supersedes_hint", string_prop("Optional id or hint of an older memory this proposal should replace after approval.")),
-                    ],
-                    &["text"],
-                ),
-            ),
-            tool_def(
-                "kora_graph_neighbors",
-                "1-hop or 2-hop traversal over Kora's personal knowledge graph. Returns connected entities, docs, and memories.",
-                schema(
-                    &[
-                        ("entity", string_prop("Entity name or substring, such as MAPPO or a wikilink target.")),
-                        ("hops", int_prop("Traversal depth, 1 or 2. Default 1.")),
-                        ("limit", int_prop("Maximum neighbor nodes. Default 20.")),
-                    ],
-                    &["entity"],
-                ),
-            ),
-            tool_def(
-                "kora_get_glossary",
-                "Exports prioritized domain terms and the Whisper prompt string used by local whisper-cs-asr.",
-                schema(
-                    &[
-                        ("space", string_prop("Optional domain space filter.")),
-                        ("budget_tokens", int_prop("Token budget for the Whisper prompt. Default 180.")),
-                    ],
-                    &[],
+                    &["content"],
                 ),
             ),
         ]
@@ -320,7 +279,7 @@ fn tools_list() -> Value {
 fn tool_def(name: &str, description: &str, input_schema: Value) -> Value {
     json!({
         "name": name,
-        "description": format!("{description}{ANTI_CONFLICT}"),
+        "description": description,
         "inputSchema": input_schema,
     })
 }
@@ -358,15 +317,11 @@ fn call_tool(engine: &KoraEngine, params: &Value) -> Result<Value, ProtocolError
         Some(_) => return Ok(tool_content("arguments must be an object", true)),
     };
     let outcome = match name {
-        "kora_briefing" => kora_briefing(engine, &arguments),
-        "kora_search" => kora_search(engine, &arguments),
-        "kora_read_note" => kora_read_note(engine, &arguments),
-        "kora_list_notes" => kora_list_notes(engine, &arguments),
-        "kora_save_note" => kora_save_note(engine, &arguments),
-        "kora_recall_memory" => kora_recall_memory(engine, &arguments),
-        "kora_propose_memory" => kora_propose_memory(engine, &arguments),
-        "kora_graph_neighbors" => kora_graph_neighbors(engine, &arguments),
-        "kora_get_glossary" => kora_get_glossary(engine, &arguments),
+        "kora_context" => kora_context(engine, &arguments),
+        "kora_find" => kora_find(engine, &arguments),
+        "kora_read" => kora_read(engine, &arguments),
+        "kora_write" => kora_write(engine, &arguments),
+        "kora_remember" => kora_remember(engine, &arguments),
         other => {
             return Err(ProtocolError::method_not_found(format!(
                 "unknown tool: {other}"
@@ -390,112 +345,159 @@ fn tool_content(text: &str, is_error: bool) -> Value {
     })
 }
 
-fn kora_briefing(engine: &KoraEngine, args: &Value) -> Result<Value, String> {
-    let budget = optional_usize(args, "budget_tokens", 500)?;
+fn kora_context(engine: &KoraEngine, args: &Value) -> Result<Value, String> {
+    let budget = optional_usize(args, "budget_tokens", DEFAULT_CONTEXT_TOKENS)?;
     let space = optional_space(args)?;
-    let briefing = engine
-        .compile_briefing(budget, space)
+    let topic = optional_owned(args, "topic")?;
+    let context = engine
+        .compile_context(space, topic.as_deref(), budget)
         .map_err(|err| err.to_string())?;
-    serde_json::to_value(briefing).map_err(|err| err.to_string())
+    serde_json::to_value(context).map_err(|err| err.to_string())
 }
 
-fn kora_search(engine: &KoraEngine, args: &Value) -> Result<Value, String> {
-    let query = required_arg_str(args, "query")?;
-    let mut request = SearchQuery::new(query);
-    request.space = optional_space(args)?.map(str::to_string);
-    request.mode = parse_mode(args)?;
-    request.limit = optional_limit(args, "limit", 10)?;
-    request.dedup_by_doc = true;
-    let hits = engine.search(&request).map_err(|err| err.to_string())?;
-    serde_json::to_value(hits).map_err(|err| err.to_string())
-}
-
-fn kora_read_note(engine: &KoraEngine, args: &Value) -> Result<Value, String> {
-    let doc_id = required_arg_str(args, "doc_id")?;
-    let note = engine.get_note(doc_id).map_err(|err| err.to_string())?;
-    serde_json::to_value(note).map_err(|err| err.to_string())
-}
-
-fn kora_list_notes(engine: &KoraEngine, args: &Value) -> Result<Value, String> {
-    let space = optional_space(args)?;
-    let limit = i64::try_from(optional_limit(args, "limit", 50)?).unwrap_or(i64::MAX);
-    let offset = i64::try_from(optional_usize(args, "offset", 0)?).unwrap_or(i64::MAX);
-    let notes = engine
-        .list_notes(space, limit, offset)
+fn kora_find(engine: &KoraEngine, args: &Value) -> Result<Value, String> {
+    let query = optional_owned(args, "query")?;
+    let scope = parse_find_scope(args)?;
+    let space = optional_owned(args, "space")?;
+    let related_to = optional_owned(args, "related_to")?;
+    let limit = optional_find_limit(args)?;
+    let result = engine
+        .unified_find(&UnifiedFindQuery {
+            query,
+            scope,
+            space,
+            related_to,
+            limit,
+        })
         .map_err(|err| err.to_string())?;
-    serde_json::to_value(notes).map_err(|err| err.to_string())
+    serde_json::to_value(result).map_err(|err| err.to_string())
 }
 
-fn kora_save_note(engine: &KoraEngine, args: &Value) -> Result<Value, String> {
-    let input = NoteInput {
-        title: required_arg_str(args, "title")?.to_string(),
-        body: required_arg_str(args, "body")?.to_string(),
-        space: optional_space(args)?.unwrap_or("general").to_string(),
-        tags: optional_string_array(args, "tags")?.unwrap_or_default(),
-        source: optional_str(args, "source")?
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or("kora-mcp")
-            .to_string(),
-    };
-    let record = engine.create_note(&input).map_err(|err| err.to_string())?;
-    serde_json::to_value(record).map_err(|err| err.to_string())
+fn kora_read(engine: &KoraEngine, args: &Value) -> Result<Value, String> {
+    let ids = optional_string_array(args, "ids")?;
+    let id = optional_owned(args, "id")?;
+    let title = optional_owned(args, "title")?;
+    if let Some(ids) = ids.filter(|items| !items.is_empty()) {
+        let ids: Vec<String> = ids.into_iter().take(READ_MAX_IDS).collect();
+        let mut notes = Vec::with_capacity(ids.len());
+        for note_id in ids {
+            let note = engine
+                .get_note(&note_id)
+                .map_err(|err| format!("note not found: {note_id} ({err})"))?;
+            notes.push(note);
+        }
+        return Ok(json!({ "notes": notes }));
+    }
+    if let Some(id) = id {
+        let note = engine.get_note(&id).map_err(|err| err.to_string())?;
+        return serde_json::to_value(note).map_err(|err| err.to_string());
+    }
+    if let Some(title) = title {
+        let record = engine
+            .find_note_by_title(&title)
+            .map_err(|err| err.to_string())?
+            .ok_or_else(|| format!("note not found for title: {title}"))?;
+        let note = engine.get_note(&record.id).map_err(|err| err.to_string())?;
+        return serde_json::to_value(note).map_err(|err| err.to_string());
+    }
+    Err("provide id, ids, or title".to_string())
 }
 
-fn kora_recall_memory(engine: &KoraEngine, args: &Value) -> Result<Value, String> {
-    let query = required_arg_str(args, "query")?;
-    let space = optional_space(args)?;
-    let include_superseded = optional_bool(args, "include_superseded")?.unwrap_or(false);
-    let limit = optional_limit(args, "limit", 10)?;
-    let hits = engine
-        .recall_memories(query, space, include_superseded, limit)
-        .map_err(|err| err.to_string())?;
-    serde_json::to_value(hits).map_err(|err| err.to_string())
+fn kora_write(engine: &KoraEngine, args: &Value) -> Result<Value, String> {
+    let body = required_arg_str(args, "body")?;
+    let id = optional_owned(args, "id")?;
+    let mode = parse_write_mode(args, id.is_some())?;
+    match mode {
+        WriteMode::Append => {
+            let id = id.ok_or_else(|| "append requires id".to_string())?;
+            let note = engine
+                .append_to_note(&id, body)
+                .map_err(|err| err.to_string())?;
+            serde_json::to_value(note).map_err(|err| err.to_string())
+        }
+        WriteMode::Replace => {
+            let id = id.ok_or_else(|| "replace requires id".to_string())?;
+            let existing = engine.get_note(&id).map_err(|err| err.to_string())?;
+            let input = NoteInput {
+                title: optional_owned(args, "title")?.unwrap_or(existing.meta.title),
+                body: body.to_string(),
+                space: optional_owned(args, "space")?.unwrap_or(existing.meta.space),
+                tags: optional_string_array(args, "tags")?.unwrap_or(existing.meta.tags),
+                source: optional_owned(args, "source")?.unwrap_or(existing.meta.source),
+            };
+            engine
+                .update_note(&id, &input)
+                .map_err(|err| err.to_string())?;
+            let note = engine.get_note(&id).map_err(|err| err.to_string())?;
+            serde_json::to_value(note).map_err(|err| err.to_string())
+        }
+        WriteMode::Create => {
+            if id.is_some() {
+                return Err("create does not take id; omit id or use replace/append".to_string());
+            }
+            let title = required_arg_str(args, "title")?;
+            let input = NoteInput {
+                title: title.to_string(),
+                body: body.to_string(),
+                space: optional_space(args)?.unwrap_or("general").to_string(),
+                tags: optional_string_array(args, "tags")?.unwrap_or_default(),
+                source: optional_owned(args, "source")?.unwrap_or_else(|| "kora-mcp".to_string()),
+            };
+            let record = engine.create_note(&input).map_err(|err| err.to_string())?;
+            let note = engine.get_note(&record.id).map_err(|err| err.to_string())?;
+            serde_json::to_value(note).map_err(|err| err.to_string())
+        }
+    }
 }
 
-fn kora_propose_memory(engine: &KoraEngine, args: &Value) -> Result<Value, String> {
+fn kora_remember(engine: &KoraEngine, args: &Value) -> Result<Value, String> {
+    let category = optional_owned(args, "category")?;
+    if let Some(category) = category.as_deref() {
+        parse_memory_category(category)?;
+    }
     let input = ProposeMemoryInput {
-        text: required_arg_str(args, "text")?.to_string(),
-        kind: optional_owned(args, "kind")?,
+        text: required_arg_str(args, "content")?.to_string(),
+        kind: category,
         space: optional_owned(args, "space")?,
-        importance: optional_f64(args, "importance")?,
-        source_agent: optional_owned(args, "source_agent")?,
-        source_doc_ids: optional_string_array(args, "source_doc_ids")?.unwrap_or_default(),
-        supersedes_hint: optional_owned(args, "supersedes_hint")?,
+        importance: None,
+        source_agent: optional_owned(args, "agent")?,
+        source_doc_ids: optional_string_array(args, "sources")?.unwrap_or_default(),
+        supersedes_hint: optional_owned(args, "replaces")?,
     };
     let record = engine
         .propose_memory(&input)
         .map_err(|err| err.to_string())?;
-    serde_json::to_value(record).map_err(|err| err.to_string())
+    let threshold = conflict_threshold(engine)?;
+    let candidates = engine
+        .find_conflict_candidates(&record.text, Some(&record.space), threshold, 3)
+        .map_err(|err| err.to_string())?;
+    Ok(json!({
+        "id": record.id,
+        "status": "inbox",
+        "space": record.space,
+        "category": record.kind.as_str(),
+        "conflict_candidates_count": candidates.len(),
+    }))
 }
 
-fn kora_graph_neighbors(engine: &KoraEngine, args: &Value) -> Result<Value, String> {
-    let entity = required_arg_str(args, "entity")?;
-    let hops = optional_usize(args, "hops", 1)?;
-    if hops == 0 {
-        return Err("hops must be 1 or 2".to_string());
+fn conflict_threshold(engine: &KoraEngine) -> Result<f32, String> {
+    let model = engine
+        .status()
+        .map_err(|err| err.to_string())?
+        .embedder_model;
+    if model == LocalBilingualEmbedder::MODEL {
+        Ok(HASH_CONFLICT_THRESHOLD)
+    } else {
+        Ok(NEURAL_CONFLICT_THRESHOLD)
     }
-    let limit = optional_limit(args, "limit", 20)?;
-    let neighborhood = engine
-        .graph_neighbors(entity, hops.min(2), limit)
-        .map_err(|err| err.to_string())?;
-    serde_json::to_value(neighborhood).map_err(|err| err.to_string())
-}
-
-fn kora_get_glossary(engine: &KoraEngine, args: &Value) -> Result<Value, String> {
-    let space = optional_space(args)?;
-    let budget = optional_usize(args, "budget_tokens", 180)?;
-    let glossary = engine
-        .export_glossary(space, budget)
-        .map_err(|err| err.to_string())?;
-    serde_json::to_value(glossary).map_err(|err| err.to_string())
 }
 
 fn prompts_list() -> Value {
     json!({
         "prompts": [
             {
-                "name": "distill-space",
-                "description": "Read recent notes in a space, synthesize 3-5 durable personal principles, check active memories for conflicts, and submit Inbox proposals.",
+                "name": "distill-notes",
+                "description": "Read recent notes in a space, then propose durable personal takeaways into the Memory Inbox.",
                 "arguments": [{
                     "name": "space",
                     "description": "Domain space whose recent notes should be distilled.",
@@ -503,20 +505,11 @@ fn prompts_list() -> Value {
                 }]
             },
             {
-                "name": "audit-memory-conflicts",
-                "description": "Review active memories, detect contradictions or outdated decisions, and propose superseding replacements into the Inbox.",
+                "name": "review-conflicts",
+                "description": "Review active memories for outdated or conflicting items and propose replacements into the Inbox.",
                 "arguments": [{
                     "name": "space",
                     "description": "Optional domain space. Omit to review the whole vault.",
-                    "required": false
-                }]
-            },
-            {
-                "name": "session-briefing",
-                "description": "Fetch the personal briefing and optional space memories before starting work.",
-                "arguments": [{
-                    "name": "space",
-                    "description": "Optional domain space to recall before work starts.",
                     "required": false
                 }]
             }
@@ -533,7 +526,7 @@ fn get_prompt(params: &Value) -> Result<Value, ProtocolError> {
     let arguments =
         prompt_arguments(object.get("arguments")).map_err(ProtocolError::invalid_params)?;
     let (description, text) = match name {
-        "distill-space" => {
+        "distill-notes" => {
             let space = arguments
                 .get("space")
                 .map(String::as_str)
@@ -541,26 +534,19 @@ fn get_prompt(params: &Value) -> Result<Value, ProtocolError> {
                 .trim();
             if space.is_empty() {
                 return Err(ProtocolError::invalid_params(
-                    "distill-space requires a space argument",
+                    "distill-notes requires a space argument",
                 ));
             }
             (
-                "Distill durable personal principles from one Kora space into the Inbox.",
-                distill_space_prompt(space),
+                "Distill durable personal takeaways from one Kora space into the Inbox.",
+                distill_notes_prompt(space),
             )
         }
-        "audit-memory-conflicts" => {
+        "review-conflicts" => {
             let space = arguments.get("space").map(String::as_str);
             (
-                "Audit active memories and propose superseding Inbox replacements.",
-                audit_prompt(space),
-            )
-        }
-        "session-briefing" => {
-            let space = arguments.get("space").map(String::as_str);
-            (
-                "Align with the user's personal briefing before starting work.",
-                session_prompt(space),
+                "Review active memories and propose Inbox replacements for conflicts.",
+                review_conflicts_prompt(space),
             )
         }
         other => {
@@ -598,42 +584,83 @@ fn prompt_arguments(value: Option<&Value>) -> Result<HashMap<String, String>, St
     Ok(out)
 }
 
-fn distill_space_prompt(space: &str) -> String {
+fn distill_notes_prompt(space: &str) -> String {
     format!(
         "Distill durable personal knowledge from the Kora space \"{space}\". \
-Repo-local coding style and build commands stay in IDE rules; do not propose them.\n\
-1. Call kora_list_notes with space \"{space}\" and read the recent notes with kora_read_note.\n\
-2. Synthesize 3-5 durable personal principles or conclusions grounded in those notes.\n\
-3. Call kora_recall_memory for this space and check for conflicts with active memories.\n\
-4. Submit each principle with kora_propose_memory, setting source_doc_ids to the note ids you used and supersedes_hint when a new conclusion should replace an older memory after the user approves it.\n\
+Repo-local lint rules, build commands, and secrets stay out of Kora.\n\
+1. Call kora_find with space \"{space}\" to browse recent notes.\n\
+2. Call kora_read on the notes that matter, using id, ids, or title.\n\
+3. Synthesize 3-5 durable personal preferences, principles, or conclusions grounded in those notes.\n\
+4. Submit each takeaway with kora_remember, setting sources to the note ids you used.\n\
 Proposals stay in the Memory Inbox until the user approves them in Kora. Do not treat unapproved inbox text as active guidance."
     )
 }
 
-fn audit_prompt(space: Option<&str>) -> String {
+fn review_conflicts_prompt(space: Option<&str>) -> String {
     let scope = match space.map(str::trim).filter(|value| !value.is_empty()) {
         Some(space) => format!(" in space \"{space}\""),
         None => String::new(),
     };
     format!(
-        "Review active Kora memories{scope}. Detect contradictions or outdated decisions. \
-Propose a superseding replacement into the Inbox with kora_propose_memory and set supersedes_hint to the older memory. \
-Use kora_recall_memory to inspect active memories. Do not rewrite IDE repo rules, and do not treat inbox or superseded text as current guidance until the user approves the replacement in Kora."
+        "Review active Kora memories{scope}. Detect contradictions or outdated decisions.\n\
+1. Call kora_find with scope \"memories\"{scope} to inspect active memories.\n\
+2. When a newer conclusion should replace an older memory after human approval, call kora_remember and set replaces to the older memory id.\n\
+Do not rewrite repo-local rules, and do not treat inbox or superseded text as current guidance until the user approves the replacement in Kora."
     )
 }
 
-fn session_prompt(space: Option<&str>) -> String {
-    let recall = match space.map(str::trim).filter(|value| !value.is_empty()) {
-        Some(space) => format!(
-            "Also call kora_recall_memory for space \"{space}\" when the task depends on that domain."
-        ),
-        None => "If a domain space matters for the task, also call kora_recall_memory for that space.".to_string(),
-    };
-    format!(
-        "Before starting work, call kora_briefing to load the user's pinned and active personal context. \
-The briefing stays under 500 tokens and does not include inbox or superseded memories. {recall} \
-Align with the user's background and preferences. IDE-native repo rules still govern this repository's coding style and build commands."
-    )
+#[derive(Clone, Copy)]
+enum WriteMode {
+    Create,
+    Replace,
+    Append,
+}
+
+fn parse_write_mode(args: &Value, id_present: bool) -> Result<WriteMode, String> {
+    match optional_str(args, "mode")?.map(str::trim) {
+        None | Some("") => {
+            if id_present {
+                Ok(WriteMode::Replace)
+            } else {
+                Ok(WriteMode::Create)
+            }
+        }
+        Some("create") => Ok(WriteMode::Create),
+        Some("replace") => Ok(WriteMode::Replace),
+        Some("append") => Ok(WriteMode::Append),
+        Some(other) => Err(format!(
+            "mode must be create, replace, or append (got {other})"
+        )),
+    }
+}
+
+fn parse_find_scope(args: &Value) -> Result<FindScope, String> {
+    match optional_str(args, "scope")?.map(str::trim) {
+        None | Some("") | Some("all") => Ok(FindScope::All),
+        Some("notes") => Ok(FindScope::Notes),
+        Some("memories") => Ok(FindScope::Memories),
+        Some(other) => Err(format!(
+            "scope must be all, notes, or memories (got {other})"
+        )),
+    }
+}
+
+fn parse_memory_category(category: &str) -> Result<(), String> {
+    match category {
+        "profile" | "preference" | "principle" | "conclusion" | "fact" => Ok(()),
+        other => Err(format!(
+            "category must be profile, preference, principle, conclusion, or fact (got {other})"
+        )),
+    }
+}
+
+fn optional_find_limit(args: &Value) -> Result<usize, String> {
+    let limit = optional_usize(args, "limit", FIND_DEFAULT_LIMIT)?;
+    if limit == 0 {
+        Ok(FIND_DEFAULT_LIMIT)
+    } else {
+        Ok(limit.min(FIND_MAX_LIMIT))
+    }
 }
 
 fn expect_object(params: &Value) -> Result<&Map<String, Value>, String> {
@@ -680,25 +707,6 @@ fn optional_space(args: &Value) -> Result<Option<&str>, String> {
         .filter(|value| !value.is_empty()))
 }
 
-fn optional_bool(args: &Value, key: &str) -> Result<Option<bool>, String> {
-    match args.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::Bool(value)) => Ok(Some(*value)),
-        Some(_) => Err(format!("{key} must be a boolean")),
-    }
-}
-
-fn optional_f64(args: &Value, key: &str) -> Result<Option<f64>, String> {
-    match args.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::Number(number)) => number
-            .as_f64()
-            .map(Some)
-            .ok_or_else(|| format!("{key} must be a number")),
-        Some(_) => Err(format!("{key} must be a number")),
-    }
-}
-
 fn optional_usize(args: &Value, key: &str, default: usize) -> Result<usize, String> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(default),
@@ -713,10 +721,6 @@ fn optional_usize(args: &Value, key: &str, default: usize) -> Result<usize, Stri
         }
         Some(_) => Err(format!("{key} must be an integer")),
     }
-}
-
-fn optional_limit(args: &Value, key: &str, default: usize) -> Result<usize, String> {
-    Ok(optional_usize(args, key, default)?.min(100))
 }
 
 fn optional_string_array(args: &Value, key: &str) -> Result<Option<Vec<String>>, String> {
@@ -736,18 +740,6 @@ fn optional_string_array(args: &Value, key: &str) -> Result<Option<Vec<String>>,
             Ok(Some(out))
         }
         Some(_) => Err(format!("{key} must be an array of strings")),
-    }
-}
-
-fn parse_mode(args: &Value) -> Result<SearchMode, String> {
-    match optional_str(args, "mode")?.map(str::trim) {
-        None | Some("") => Ok(SearchMode::Hybrid),
-        Some("hybrid") => Ok(SearchMode::Hybrid),
-        Some("bm25") => Ok(SearchMode::Bm25),
-        Some("vector") => Ok(SearchMode::Vector),
-        Some(other) => Err(format!(
-            "mode must be hybrid, bm25, or vector (got {other})"
-        )),
     }
 }
 

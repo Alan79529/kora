@@ -1,7 +1,8 @@
+import { ChevronDown, Copy } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { copyToClipboard, errorMessage, type KoraClient } from "../api/client";
+import { copyToClipboard, type KoraClient } from "../api/client";
 import {
-  buildCursorMcpSnippet,
+  buildMcpConfigSnippet,
   connectAgentClient,
   disconnectAgentClient,
   discoverVoiceEngine,
@@ -26,8 +27,8 @@ import type {
 import {
   ACCENT_COLORS,
   ACCENT_PRESETS,
+  friendlyError,
   useI18n,
-  type AccentPreset,
   type ThemeMode,
 } from "../i18n";
 
@@ -65,7 +66,10 @@ export function SettingsView({
   const [port, setPort] = useState(18000);
   const [engine, setEngine] = useState<VoiceEngineStatus | null>(null);
   const [logsOpen, setLogsOpen] = useState(false);
-  const [externalUrl, setExternalUrl] = useState(health?.asr_server_url ?? "http://127.0.0.1:8000");
+  const [manualOpen, setManualOpen] = useState(false);
+  const [externalUrl, setExternalUrl] = useState(
+    health?.asr_server_url ?? "http://127.0.0.1:18000",
+  );
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -92,22 +96,25 @@ export function SettingsView({
       .catch(() => {
         if (!cancelled) setAgentClients([]);
       });
-    Promise.all([getDesktopInfo(), discoverVoiceEngine(), getVoiceEngineStatus(), client.getAsrConfig().catch(() => null)]).then(
-      ([info, discovery, status, asr]) => {
-        if (cancelled) return;
-        if (info) setDesktop(info);
-        if (discovery) {
-          setModels(discovery.models);
-          setRepoPath(discovery.config.repo_path || discovery.default_repo_path);
-          setPort(discovery.config.port || 18000);
-          const recommended =
-            discovery.models.find((model) => model.recommended) ?? discovery.models[0];
-          setModelPath(discovery.config.model_path || recommended?.path || "");
-        }
-        if (status) setEngine(status);
-        if (asr?.asr_server_url) setExternalUrl(asr.asr_server_url);
-      },
-    );
+    Promise.all([
+      getDesktopInfo(),
+      discoverVoiceEngine(),
+      getVoiceEngineStatus(),
+      client.getAsrConfig().catch(() => null),
+    ]).then(([info, discovery, status, asr]) => {
+      if (cancelled) return;
+      if (info) setDesktop(info);
+      if (discovery) {
+        setModels(discovery.models);
+        setRepoPath(discovery.config.repo_path || discovery.default_repo_path);
+        setPort(discovery.config.port || 18000);
+        const recommended =
+          discovery.models.find((model) => model.recommended) ?? discovery.models[0];
+        setModelPath(discovery.config.model_path || recommended?.path || "");
+      }
+      if (status) setEngine(status);
+      if (asr?.asr_server_url) setExternalUrl(asr.asr_server_url);
+    });
     return () => {
       cancelled = true;
     };
@@ -122,7 +129,7 @@ export function SettingsView({
     };
     const id = window.setInterval(() => {
       void tick();
-    }, 1500);
+    }, 2500);
     return () => {
       cancelled = true;
       window.clearInterval(id);
@@ -131,9 +138,9 @@ export function SettingsView({
 
   const mcpSnippet = useMemo(
     () =>
-      buildCursorMcpSnippet({
+      buildMcpConfigSnippet({
         kora_home: desktop?.kora_home || health?.kora_home || "D:\\kora_data",
-        mcp_exe_path: desktop?.mcp_exe_path || "kora-mcp.exe",
+        mcp_exe_path: desktop?.mcp_exe_path || "kora-mcp",
       }),
     [desktop, health],
   );
@@ -155,7 +162,14 @@ export function SettingsView({
       if (current.some((model) => model.path === picked)) return current;
       return [
         ...current,
-        { name: folderName(picked), path: picked, size_mb: 0, recommended: false },
+        {
+          name: folderName(picked),
+          display_name: folderName(picked),
+          tier: "custom",
+          path: picked,
+          size_mb: 0,
+          recommended: false,
+        },
       ];
     });
   }
@@ -179,7 +193,7 @@ export function SettingsView({
       onChanged();
       onAsrUpdated?.();
     } catch (caught) {
-      setError(errorMessage(caught));
+      setError(friendlyError(caught, t));
     } finally {
       setBusy(false);
     }
@@ -195,7 +209,7 @@ export function SettingsView({
       onChanged();
       onAsrUpdated?.();
     } catch (caught) {
-      setError(errorMessage(caught));
+      setError(friendlyError(caught, t));
     } finally {
       setBusy(false);
     }
@@ -210,15 +224,11 @@ export function SettingsView({
       const config = await client.updateAsrConfig(url);
       setExternalUrl(config.asr_server_url);
       const asr = await client.getAsrHealth();
-      setNotice(
-        asr.reachable
-          ? t("settings.testOk", { url: asr.asr_server_url })
-          : t("settings.testFail", { url: asr.asr_server_url }),
-      );
+      setNotice(asr.reachable ? t("settings.testOk") : t("settings.testFail"));
       onChanged();
       onAsrUpdated?.();
     } catch (caught) {
-      setError(errorMessage(caught));
+      setError(friendlyError(caught, t));
     } finally {
       setBusy(false);
     }
@@ -234,13 +244,9 @@ export function SettingsView({
       setAgentClients((current) =>
         current.map((item) => (item.id === result.client.id ? result.client : item)),
       );
-      setNotice(
-        result.backup_path
-          ? t("settings.connectOkBackup", { name: result.client.name })
-          : t("settings.connectOk", { name: result.client.name }),
-      );
+      setNotice(t("settings.connectOk", { name: result.client.name }));
     } catch (caught) {
-      setError(errorMessage(caught));
+      setError(friendlyError(caught, t));
     } finally {
       agentBusyRef.current = false;
       setAgentBusyId(null);
@@ -254,10 +260,12 @@ export function SettingsView({
     setError(null);
     try {
       const clientInfo = await disconnectAgentClient(clientId);
-      setAgentClients((current) => current.map((item) => (item.id === clientInfo.id ? clientInfo : item)));
+      setAgentClients((current) =>
+        current.map((item) => (item.id === clientInfo.id ? clientInfo : item)),
+      );
       setNotice(t("settings.disconnectOk", { name: clientInfo.name }));
     } catch (caught) {
-      setError(errorMessage(caught));
+      setError(friendlyError(caught, t));
     } finally {
       agentBusyRef.current = false;
       setAgentBusyId(null);
@@ -270,15 +278,9 @@ export function SettingsView({
     setError(null);
     try {
       const result = await registerKoraInUserPath();
-      if (result.already_present) {
-        setNotice(t("settings.pathAlready", { directory: result.directory }));
-      } else if (result.added) {
-        setNotice(t("settings.pathAdded", { directory: result.directory }));
-      } else {
-        setNotice(result.message);
-      }
+      setNotice(result.already_present ? t("settings.pathAlready") : t("settings.pathAdded"));
     } catch (caught) {
-      setError(errorMessage(caught));
+      setError(friendlyError(caught, t));
     } finally {
       setBusy(false);
     }
@@ -290,7 +292,7 @@ export function SettingsView({
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1400);
     } catch (caught) {
-      setError(errorMessage(caught));
+      setError(friendlyError(caught, t));
     }
   }
 
@@ -302,10 +304,9 @@ export function SettingsView({
     try {
       const report = await client.rebuildGraph();
       setRebuild(report);
-      setNotice(null);
       onChanged();
     } catch (caught) {
-      setError(errorMessage(caught));
+      setError(friendlyError(caught, t));
     } finally {
       setBusy(false);
       setRebuilding(false);
@@ -320,276 +321,145 @@ export function SettingsView({
     try {
       const report = await client.reindexEmbeddings();
       setReindex(report);
-      setNotice(null);
       onChanged();
     } catch (caught) {
-      setError(errorMessage(caught));
+      setError(friendlyError(caught, t));
     } finally {
       setBusy(false);
       setReindexing(false);
     }
   }
 
-  const embedderModel = health?.embedder_model ?? "—";
+  const running = engine?.running === true;
+  const shared = engine?.shared_instance === true;
+  const managed = engine?.managed_by_self === true;
+  const logTail = (engine?.logs ?? []).slice(-24);
   const neuralEmbedder = isNeuralEmbedder(health?.embedder_model);
 
-  const running = engine?.running === true;
-  const logTail = (engine?.logs ?? []).slice(-24);
-  const selected = models.find((model) => model.path === modelPath);
-
   return (
-    <div className="h-full overflow-y-auto px-8 py-7">
-      <div className="mx-auto flex max-w-3xl flex-col gap-5">
+    <div className="h-full overflow-y-auto bg-canvas px-8 py-7">
+      <div className="mx-auto flex max-w-[700px] flex-col gap-6">
         <header>
-          <h1 className="text-[26px] font-semibold tracking-[-0.03em]">{t("settings.title")}</h1>
-          <p className="mt-1 text-[13px] text-muted">{t("settings.subtitle")}</p>
+          <h1 className="text-[23px] font-semibold tracking-[-0.03em]">{t("settings.title")}</h1>
         </header>
+
         {error && (
-          <p role="alert" className="text-[13px] text-amber">
+          <p role="alert" className="rounded-xl bg-amber/10 px-3.5 py-2.5 text-[13px] text-amber">
             {error}
           </p>
         )}
         {notice && (
-          <p role="status" className="text-[13px] text-emerald">
+          <p role="status" className="rounded-xl bg-emerald/10 px-3.5 py-2.5 text-[13px] text-emerald">
             {notice}
           </p>
         )}
 
-        <section className="card p-5">
-          <h2 className="text-[15px] font-semibold tracking-[-0.02em]">{t("settings.appearanceTitle")}</h2>
-          <p className="mt-1 text-[13px] text-muted">{t("settings.appearanceHint")}</p>
-          <div className="mt-4 flex flex-col gap-4">
-            <fieldset>
-              <legend className="text-[12px] font-medium text-muted">{t("onboarding.language")}</legend>
-              <div className="mt-2 flex gap-1.5">
-                <Segment pressed={locale === "zh-CN"} onClick={() => setLocale("zh-CN")}>
-                  {t("settings.chinese")}
-                </Segment>
-                <Segment pressed={locale === "en"} onClick={() => setLocale("en")}>
-                  {t("settings.english")}
-                </Segment>
-              </div>
-            </fieldset>
-            <fieldset>
-              <legend className="text-[12px] font-medium text-muted">{t("onboarding.theme")}</legend>
-              <div className="mt-2 flex gap-1.5">
-                <Segment pressed={theme === "light"} onClick={() => onThemeChange("light")}>
-                  {t("onboarding.light")}
-                </Segment>
-                <Segment pressed={theme === "dark"} onClick={() => onThemeChange("dark")}>
-                  {t("onboarding.dark")}
-                </Segment>
-              </div>
-            </fieldset>
-            <fieldset>
-              <legend className="text-[12px] font-medium text-muted">{t("onboarding.accents")}</legend>
-              <div className="mt-2 flex gap-2.5">
-                {ACCENT_PRESETS.map((preset) => (
-                  <AccentSwatch
-                    key={preset}
-                    preset={preset}
-                    theme={theme}
-                    selected={accent === preset}
-                    label={t(`accent.${preset}`)}
-                    onSelect={setAccent}
-                  />
-                ))}
-              </div>
-            </fieldset>
-            <button type="button" className="btn-quiet self-start" onClick={onReopenOnboarding}>
-              {t("settings.reopenGuide")}
-            </button>
-          </div>
-        </section>
-
-        <section className="card p-5">
-          <h2 className="text-[15px] font-semibold tracking-[-0.02em]">{t("settings.voiceTitle")}</h2>
-          <p className="mt-1 text-[13px] text-muted">{t("settings.voiceHint")}</p>
-          <div className="mt-4 flex gap-1.5">
-            <Segment pressed={voiceMode === "local"} onClick={() => persistMode("local")}>
-              {t("settings.modeLocal")}
-            </Segment>
-            <Segment pressed={voiceMode === "external"} onClick={() => persistMode("external")}>
-              {t("settings.modeExternal")}
-            </Segment>
-          </div>
-
-          {voiceMode === "local" ? (
-            <div className="mt-4 flex flex-col gap-3">
-              <label className="text-[12px] text-muted">
-                {t("settings.models")}
-                <select
-                  aria-label={t("settings.models")}
-                  className="field mt-1"
-                  value={modelPath}
-                  onChange={(event) => setModelPath(event.target.value)}
-                >
-                  {models.length === 0 && <option value="">{t("settings.noModels")}</option>}
-                  {models.map((model) => (
-                    <option key={model.path} value={model.path}>
-                      {modelLabel(model, t("common.recommended"), t("settings.sizeMb", { size: model.size_mb }))}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              {selected?.recommended && (
-                <span className="pill self-start text-accent">
-                  exp07_dpo_grpo · {t("settings.sizeMb", { size: selected.size_mb })}
-                </span>
-              )}
-              <div className="flex flex-wrap gap-2">
-                <button type="button" className="btn-quiet" onClick={() => void browseModel()}>
-                  {t("settings.modelFolder")}
-                </button>
-              </div>
-              <label className="text-[12px] text-muted">
-                {t("settings.repoPath")}
-                <div className="mt-1 flex gap-2">
-                  <input
-                    aria-label={t("settings.repoPath")}
-                    className="field"
-                    value={repoPath}
-                    onChange={(event) => setRepoPath(event.target.value)}
-                  />
-                  <button type="button" className="btn-quiet shrink-0" onClick={() => void browseRepo()}>
-                    {t("settings.browseRepo")}
-                  </button>
-                </div>
-              </label>
-              <label className="text-[12px] text-muted">
-                {t("settings.port")}
-                <input
-                  aria-label={t("settings.port")}
-                  type="number"
-                  min={1}
-                  max={65535}
-                  className="field mt-1 max-w-[140px]"
-                  value={port}
-                  onChange={(event) => setPort(Number(event.target.value) || 18000)}
-                />
-              </label>
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  className="btn-primary"
-                  disabled={busy || running || !modelPath.trim() || !repoPath.trim()}
-                  onClick={() => void startEngine()}
-                >
-                  {t("settings.startEngine")}
-                </button>
-                <button
-                  type="button"
-                  className="btn-quiet"
-                  disabled={busy || !running}
-                  onClick={() => void stopEngine()}
-                >
-                  {t("settings.stopEngine")}
-                </button>
-                <span className={`pill ${running ? "text-emerald" : "text-muted"}`}>
-                  <span
-                    className={`h-1.5 w-1.5 rounded-full ${running ? "bg-emerald" : "bg-slate-400"}`}
-                    aria-hidden
-                  />
-                  {running ? t("settings.statusRunning") : t("settings.statusStopped")}
-                  {engine?.pid ? ` · pid ${engine.pid}` : ""}
-                </span>
-              </div>
-              {engine?.last_error && <p className="text-[12px] text-amber">{engine.last_error}</p>}
-              <div>
-                <button
-                  type="button"
-                  className="text-[12px] font-medium text-muted"
-                  aria-expanded={logsOpen}
-                  onClick={() => setLogsOpen((open) => !open)}
-                >
-                  {t("settings.engineLogs")}
-                </button>
-                {logsOpen && (
-                  <pre className="mt-2 max-h-[180px] overflow-auto rounded-xl bg-canvas px-3 py-3 text-[11px] leading-5">
-                    {logTail.length > 0 ? logTail.join("\n") : "—"}
-                  </pre>
-                )}
-              </div>
-            </div>
-          ) : (
-            <div className="mt-4 flex flex-col gap-3">
-              <label className="text-[12px] text-muted">
-                {t("settings.externalUrl")}
-                <input
-                  aria-label={t("settings.externalUrl")}
-                  className="field mt-1"
-                  value={externalUrl}
-                  onChange={(event) => setExternalUrl(event.target.value)}
-                  placeholder="http://127.0.0.1:8000"
-                />
-              </label>
+        <SettingsGroup title={t("settings.groups.appearance")}>
+          <SettingsRow label={t("settings.language")}>
+            <div className="seg-control">
               <button
                 type="button"
-                className="btn-primary self-start"
-                disabled={busy || !externalUrl.trim()}
-                onClick={() => void saveAndTest()}
+                aria-pressed={locale === "zh-CN"}
+                onClick={() => setLocale("zh-CN")}
+                className="seg-item"
               >
-                {t("settings.saveTest")}
+                {t("settings.chinese")}
+              </button>
+              <button
+                type="button"
+                aria-pressed={locale === "en"}
+                onClick={() => setLocale("en")}
+                className="seg-item"
+              >
+                {t("settings.english")}
               </button>
             </div>
-          )}
-        </section>
+          </SettingsRow>
+          <SettingsRow label={t("settings.theme")}>
+            <div className="seg-control">
+              <button
+                type="button"
+                aria-pressed={theme === "light"}
+                onClick={() => onThemeChange("light")}
+                className="seg-item"
+              >
+                {t("settings.light")}
+              </button>
+              <button
+                type="button"
+                aria-pressed={theme === "dark"}
+                onClick={() => onThemeChange("dark")}
+                className="seg-item"
+              >
+                {t("settings.dark")}
+              </button>
+            </div>
+          </SettingsRow>
+          <SettingsRow label={t("settings.accent")}>
+            <div className="flex items-center gap-2.5">
+              {ACCENT_PRESETS.map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  className="accent-swatch"
+                  style={{ background: ACCENT_COLORS[preset][theme] }}
+                  aria-label={t(`accent.${preset}`)}
+                  aria-pressed={accent === preset}
+                  onClick={() => setAccent(preset)}
+                />
+              ))}
+            </div>
+          </SettingsRow>
+          <SettingsRow label={t("sidebar.guide")}>
+            <button type="button" className="btn-quiet" onClick={onReopenOnboarding}>
+              {t("settings.reopenGuide")}
+            </button>
+          </SettingsRow>
+        </SettingsGroup>
 
-        <section className="card p-5">
-          <h2 className="text-[15px] font-semibold tracking-[-0.02em]">{t("settings.mcpTitle")}</h2>
-          <p className="mt-1 text-[13px] text-muted">{t("settings.mcpHint")}</p>
-          <dl className="mt-3 grid gap-2 text-[13px]">
-            <div className="flex justify-between gap-4">
-              <dt className="text-muted">{t("settings.koraHome")}</dt>
-              <dd className="truncate font-medium" title={desktop?.kora_home || health?.kora_home}>
-                {desktop?.kora_home || health?.kora_home || "—"}
-              </dd>
-            </div>
-            <div className="flex justify-between gap-4">
-              <dt className="text-muted">{t("settings.mcpExe")}</dt>
-              <dd className="truncate font-medium" title={desktop?.mcp_exe_path}>
-                {desktop?.mcp_exe_path || "kora-mcp.exe"}
-              </dd>
-            </div>
-          </dl>
-          <button
-            type="button"
-            className="btn-primary mt-4"
-            disabled={busy || Boolean(agentBusyId) || !desktopRuntime}
-            onClick={() => void registerPath()}
-          >
-            {t("settings.registerPath")}
-          </button>
-          {!desktopRuntime && (
-            <p className="mt-3 text-[12px] leading-5 text-muted">{t("settings.mcpDesktopOnly")}</p>
-          )}
-          {agentClients.length > 0 && (
-            <ul className="mt-4 flex flex-col gap-2">
-              {agentClients.map((agent) => (
-                <li key={agent.id}>
-                  <article
-                    aria-label={agent.name}
-                    className="flex flex-wrap items-center gap-2 rounded-xl border border-line bg-canvas px-3 py-2.5"
+        <SettingsGroup title={t("settings.groups.agents")} hint={t("settings.agentsHint")}>
+          <div className="p-4">
+            {!desktopRuntime && (
+              <p className="mb-3 text-[12.5px] text-muted">{t("settings.desktopOnly")}</p>
+            )}
+            {agentClients.length > 0 && (
+              <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-surface">
+                {agentClients.map((agent) => (
+                  <li
+                    key={agent.id}
+                    className="flex flex-wrap items-center gap-2.5 px-3.5 py-2.5"
                   >
-                    <span className="text-[13px] font-medium">{agent.name}</span>
-                    <span className={`pill ${agentStatusClass(agent.status)}`}>{agentStatusLabel(agent.status, t)}</span>
+                    <span className="text-[13.5px] font-medium">{agent.name}</span>
+                    <span className={`pill ${agentStatusClass(agent.status)}`}>
+                      {agentStatusLabel(agent.status, t)}
+                    </span>
                     {agent.has_space_warning && (
                       <span className="pill text-amber">{t("settings.agentSpaceWarning")}</span>
                     )}
-                    <span className="ml-auto">
+                    <span className="ml-auto flex items-center gap-1.5">
                       {agent.status === "connected" ? (
-                        <button
-                          type="button"
-                          className="btn-quiet"
-                          disabled={busy || Boolean(agentBusyId)}
-                          onClick={() => void disconnectClient(agent.id)}
-                        >
-                          {t("settings.agentDisconnect")}
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            className="btn-quiet py-1 text-[12px]"
+                            disabled={busy || Boolean(agentBusyId)}
+                            onClick={() => void connectClient(agent.id)}
+                          >
+                            {t("settings.agentResync")}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-quiet py-1 text-[12px]"
+                            disabled={busy || Boolean(agentBusyId)}
+                            onClick={() => void disconnectClient(agent.id)}
+                          >
+                            {t("settings.agentDisconnect")}
+                          </button>
+                        </>
                       ) : (
                         <button
                           type="button"
-                          className="btn-quiet"
+                          className="btn-primary py-1 text-[12px]"
                           disabled={busy || Boolean(agentBusyId)}
                           onClick={() => void connectClient(agent.id)}
                         >
@@ -597,147 +467,311 @@ export function SettingsView({
                         </button>
                       )}
                     </span>
-                  </article>
-                </li>
-              ))}
-            </ul>
-          )}
-          <pre className="mt-3 max-h-[180px] overflow-auto rounded-xl bg-canvas px-3 py-3 text-[12px] leading-5">
-            {mcpSnippet}
-          </pre>
-          <button type="button" className="btn-quiet mt-3" onClick={() => void copyConfig()}>
-            {copied ? t("common.copied") : t("settings.copyMcpJson")}
-          </button>
-        </section>
+                  </li>
+                ))}
+              </ul>
+            )}
 
-        <section className="card p-5">
-          <h2 className="text-[15px] font-semibold tracking-[-0.02em]">{t("settings.vaultTitle")}</h2>
-          <p className="mt-1 text-[13px] text-muted">{t("settings.vaultHint")}</p>
-          <dl className="mt-4 grid grid-cols-2 gap-3 text-[13px] sm:grid-cols-4">
-            <Stat label={t("settings.notes")} value={health?.note_count ?? "—"} />
-            <Stat label={t("settings.memories")} value={health?.active_memory_count ?? "—"} />
-            <Stat label={t("settings.entities")} value={health?.entity_count ?? "—"} />
-            <Stat label={t("settings.edges")} value={health?.edge_count ?? "—"} />
-          </dl>
-          <div className="mt-3 flex flex-wrap items-center gap-2">
-            <span className="text-[12px] text-muted">{t("settings.embedder")}</span>
-            <span
-              data-testid="embedder-badge"
-              className={`pill ${neuralEmbedder ? "text-emerald" : "text-muted"}`}
-            >
-              {neuralEmbedder ? (
-                <>
-                  <span className="h-1.5 w-1.5 rounded-full bg-emerald" aria-hidden />
-                  {embedderModel} · {t("settings.offlineNeural")}
-                </>
-              ) : (
-                embedderModel
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              {desktopRuntime && (
+                <button
+                  type="button"
+                  className="btn-quiet"
+                  disabled={busy || Boolean(agentBusyId)}
+                  onClick={() => void registerPath()}
+                >
+                  {t("settings.registerPath")}
+                </button>
               )}
+              <button
+                type="button"
+                aria-expanded={manualOpen}
+                onClick={() => setManualOpen((open) => !open)}
+                className="inline-flex items-center gap-1 text-[12px] text-muted hover:text-ink"
+              >
+                <ChevronDown
+                  size={13}
+                  strokeWidth={1.7}
+                  className={`transition-transform ${manualOpen ? "" : "-rotate-90"}`}
+                  aria-hidden
+                />
+                {t("settings.manualConfig")}
+              </button>
+            </div>
+
+            {manualOpen && (
+              <div className="mt-3">
+                <pre className="max-h-[160px] overflow-auto rounded-xl border border-line bg-surface px-3.5 py-3 text-[11.5px] leading-5">
+                  {mcpSnippet}
+                </pre>
+                <button type="button" className="btn-quiet mt-2" onClick={() => void copyConfig()}>
+                  <Copy size={12.5} strokeWidth={1.65} aria-hidden />
+                  {copied ? t("common.copied") : t("settings.copyConfig")}
+                </button>
+              </div>
+            )}
+          </div>
+        </SettingsGroup>
+
+        <SettingsGroup title={t("settings.groups.voice")} hint={t("settings.voiceHint")}>
+          <div className="flex flex-col gap-3.5 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="seg-control">
+                <button
+                  type="button"
+                  aria-pressed={voiceMode === "local"}
+                  onClick={() => persistMode("local")}
+                  className="seg-item"
+                >
+                  {t("settings.modeLocal")}
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={voiceMode === "external"}
+                  onClick={() => persistMode("external")}
+                  className="seg-item"
+                >
+                  {t("settings.modeExternal")}
+                </button>
+              </div>
+              <span className={`pill ${running ? "text-emerald" : "text-muted"}`}>
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${running ? "bg-emerald" : "bg-subtle/50"}`}
+                  aria-hidden
+                />
+                {shared
+                  ? t("settings.statusShared")
+                  : running
+                    ? t("settings.statusRunning")
+                    : t("settings.statusStopped")}
+              </span>
+            </div>
+
+            {voiceMode === "local" ? (
+              <>
+                <label className="text-[12px] text-muted">
+                  {t("settings.models")}
+                  <div className="mt-1 flex gap-2">
+                    <select
+                      aria-label={t("settings.models")}
+                      className="field"
+                      value={modelPath}
+                      onChange={(event) => setModelPath(event.target.value)}
+                    >
+                      {models.length === 0 && <option value="">{t("settings.noModels")}</option>}
+                      {models.map((model) => (
+                        <option key={model.path} value={model.path}>
+                          {formatModelOption(model, t("common.recommended"))}
+                        </option>
+                      ))}
+                    </select>
+                    <button type="button" className="btn-quiet shrink-0" onClick={() => void browseModel()}>
+                      {t("common.browse")}
+                    </button>
+                  </div>
+                </label>
+
+                <div className="grid gap-3 sm:grid-cols-[1fr_110px]">
+                  <label className="text-[12px] text-muted">
+                    {t("settings.repoPath")}
+                    <div className="mt-1 flex gap-2">
+                      <input
+                        aria-label={t("settings.repoPath")}
+                        className="field"
+                        value={repoPath}
+                        onChange={(event) => setRepoPath(event.target.value)}
+                      />
+                      <button type="button" className="btn-quiet shrink-0" onClick={() => void browseRepo()}>
+                        {t("settings.browseRepo")}
+                      </button>
+                    </div>
+                  </label>
+                  <label className="text-[12px] text-muted">
+                    {t("settings.port")}
+                    <input
+                      aria-label={t("settings.port")}
+                      type="number"
+                      min={1}
+                      max={65535}
+                      className="field mt-1"
+                      value={port}
+                      onChange={(event) => setPort(Number(event.target.value) || 18000)}
+                    />
+                  </label>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    disabled={busy || running || !modelPath.trim() || !repoPath.trim()}
+                    onClick={() => void startEngine()}
+                  >
+                    {t("settings.startEngine")}
+                  </button>
+                  {managed && (
+                    <button
+                      type="button"
+                      className="btn-quiet"
+                      disabled={busy}
+                      onClick={() => void stopEngine()}
+                    >
+                      {t("settings.stopEngine")}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    aria-expanded={logsOpen}
+                    onClick={() => setLogsOpen((open) => !open)}
+                    className="ml-auto text-[12px] text-muted hover:text-ink"
+                  >
+                    {t("settings.engineLogs")}
+                  </button>
+                </div>
+
+                {engine?.last_error && <p className="text-[12px] text-amber">{engine.last_error}</p>}
+                {logsOpen && (
+                  <pre className="max-h-[160px] overflow-auto rounded-xl border border-line bg-surface px-3 py-2.5 text-[11px] leading-5">
+                    {logTail.length > 0 ? logTail.join("\n") : "—"}
+                  </pre>
+                )}
+              </>
+            ) : (
+              <div className="flex gap-2">
+                <input
+                  aria-label={t("settings.externalUrl")}
+                  className="field"
+                  value={externalUrl}
+                  onChange={(event) => setExternalUrl(event.target.value)}
+                  placeholder="http://127.0.0.1:18000"
+                />
+                <button
+                  type="button"
+                  className="btn-primary shrink-0"
+                  disabled={busy || !externalUrl.trim()}
+                  onClick={() => void saveAndTest()}
+                >
+                  {t("settings.saveTest")}
+                </button>
+              </div>
+            )}
+          </div>
+        </SettingsGroup>
+
+        <SettingsGroup title={t("settings.groups.library")}>
+          <div className="flex flex-col gap-4 p-4">
+            <dl className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+              <Stat label={t("settings.notes")} value={health?.note_count ?? "—"} />
+              <Stat label={t("settings.memories")} value={health?.active_memory_count ?? "—"} />
+              <Stat label={t("settings.entities")} value={health?.entity_count ?? "—"} />
+              <Stat label={t("settings.edges")} value={health?.edge_count ?? "—"} />
+            </dl>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[12.5px]">
+              <span className="text-muted">{t("settings.embedder")}</span>
+              <span
+                data-testid="embedder-badge"
+                className={`pill ${neuralEmbedder ? "text-emerald" : "text-muted"}`}
+              >
+                {neuralEmbedder
+                  ? `${health?.embedder_model} · ${t("settings.offlineNeural")}`
+                  : (health?.embedder_model ?? "—")}
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button type="button" className="btn-quiet" disabled={busy} onClick={() => void rebuildGraph()}>
+                {rebuilding ? t("settings.rebuilding") : t("settings.rebuild")}
+              </button>
+              <button
+                type="button"
+                className="btn-quiet"
+                disabled={busy}
+                onClick={() => void reindexEmbeddings()}
+              >
+                {reindexing ? t("settings.reindexing") : t("settings.reindex")}
+              </button>
+            </div>
+            {rebuild && (
+              <p role="status" className="text-[12px] text-muted">
+                {t("settings.rebuilt", {
+                  notes: rebuild.notes_indexed,
+                  entities: rebuild.entity_count,
+                })}
+              </p>
+            )}
+            {reindex && (
+              <p role="status" data-testid="reindex-report" className="text-[12px] text-muted">
+                {t("settings.reindexed", {
+                  chunks: reindex.chunks_reindexed,
+                  memories: reindex.memories_reindexed,
+                })}
+              </p>
+            )}
+          </div>
+        </SettingsGroup>
+
+        <SettingsGroup title={t("settings.groups.about")}>
+          <SettingsRow label={t("settings.koraHome")}>
+            <span
+              className="max-w-[340px] truncate text-[12.5px] text-muted"
+              title={desktop?.kora_home || health?.kora_home}
+            >
+              {desktop?.kora_home || health?.kora_home || "—"}
             </span>
-          </div>
-          <div className="mt-4 flex flex-wrap gap-2">
-            <button
-              type="button"
-              className="btn-primary"
-              disabled={busy}
-              onClick={() => void rebuildGraph()}
-            >
-              {rebuilding ? t("settings.rebuilding") : t("settings.rebuild")}
-            </button>
-            <button
-              type="button"
-              className="btn-quiet"
-              disabled={busy}
-              onClick={() => void reindexEmbeddings()}
-            >
-              {reindexing ? t("settings.reindexing") : t("settings.reindex")}
-            </button>
-          </div>
-          {rebuild && (
-            <p role="status" className="mt-2 text-[12px] text-muted">
-              {t("settings.rebuilt", {
-                notes: rebuild.notes_indexed,
-                memories: rebuild.memories_indexed,
-                entities: rebuild.entity_count,
-                edges: rebuild.edge_count,
-              })}
-            </p>
-          )}
-          {reindex && (
-            <p role="status" data-testid="reindex-report" className="mt-2 text-[12px] text-muted">
-              {t("settings.reindexed", {
-                chunks: reindex.chunks_reindexed,
-                memories: reindex.memories_reindexed,
-                dim: reindex.dim,
-              })}
-            </p>
-          )}
-        </section>
+          </SettingsRow>
+          <SettingsRow label={t("settings.version")}>
+            <span className="text-[12.5px] text-muted">
+              v{desktop?.version || health?.version || "3.0.0"}
+            </span>
+          </SettingsRow>
+        </SettingsGroup>
       </div>
     </div>
   );
 }
 
-function AccentSwatch({
-  preset,
-  theme,
-  selected,
-  label,
-  onSelect,
+function SettingsGroup({
+  title,
+  hint,
+  children,
 }: {
-  preset: AccentPreset;
-  theme: ThemeMode;
-  selected: boolean;
-  label: string;
-  onSelect: (accent: AccentPreset) => void;
+  title: string;
+  hint?: string;
+  children: React.ReactNode;
 }) {
   return (
-    <button
-      type="button"
-      className="accent-swatch"
-      style={{ background: ACCENT_COLORS[preset][theme] }}
-      aria-label={label}
-      aria-pressed={selected}
-      onClick={() => onSelect(preset)}
-    />
+    <section>
+      <div className="mb-2 px-1">
+        <h2 className="text-[12.5px] font-semibold tracking-[-0.01em] text-muted">{title}</h2>
+        {hint && <p className="mt-0.5 text-[12px] text-subtle">{hint}</p>}
+      </div>
+      <div className="settings-group divide-y divide-line">{children}</div>
+    </section>
   );
 }
 
-function Segment({
-  pressed,
-  onClick,
-  children,
-}: {
-  pressed: boolean;
-  onClick: () => void;
-  children: string;
-}) {
+function SettingsRow({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <button
-      type="button"
-      aria-pressed={pressed}
-      onClick={onClick}
-      className={`rounded-lg px-3 py-1.5 text-[12.5px] font-semibold ${
-        pressed ? "bg-accent text-white" : "bg-canvas text-muted"
-      }`}
-    >
-      {children}
-    </button>
+    <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+      <span className="text-[13.5px] font-medium">{label}</span>
+      <div>{children}</div>
+    </div>
   );
 }
 
 function Stat({ label, value }: { label: string; value: string | number }) {
   return (
-    <div className="rounded-xl bg-canvas px-3 py-2">
-      <dt className="text-[11px] uppercase tracking-[0.04em] text-muted">{label}</dt>
-      <dd className="mt-0.5 font-semibold tabular-nums">{value}</dd>
+    <div className="rounded-xl bg-surface px-3 py-2.5">
+      <dt className="text-[11px] text-subtle">{label}</dt>
+      <dd className="mt-0.5 text-[15px] font-semibold tabular-nums">{value}</dd>
     </div>
   );
 }
 
-function modelLabel(model: DiscoveredModel, recommended: string, size: string): string {
-  const mark = model.recommended || model.name.includes("exp07_dpo_grpo") ? ` · ${recommended}` : "";
-  return `${model.name}${mark} · ${size}`;
+function formatModelOption(model: DiscoveredModel, recommended: string): string {
+  const title = model.display_name || model.name;
+  const mark = model.recommended ? ` · ${recommended}` : "";
+  const size = model.size_mb > 0 ? ` · ${model.size_mb} MB` : "";
+  return `${title}${mark}${size}`;
 }
 
 function folderName(path: string): string {
@@ -761,14 +795,11 @@ function isNeuralEmbedder(model: string | undefined): boolean {
 
 function agentStatusClass(status: AgentClientInfo["status"]): string {
   if (status === "connected") return "text-emerald";
-  if (status === "available") return "";
+  if (status === "available") return "text-accent";
   return "text-muted";
 }
 
-function agentStatusLabel(
-  status: AgentClientInfo["status"],
-  t: (key: string) => string,
-): string {
+function agentStatusLabel(status: AgentClientInfo["status"], t: (key: string) => string): string {
   if (status === "connected") return t("settings.agentConnected");
   if (status === "available") return t("settings.agentDetected");
   return t("settings.agentNotFound");

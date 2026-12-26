@@ -1,10 +1,31 @@
-import { Copy, Eye, Columns2, FolderInput, Globe, Pencil, Plus, Save, Trash2, Upload } from "lucide-react";
+import {
+  Brain,
+  Columns2,
+  Eye,
+  FolderInput,
+  Globe,
+  Link2,
+  Pencil,
+  Plus,
+  Sparkles,
+  Trash2,
+  Upload,
+  X,
+} from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { copyToClipboard, errorMessage, type KoraClient } from "../api/client";
+import type { KoraClient } from "../api/client";
 import { pickFolder } from "../api/desktop";
-import type { FolderImportReport, NoteBody, NoteDetail, NoteRecord, SpaceSummary } from "../api/types";
+import type {
+  FolderImportReport,
+  MemoryKind,
+  NoteBody,
+  NoteDetail,
+  NoteRecord,
+  SpaceSummary,
+  WikilinkSuggestion,
+} from "../api/types";
 import { MarkdownPreview, wikilinkTargets } from "../components/MarkdownPreview";
-import { useI18n } from "../i18n";
+import { formatMemoryKind, formatSpaceName, friendlyError, useI18n } from "../i18n";
 
 interface NotesViewProps {
   client: KoraClient;
@@ -12,6 +33,7 @@ interface NotesViewProps {
   spaces: SpaceSummary[];
   revision: number;
   jumpNoteId: string | null;
+  onActiveDocChange?: (docId: string | null) => void;
   onChanged: () => void;
 }
 
@@ -27,7 +49,17 @@ interface Draft {
   dirty: boolean;
 }
 
-export function NotesView({ client, space, spaces, revision, jumpNoteId, onChanged }: NotesViewProps) {
+const MEMORY_KINDS: MemoryKind[] = ["preference", "principle", "conclusion", "profile", "fact"];
+
+export function NotesView({
+  client,
+  space,
+  spaces,
+  revision,
+  jumpNoteId,
+  onActiveDocChange,
+  onChanged,
+}: NotesViewProps) {
   const { t } = useI18n();
   const [notes, setNotes] = useState<NoteRecord[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -37,21 +69,22 @@ export function NotesView({ client, space, spaces, revision, jumpNoteId, onChang
   const [tagDraft, setTagDraft] = useState("");
   const [mode, setMode] = useState<EditorMode>("edit");
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const [copied, setCopied] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [clipOpen, setClipOpen] = useState(false);
+  const [extractOpen, setExtractOpen] = useState(false);
+  const [suggestions, setSuggestions] = useState<WikilinkSuggestion[]>([]);
+  const [syncingVoice, setSyncingVoice] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
-  const bodyRef = useRef<HTMLTextAreaElement>(null);
-  const copyTimer = useRef<number | null>(null);
+  const draftRef = useRef<Draft | null>(null);
+  draftRef.current = draft;
 
   useEffect(() => {
-    return () => {
-      if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
-    };
-  }, []);
+    onActiveDocChange?.(selectedId);
+  }, [onActiveDocChange, selectedId]);
 
   useEffect(() => {
     if (jumpNoteId) setSelectedId(jumpNoteId);
@@ -71,16 +104,17 @@ export function NotesView({ client, space, spaces, revision, jumpNoteId, onChang
         setError(null);
       })
       .catch((caught: unknown) => {
-        if (!cancelled) setError(errorMessage(caught));
+        if (!cancelled) setError(friendlyError(caught, t));
       });
     return () => {
       cancelled = true;
     };
-  }, [client, revision, space]);
+  }, [client, revision, space, t]);
 
   useEffect(() => {
     if (!selectedId) {
       setDetail(null);
+      setSuggestions([]);
       return;
     }
     let cancelled = false;
@@ -90,12 +124,12 @@ export function NotesView({ client, space, spaces, revision, jumpNoteId, onChang
         if (!cancelled) setDetail(next);
       })
       .catch((caught: unknown) => {
-        if (!cancelled) setError(errorMessage(caught));
+        if (!cancelled) setError(friendlyError(caught, t));
       });
     return () => {
       cancelled = true;
     };
-  }, [client, revision, selectedId]);
+  }, [client, revision, selectedId, t]);
 
   useEffect(() => {
     if (!detail) return;
@@ -105,13 +139,47 @@ export function NotesView({ client, space, spaces, revision, jumpNoteId, onChang
     });
     setConfirmDelete(false);
     setTagDraft("");
+    setNotice(null);
   }, [detail]);
+
+  // Debounced autosave (800ms after edits)
+  useEffect(() => {
+    if (!draft?.dirty || saving) return;
+    const timer = window.setTimeout(() => {
+      void saveCurrent();
+    }, 800);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- intentional debounced trigger on draft change
+  }, [draft?.title, draft?.body, draft?.space, draft?.tags, draft?.dirty]);
+
+  // Non-destructive wikilink suggestions (debounced)
+  useEffect(() => {
+    if (!draft || draft.body.trim().length < 12) {
+      setSuggestions([]);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      client
+        .suggestLinks({ doc_id: draft.id, body: draft.body, limit: 6 })
+        .then((next) => {
+          if (!cancelled) setSuggestions(next);
+        })
+        .catch(() => {
+          if (!cancelled) setSuggestions([]);
+        });
+    }, 500);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [client, draft?.id, draft?.body]);
 
   useEffect(() => {
     const onKey = (event: globalThis.KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
         event.preventDefault();
-        void save();
+        void saveCurrent();
       }
     };
     document.addEventListener("keydown", onKey);
@@ -130,17 +198,22 @@ export function NotesView({ client, space, spaces, revision, jumpNoteId, onChang
     setDraft((current) => (current ? { ...current, ...patch, dirty: true } : current));
   }
 
-  async function save() {
-    if (!draft || saving) return;
+  async function saveCurrent() {
+    const current = draftRef.current;
+    if (!current || saving) return;
     setSaving(true);
     try {
-      const updated = await client.updateNote(draft.id, noteBody(draft));
+      const updated = await client.updateNote(current.id, noteBody(current));
       setDetail(updated);
-      setDraft(toDraft(updated));
+      setDraft((latest) =>
+        latest && latest.id === updated.meta.id && latest.body === current.body && latest.title === current.title
+          ? toDraft(updated)
+          : latest,
+      );
       setError(null);
       onChanged();
     } catch (caught) {
-      setError(errorMessage(caught));
+      setError(friendlyError(caught, t));
     } finally {
       setSaving(false);
     }
@@ -162,7 +235,7 @@ export function NotesView({ client, space, spaces, revision, jumpNoteId, onChang
       setError(null);
       onChanged();
     } catch (caught) {
-      setError(errorMessage(caught));
+      setError(friendlyError(caught, t));
     }
   }
 
@@ -180,7 +253,7 @@ export function NotesView({ client, space, spaces, revision, jumpNoteId, onChang
       setConfirmDelete(false);
       onChanged();
     } catch (caught) {
-      setError(errorMessage(caught));
+      setError(friendlyError(caught, t));
     }
   }
 
@@ -200,20 +273,7 @@ export function NotesView({ client, space, spaces, revision, jumpNoteId, onChang
       setError(null);
       onChanged();
     } catch (caught) {
-      setError(errorMessage(caught));
-    }
-  }
-
-  async function copyPrompt() {
-    if (!draft) return;
-    const prompt = distillPrompt(draft);
-    try {
-      await copyToClipboard(prompt);
-      setCopied(true);
-      if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
-      copyTimer.current = window.setTimeout(() => setCopied(false), 1400);
-    } catch (caught) {
-      setError(errorMessage(caught));
+      setError(friendlyError(caught, t));
     }
   }
 
@@ -228,11 +288,48 @@ export function NotesView({ client, space, spaces, revision, jumpNoteId, onChang
     }
     try {
       const result = await client.search({ q: target, mode: "hybrid", limit: 8 });
-      const hit = result.hits.find((item) => item.title.toLowerCase() === normalized) ?? result.hits[0];
+      const hit =
+        result.hits.find((item) => item.title.toLowerCase() === normalized) ?? result.hits[0];
       if (hit) setSelectedId(hit.doc_id);
       else setError(t("notes.noWikilink", { target }));
     } catch (caught) {
-      setError(errorMessage(caught));
+      setError(friendlyError(caught, t));
+    }
+  }
+
+  function applySuggestedLink(term: string) {
+    if (!draft) return;
+    const nextBody = wrapFirstMention(draft.body, term);
+    if (nextBody === draft.body) return;
+    update({ body: nextBody });
+    setSuggestions((current) => current.filter((item) => item.term !== term));
+  }
+
+  async function syncVoiceEdit() {
+    if (!detail?.voice_meta || !draft || syncingVoice) return;
+    setSyncingVoice(true);
+    try {
+      if (draft.dirty) await saveCurrent();
+      await client.submitAsrFeedback({
+        asr_raw: detail.voice_meta.asr_raw,
+        user_corrected: draft.body.trim(),
+        speaker_profile: detail.voice_meta.speaker_profile || undefined,
+        domain: draft.space || undefined,
+        prompt_used: detail.voice_meta.prompt_used || undefined,
+        doc_id: draft.id,
+      });
+      await client.markVoiceFeedbackSent(draft.id).catch(() => null);
+      setDetail((curr) =>
+        curr?.voice_meta
+          ? { ...curr, voice_meta: { ...curr.voice_meta, feedback_sent: true } }
+          : curr,
+      );
+      setNotice(t("notes.voiceSynced"));
+      setError(null);
+    } catch (caught) {
+      setError(friendlyError(caught, t));
+    } finally {
+      setSyncingVoice(false);
     }
   }
 
@@ -248,12 +345,19 @@ export function NotesView({ client, space, spaces, revision, jumpNoteId, onChang
   }
 
   const links = draft ? wikilinkTargets(draft.body) : [];
+  const backlinks = detail?.backlinks ?? [];
+  const showVoiceDiffBanner = Boolean(
+    detail?.voice_meta &&
+      !detail.voice_meta.feedback_sent &&
+      draft &&
+      draft.body.trim() !== detail.voice_meta.asr_raw.trim() &&
+      draft.body.trim().length > 0,
+  );
 
   return (
-    <div className="flex h-full min-h-0">
+    <div className="flex h-full min-w-0 bg-canvas">
       <section
-        data-testid="note-list"
-        className={`flex h-full w-[280px] shrink-0 flex-col border-r border-line ${dragging ? "bg-accent/5" : ""}`}
+        aria-label={t("sidebar.notes")}
         onDragOver={(event) => {
           event.preventDefault();
           setDragging(true);
@@ -264,68 +368,95 @@ export function NotesView({ client, space, spaces, revision, jumpNoteId, onChang
           setDragging(false);
           void importFiles(event.dataTransfer.files);
         }}
+        className={`flex h-full w-[268px] shrink-0 flex-col border-r border-line bg-surface ${
+          dragging ? "ring-2 ring-inset ring-accent" : ""
+        }`}
       >
-        <div className="flex items-center gap-2 px-3 pb-2 pt-3">
-          <input
-            aria-label={t("notes.filterNotes")}
-            value={filter}
-            onChange={(event) => setFilter(event.target.value)}
-            placeholder={t("notes.filterPlaceholder")}
-            className="field"
-          />
+        <div className="flex flex-col gap-2 border-b border-line p-3">
+          <div className="flex items-center gap-1.5">
+            <input
+              aria-label={t("notes.filterPlaceholder")}
+              value={filter}
+              onChange={(event) => setFilter(event.target.value)}
+              placeholder={t("notes.filterPlaceholder")}
+              className="field py-1.5 text-[12.5px]"
+            />
+            <button
+              type="button"
+              aria-label={t("notes.newNote")}
+              title={t("notes.newNote")}
+              onClick={() => void createNote()}
+              className="btn-primary h-[32px] w-[32px] shrink-0 px-0"
+            >
+              <Plus size={15} strokeWidth={2} aria-hidden />
+            </button>
+          </div>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => fileRef.current?.click()}
+              className="flex flex-1 items-center justify-center gap-1 rounded-lg border border-line bg-card px-2 py-1 text-[11.5px] font-medium text-muted hover:text-ink"
+            >
+              <Upload size={12} strokeWidth={1.6} aria-hidden />
+              {t("notes.importFile")}
+            </button>
+            <button
+              type="button"
+              onClick={() => setImportOpen(true)}
+              className="flex flex-1 items-center justify-center gap-1 rounded-lg border border-line bg-card px-2 py-1 text-[11.5px] font-medium text-muted hover:text-ink"
+            >
+              <FolderInput size={12} strokeWidth={1.6} aria-hidden />
+              {t("notes.importFolder")}
+            </button>
+            <button
+              type="button"
+              onClick={() => setClipOpen(true)}
+              title={t("notes.clipUrl")}
+              aria-label={t("notes.clipUrl")}
+              className="btn-icon h-[26px] w-[26px] border border-line bg-card"
+            >
+              <Globe size={12.5} strokeWidth={1.6} aria-hidden />
+            </button>
+            <input
+              ref={fileRef}
+              type="file"
+              accept=".md,.markdown,.txt,.pdf"
+              multiple
+              className="hidden"
+              aria-label={t("notes.importFileAria")}
+              onChange={(event) => {
+                if (event.target.files) void importFiles(event.target.files);
+                event.target.value = "";
+              }}
+            />
+          </div>
         </div>
-        <div className="flex flex-wrap gap-1.5 px-3 pb-3">
-          <button type="button" onClick={() => void createNote()} className="btn-primary">
-            <Plus size={14} strokeWidth={1.5} aria-hidden />
-            {t("notes.newNote")}
-          </button>
-          <button type="button" onClick={() => fileRef.current?.click()} className="btn-quiet">
-            <Upload size={14} strokeWidth={1.5} aria-hidden />
-            {t("notes.importFile")}
-          </button>
-          <button type="button" onClick={() => setImportOpen(true)} className="btn-quiet">
-            <FolderInput size={14} strokeWidth={1.5} aria-hidden />
-            {t("notes.importFolder")}
-          </button>
-          <button type="button" onClick={() => setClipOpen(true)} className="btn-quiet">
-            <Globe size={14} strokeWidth={1.5} aria-hidden />
-            {t("notes.clipUrl")}
-          </button>
-          <input
-            ref={fileRef}
-            type="file"
-            accept=".md,.markdown,.pdf,text/markdown,application/pdf"
-            multiple
-            className="hidden"
-            aria-label={t("notes.importFileAria")}
-            onChange={(event) => {
-              if (event.target.files) void importFiles(event.target.files);
-              event.target.value = "";
-            }}
-          />
-        </div>
-        <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
+
+        <div className="min-h-0 flex-1 overflow-y-auto p-2">
           {visible.length === 0 && (
-            <p className="px-2 py-8 text-center text-[13px] text-muted">
-              {dragging ? t("notes.dropFile") : t("notes.noNotes")}
-            </p>
+            <p className="px-3 py-10 text-center text-[12.5px] text-muted">{t("notes.noNotes")}</p>
           )}
           {visible.map((note) => {
-            const title = draft && draft.id === note.id ? draft.title || t("notes.untitled") : note.title;
             const active = note.id === selectedId;
             return (
               <button
                 key={note.id}
                 type="button"
-                onClick={() => setSelectedId(note.id)}
                 aria-current={active ? "true" : undefined}
-                className={`mb-0.5 block w-full rounded-lg px-2.5 py-2 text-left ${
-                  active ? "bg-card shadow-[0_1px_2px_rgba(15,23,42,0.05)]" : "hover:bg-card/70"
+                onClick={() => setSelectedId(note.id)}
+                className={`mb-1 block w-full rounded-[10px] px-3 py-2.5 text-left transition-colors ${
+                  active
+                    ? "bg-accent/12 text-ink"
+                    : "hover:bg-sidebar/80"
                 }`}
               >
-                <div className="truncate text-[13.5px] font-medium">{title || t("notes.untitled")}</div>
-                <div className="mt-0.5 truncate text-[11px] text-muted">
-                  {note.space} · {note.updated_at.slice(0, 10)}
+                <div className={`truncate text-[13.5px] font-medium ${active ? "text-accent" : "text-ink"}`}>
+                  {note.title || t("notes.untitled")}
+                </div>
+                <div className="mt-1 flex items-center gap-1.5 text-[11.5px] text-subtle">
+                  <span>{formatShortDate(note.updated_at)}</span>
+                  <span>·</span>
+                  <span className="truncate">{formatSpaceName(note.space, t)}</span>
                 </div>
               </button>
             );
@@ -333,158 +464,245 @@ export function NotesView({ client, space, spaces, revision, jumpNoteId, onChang
         </div>
       </section>
 
-      <section data-testid="note-editor" className="flex h-full min-w-0 flex-1 flex-col">
-        {!draft && (
-          <div className="grid h-full place-items-center px-8 text-center text-muted">
-            <div>
-              <p className="text-[15px] text-ink">{t("notes.emptyTitle")}</p>
-              <p className="mt-1 text-[13px]">{t("notes.emptyHint")}</p>
+      <section className="flex min-w-0 flex-1 flex-col bg-canvas">
+        {!draft ? (
+          <div className="grid flex-1 place-items-center p-10 text-center">
+            <div className="max-w-sm">
+              <p className="text-[16px] font-medium text-ink">{t("notes.emptyTitle")}</p>
+              <p className="mt-1.5 text-[13px] leading-6 text-muted">{t("notes.emptyHint")}</p>
+              <button type="button" className="btn-primary mt-4" onClick={() => void createNote()}>
+                <Plus size={14} strokeWidth={2} aria-hidden />
+                {t("notes.newNote")}
+              </button>
             </div>
           </div>
-        )}
-        {draft && (
+        ) : (
           <>
-            <div className="flex flex-wrap items-center gap-2 border-b border-line px-5 py-2.5">
-              <div className="flex rounded-lg border border-line p-0.5" role="group" aria-label={t("notes.editorMode")}>
-                <ModeButton current={mode} id="edit" icon={<Pencil size={13} strokeWidth={1.5} aria-hidden />} onClick={setMode}>
+            <header className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-6 py-2.5">
+              <div className="seg-control" role="group" aria-label={t("notes.editorMode")}>
+                <ModeButton active={mode === "edit"} onClick={() => setMode("edit")}>
+                  <Pencil size={12.5} strokeWidth={1.6} aria-hidden />
                   {t("notes.edit")}
                 </ModeButton>
-                <ModeButton current={mode} id="split" icon={<Columns2 size={13} strokeWidth={1.5} aria-hidden />} onClick={setMode}>
+                <ModeButton active={mode === "split"} onClick={() => setMode("split")}>
+                  <Columns2 size={12.5} strokeWidth={1.6} aria-hidden />
                   {t("notes.split")}
                 </ModeButton>
-                <ModeButton current={mode} id="preview" icon={<Eye size={13} strokeWidth={1.5} aria-hidden />} onClick={setMode}>
+                <ModeButton active={mode === "preview"} onClick={() => setMode("preview")}>
+                  <Eye size={12.5} strokeWidth={1.6} aria-hidden />
                   {t("notes.preview")}
                 </ModeButton>
               </div>
-              <div className="ml-auto flex flex-wrap items-center gap-1.5">
-                <button type="button" onClick={() => void copyPrompt()} className="btn-quiet">
-                  <Copy size={14} strokeWidth={1.5} aria-hidden />
-                  {t("notes.copyDistill")}
+
+              <div className="flex items-center gap-1.5">
+                <span className="mr-1 text-[11.5px] text-subtle">
+                  {saving ? t("common.saving") : draft.dirty ? t("notes.unsaved") : t("notes.saved")}
+                </span>
+                <button
+                  type="button"
+                  className="btn-quiet"
+                  onClick={() => setExtractOpen(true)}
+                >
+                  <Brain size={13.5} strokeWidth={1.65} aria-hidden />
+                  {t("notes.extractMemory")}
                 </button>
-                {copied && <span role="status" className="text-[12px] text-emerald">{t("common.copied")}</span>}
-                <button type="button" onClick={() => void save()} disabled={saving} className="btn-primary">
-                  <Save size={14} strokeWidth={1.5} aria-hidden />
-                  {t("common.save")}
-                </button>
-                <button type="button" onClick={() => void removeNote()} className="btn-quiet text-amber">
-                  <Trash2 size={14} strokeWidth={1.5} aria-hidden />
-                  {confirmDelete ? t("common.confirmDelete") : t("common.delete")}
+                <button
+                  type="button"
+                  className={`btn-icon ${confirmDelete ? "w-auto px-2 text-[11.5px] text-amber" : ""}`}
+                  aria-label={confirmDelete ? t("common.confirmDelete") : t("common.delete")}
+                  title={confirmDelete ? t("common.confirmDelete") : t("common.delete")}
+                  onClick={() => void removeNote()}
+                >
+                  <Trash2 size={14} strokeWidth={1.65} aria-hidden />
+                  {confirmDelete && <span className="ml-1">{t("common.confirmDelete")}</span>}
                 </button>
               </div>
-            </div>
+            </header>
+
             {error && (
-              <p role="alert" className="px-6 pt-3 text-[13px] text-amber">
+              <div role="alert" className="border-b border-line bg-amber/10 px-6 py-2 text-[12.5px] text-amber">
                 {error}
-              </p>
+              </div>
             )}
-            <div className={`grid min-h-0 flex-1 ${mode === "split" ? "grid-cols-2" : "grid-cols-1"}`}>
-              {mode !== "preview" && (
-                <div className="flex min-h-0 flex-col overflow-y-auto px-8 py-6">
-                  <input
-                    aria-label={t("notes.noteTitle")}
-                    value={draft.title}
-                    onChange={(event) => update({ title: event.target.value })}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter") {
-                        event.preventDefault();
-                        bodyRef.current?.focus();
-                      }
-                    }}
-                    placeholder={t("notes.untitled")}
-                    className="w-full bg-transparent text-[28px] font-semibold tracking-[-0.03em] outline-none placeholder:text-muted"
-                  />
-                  <div className="mt-4 flex flex-wrap items-center gap-2">
-                    <input
-                      aria-label={t("notes.noteSpace")}
-                      list="kora-note-spaces"
-                      value={draft.space}
-                      onChange={(event) => update({ space: event.target.value })}
-                      className="field max-w-[180px]"
-                    />
-                    <datalist id="kora-note-spaces">
-                      {spaces.map((item) => (
-                        <option key={item.space} value={item.space} />
-                      ))}
-                    </datalist>
-                    {draft.tags.map((tag) => (
-                      <button
-                        key={tag}
-                        type="button"
-                        className="pill"
-                        onClick={() => update({ tags: draft.tags.filter((item) => item !== tag) })}
-                      >
-                        #{tag}
-                      </button>
-                    ))}
-                    <input
-                      aria-label={t("notes.addTag")}
-                      value={tagDraft}
-                      onChange={(event) => setTagDraft(event.target.value)}
-                      onKeyDown={(event) => {
-                        if (event.key === "Enter" || event.key === ",") {
-                          event.preventDefault();
-                          commitTag();
-                        }
-                      }}
-                      placeholder={t("notes.addTagPlaceholder")}
-                      className="field max-w-[140px]"
-                    />
-                  </div>
-                  {links.length > 0 && (
-                    <div className="mt-3 flex flex-wrap gap-1.5">
-                      {links.map((target) => (
-                        <button key={target} type="button" className="wikilink" onClick={() => void openWikilink(target)}>
-                          {target}
-                        </button>
-                      ))}
-                    </div>
-                  )}
+            {notice && (
+              <div role="status" className="border-b border-line bg-emerald/10 px-6 py-2 text-[12.5px] text-emerald">
+                {notice}
+              </div>
+            )}
+
+            {showVoiceDiffBanner && (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-accent/[0.06] px-6 py-2 text-[12.5px]">
+                <span className="text-ink">{t("notes.voiceEditedHint")}</span>
+                <button
+                  type="button"
+                  disabled={syncingVoice}
+                  onClick={() => void syncVoiceEdit()}
+                  className="font-medium text-accent hover:underline"
+                >
+                  {t("notes.voiceSyncFeedback")}
+                </button>
+              </div>
+            )}
+
+            <div className="mx-auto flex w-full max-w-[820px] flex-col px-7 pt-5 pb-3">
+              <input
+                aria-label={t("notes.noteTitle")}
+                value={draft.title}
+                onChange={(event) => update({ title: event.target.value })}
+                placeholder={t("notes.untitled")}
+                className="w-full bg-transparent text-[25px] font-semibold tracking-[-0.03em] outline-none placeholder:text-subtle"
+              />
+              <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                <input
+                  aria-label={t("notes.noteSpace")}
+                  list="kora-note-spaces"
+                  value={draft.space}
+                  onChange={(event) => update({ space: event.target.value })}
+                  className="w-[128px] rounded-full border border-line bg-surface px-2.5 py-0.5 text-[11.5px] text-muted outline-none focus:border-accent/50"
+                />
+                <datalist id="kora-note-spaces">
+                  {spaces.map((item) => (
+                    <option key={item.space} value={item.space} />
+                  ))}
+                </datalist>
+                {draft.tags.map((tag) => (
+                  <button
+                    key={tag}
+                    type="button"
+                    onClick={() => update({ tags: draft.tags.filter((item) => item !== tag) })}
+                    className="pill hover:text-ink"
+                    title={t("common.delete")}
+                  >
+                    #{tag} ×
+                  </button>
+                ))}
+                <input
+                  aria-label={t("notes.addTag")}
+                  value={tagDraft}
+                  onChange={(event) => setTagDraft(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" || event.key === ",") {
+                      event.preventDefault();
+                      commitTag();
+                    }
+                  }}
+                  onBlur={commitTag}
+                  placeholder={t("notes.addTagPlaceholder")}
+                  className="w-[82px] bg-transparent px-1 py-0.5 text-[12px] text-muted outline-none placeholder:text-subtle"
+                />
+              </div>
+            </div>
+
+            <div className="flex min-h-0 flex-1 overflow-hidden">
+              {(mode === "edit" || mode === "split") && (
+                <div className="flex min-h-0 min-w-0 flex-1 justify-center overflow-y-auto px-7 py-2">
                   <textarea
-                    ref={bodyRef}
                     aria-label={t("notes.noteBody")}
                     value={draft.body}
                     onChange={(event) => update({ body: event.target.value })}
                     placeholder={t("notes.bodyPlaceholder")}
-                    className="mt-4 min-h-[320px] flex-1 resize-none bg-transparent text-[15px] leading-7 outline-none placeholder:text-muted"
+                    className="min-h-full w-full max-w-[820px] resize-none bg-transparent text-[14.5px] leading-[1.78] text-ink outline-none placeholder:text-subtle"
                   />
-                  <p className="pt-2 text-[11px] text-muted">
-                    {t("notes.saveHint", { status: draft.dirty ? t("notes.unsaved") : t("notes.saved") })}
-                  </p>
                 </div>
               )}
-              {mode !== "edit" && (
-                <div className={`min-h-0 overflow-y-auto px-8 py-6 ${mode === "split" ? "border-l border-line" : ""}`}>
-                  <MarkdownPreview markdown={draft.body} onWikilink={(target) => void openWikilink(target)} />
+              {(mode === "preview" || mode === "split") && (
+                <div
+                  className={`min-h-0 min-w-0 flex-1 overflow-y-auto px-7 py-2 ${
+                    mode === "split" ? "border-l border-line" : ""
+                  }`}
+                >
+                  <div className="mx-auto max-w-[820px]">
+                    <MarkdownPreview markdown={draft.body} onWikilink={(target) => void openWikilink(target)} />
+                  </div>
                 </div>
               )}
             </div>
+
+            {(suggestions.length > 0 || links.length > 0 || backlinks.length > 0) && (
+              <footer className="flex flex-col gap-2 border-t border-line bg-surface/65 px-7 py-2.5 text-[12px]">
+                {suggestions.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Sparkles size={12.5} strokeWidth={1.7} className="text-accent" aria-hidden />
+                    <span className="text-muted">{t("notes.suggestedLinks")}</span>
+                    {suggestions.map((item) => (
+                      <button
+                        key={item.term}
+                        type="button"
+                        onClick={() => applySuggestedLink(item.term)}
+                        className="rounded-full border border-accent/25 bg-accent/8 px-2.5 py-0.5 text-[11.5px] font-medium text-accent hover:bg-accent/15"
+                      >
+                        + {item.term}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {(links.length > 0 || backlinks.length > 0) && (
+                  <div className="flex flex-wrap items-center gap-2 text-muted">
+                    {links.map((target) => (
+                      <button
+                        key={`out-${target}`}
+                        type="button"
+                        className="wikilink"
+                        onClick={() => void openWikilink(target)}
+                      >
+                        [[{target}]]
+                      </button>
+                    ))}
+                    {backlinks.length > 0 && (
+                      <span className="ml-auto flex flex-wrap items-center gap-1.5">
+                        <Link2 size={12} strokeWidth={1.6} aria-hidden />
+                        <span>{t("notes.backlinks")}</span>
+                        {backlinks.map((ref) => (
+                          <button
+                            key={ref.doc_id}
+                            type="button"
+                            className="wikilink"
+                            onClick={() => setSelectedId(ref.doc_id)}
+                          >
+                            {ref.title}
+                          </button>
+                        ))}
+                      </span>
+                    )}
+                  </div>
+                )}
+              </footer>
+            )}
           </>
         )}
       </section>
+
       {importOpen && (
         <ImportFolderModal
           client={client}
-          space={space}
-          spaces={spaces}
+          defaultSpace={space ?? ""}
           onClose={() => setImportOpen(false)}
-          onImported={() => {
-            onChanged();
-          }}
+          onImported={() => onChanged()}
         />
       )}
       {clipOpen && (
         <ClipUrlModal
           client={client}
-          space={space}
-          spaces={spaces}
+          defaultSpace={space ?? "general"}
           onClose={() => setClipOpen(false)}
           onClipped={(note) => {
             setSelectedId(note.meta.id);
             setDetail(note);
             setDraft(toDraft(note));
-            setMode("edit");
-            setError(null);
-            setClipOpen(false);
+            onChanged();
+          }}
+        />
+      )}
+      {extractOpen && draft && (
+        <ExtractMemoryModal
+          client={client}
+          docId={draft.id}
+          defaultSpace={draft.space || "general"}
+          defaultText={draft.title}
+          onClose={() => setExtractOpen(false)}
+          onSaved={() => {
+            setExtractOpen(false);
+            setNotice(t("notes.extractMemorySaved"));
             onChanged();
           }}
         />
@@ -493,53 +711,64 @@ export function NotesView({ client, space, spaces, revision, jumpNoteId, onChang
   );
 }
 
-function ImportFolderModal({
+function ModeButton({
+  active,
+  onClick,
+  children,
+}: {
+  active: boolean;
+  onClick: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      aria-pressed={active}
+      onClick={onClick}
+      className="seg-item"
+    >
+      {children}
+    </button>
+  );
+}
+
+function ExtractMemoryModal({
   client,
-  space,
-  spaces,
+  docId,
+  defaultSpace,
+  defaultText,
   onClose,
-  onImported,
+  onSaved,
 }: {
   client: KoraClient;
-  space: string | null;
-  spaces: SpaceSummary[];
+  docId: string;
+  defaultSpace: string;
+  defaultText: string;
   onClose: () => void;
-  onImported: () => void;
+  onSaved: () => void;
 }) {
   const { t } = useI18n();
-  const [importPath, setImportPath] = useState("");
-  const [spaceOverride, setSpaceOverride] = useState(space ?? "");
+  const [text, setText] = useState(defaultText);
+  const [kind, setKind] = useState<MemoryKind>("conclusion");
+  const [pinned, setPinned] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [report, setReport] = useState<FolderImportReport | null>(null);
-  const pathRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    pathRef.current?.focus();
-  }, []);
-
-  async function browseFolder() {
-    const picked = await pickFolder({
-      title: t("notes.browseFolder"),
-      defaultPath: importPath || undefined,
-    });
-    if (picked) setImportPath(picked);
-  }
 
   async function submit() {
-    const folder = importPath.trim();
-    if (!folder || busy) return;
+    if (!text.trim() || busy) return;
     setBusy(true);
-    setError(null);
     try {
-      const next = await client.importFolder({
-        path: folder,
-        space: spaceOverride.trim() || undefined,
+      await client.createMemory({
+        text: text.trim(),
+        kind,
+        space: defaultSpace,
+        source_agent: "human",
+        source_doc_ids: [docId],
+        pinned,
       });
-      onImported();
-      setReport(next);
+      onSaved();
     } catch (caught) {
-      setError(errorMessage(caught));
+      setError(friendlyError(caught, t));
     } finally {
       setBusy(false);
     }
@@ -547,24 +776,135 @@ function ImportFolderModal({
 
   return (
     <div
-      className="fixed inset-0 z-40 flex items-start justify-center bg-[rgba(15,23,42,0.28)] px-4 pt-[16vh] backdrop-blur-[2px]"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[rgba(0,0,0,0.28)] px-4 backdrop-blur-[6px]"
+      onMouseDown={onClose}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={t("notes.extractMemoryTitle")}
+        className="w-full max-w-[480px] rounded-2xl border border-line bg-card p-5 shadow-[0_24px_70px_rgba(0,0,0,0.22)]"
+        onMouseDown={(event) => event.stopPropagation()}
+      >
+        <div className="flex items-start justify-between">
+          <div>
+            <h2 className="text-[16px] font-semibold tracking-[-0.02em]">
+              {t("notes.extractMemoryTitle")}
+            </h2>
+            <p className="mt-1 text-[12.5px] text-muted">{t("notes.extractMemoryHint")}</p>
+          </div>
+          <button type="button" aria-label={t("common.close")} className="btn-icon" onClick={onClose}>
+            <X size={15} strokeWidth={1.7} aria-hidden />
+          </button>
+        </div>
+        <form
+          className="mt-4 flex flex-col gap-3"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void submit();
+          }}
+        >
+          <textarea
+            aria-label={t("memories.newMemory")}
+            value={text}
+            autoFocus
+            onChange={(event) => setText(event.target.value)}
+            className="field min-h-[84px] resize-y leading-6"
+          />
+          <div className="flex flex-wrap items-center gap-3">
+            <select
+              aria-label={t("memories.memoryKind")}
+              value={kind}
+              onChange={(event) => setKind(event.target.value as MemoryKind)}
+              className="field w-auto min-w-[132px]"
+            >
+              {MEMORY_KINDS.map((item) => (
+                <option key={item} value={item}>
+                  {formatMemoryKind(item, t)}
+                </option>
+              ))}
+            </select>
+            <label className="inline-flex items-center gap-1.5 text-[12.5px] text-muted">
+              <input
+                type="checkbox"
+                checked={pinned}
+                onChange={(event) => setPinned(event.target.checked)}
+              />
+              {t("memories.pinnedLabel")}
+            </label>
+          </div>
+          {error && <p role="alert" className="text-[12.5px] text-amber">{error}</p>}
+          <div className="mt-1 flex justify-end gap-2">
+            <button type="button" className="btn-quiet" onClick={onClose}>
+              {t("common.cancel")}
+            </button>
+            <button type="submit" className="btn-primary" disabled={busy || !text.trim()}>
+              {t("memories.addMemorySubmit")}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+function ImportFolderModal({
+  client,
+  defaultSpace,
+  onClose,
+  onImported,
+}: {
+  client: KoraClient;
+  defaultSpace: string;
+  onClose: () => void;
+  onImported: () => void;
+}) {
+  const { t } = useI18n();
+  const [path, setPath] = useState("");
+  const [spaceOverride, setSpaceOverride] = useState(defaultSpace);
+  const [busy, setBusy] = useState(false);
+  const [report, setReport] = useState<FolderImportReport | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  async function browse() {
+    const picked = await pickFolder({ title: t("notes.importFolderTitle") });
+    if (picked) setPath(picked);
+  }
+
+  async function submit() {
+    if (!path.trim() || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const next = await client.importFolder({
+        path: path.trim(),
+        space: spaceOverride.trim() || undefined,
+      });
+      setReport(next);
+      onImported();
+    } catch (caught) {
+      setError(friendlyError(caught, t));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[rgba(0,0,0,0.28)] px-4 backdrop-blur-[6px]"
       onMouseDown={onClose}
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-label={t("notes.importFolderTitle")}
-        className="w-full max-w-[460px] overflow-hidden rounded-2xl border border-line bg-card shadow-[0_24px_80px_rgba(15,23,42,0.18)]"
+        className="w-full max-w-[480px] rounded-2xl border border-line bg-card p-5 shadow-[0_24px_70px_rgba(0,0,0,0.22)]"
         onMouseDown={(event) => event.stopPropagation()}
       >
-        <div className="border-b border-line px-5 py-3">
-          <h2 className="text-[15px] font-semibold tracking-[-0.02em]">{t("notes.importFolderTitle")}</h2>
-          <p className="mt-1 text-[12px] leading-5 text-muted">
-            {t("notes.importFolderHint")}
-          </p>
-        </div>
+        <h2 className="text-[16px] font-semibold tracking-[-0.02em]">{t("notes.importFolderTitle")}</h2>
+        <p className="mt-1 text-[12.5px] leading-5 text-muted">{t("notes.importFolderHint")}</p>
         <form
-          className="flex flex-col gap-3 px-5 py-4"
+          className="mt-4 flex flex-col gap-3"
           onSubmit={(event) => {
             event.preventDefault();
             void submit();
@@ -574,14 +914,13 @@ function ImportFolderModal({
             {t("notes.folderPath")}
             <div className="mt-1 flex gap-2">
               <input
-                ref={pathRef}
                 aria-label={t("notes.folderPath")}
-                value={importPath}
-                onChange={(event) => setImportPath(event.target.value)}
-                placeholder="D:\Notes\ObsidianVault"
                 className="field"
+                value={path}
+                onChange={(event) => setPath(event.target.value)}
+                placeholder="D:\notes"
               />
-              <button type="button" className="btn-primary shrink-0" onClick={() => void browseFolder()}>
+              <button type="button" className="btn-quiet shrink-0" onClick={() => void browse()}>
                 {t("notes.browseFolder")}
               </button>
             </div>
@@ -590,59 +929,29 @@ function ImportFolderModal({
             {t("notes.spaceOverride")}
             <input
               aria-label={t("notes.spaceOverride")}
-              list="kora-import-spaces"
+              className="field mt-1"
               value={spaceOverride}
               onChange={(event) => setSpaceOverride(event.target.value)}
               placeholder={t("notes.spaceOverridePlaceholder")}
-              className="field mt-1"
             />
-            <datalist id="kora-import-spaces">
-              {spaces.map((item) => (
-                <option key={item.space} value={item.space} />
-              ))}
-            </datalist>
           </label>
-          {error && (
-            <p role="alert" className="text-[13px] text-amber">
-              {error}
-            </p>
-          )}
+          {error && <p role="alert" className="text-[12.5px] text-amber">{error}</p>}
           {report && (
-            <div role="status" data-testid="import-folder-report" className="rounded-xl bg-canvas px-3 py-3 text-[13px]">
-              <dl className="grid grid-cols-3 gap-2 text-center">
-                <div>
-                  <dt className="text-[11px] uppercase tracking-[0.04em] text-muted">{t("notes.imported")}</dt>
-                  <dd className="mt-0.5 font-semibold tabular-nums" data-testid="imported">
-                    {report.imported}
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-[11px] uppercase tracking-[0.04em] text-muted">{t("notes.skipped")}</dt>
-                  <dd className="mt-0.5 font-semibold tabular-nums" data-testid="skipped_unchanged">
-                    {report.skipped_unchanged}
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-[11px] uppercase tracking-[0.04em] text-muted">{t("notes.failed")}</dt>
-                  <dd className="mt-0.5 font-semibold tabular-nums" data-testid="failed">
-                    {report.failed}
-                  </dd>
-                </div>
-              </dl>
-              {report.errors.length > 0 && (
-                <ul className="mt-2 list-disc pl-4 text-left text-[12px] text-muted">
-                  {report.errors.map((item) => (
-                    <li key={item}>{item}</li>
-                  ))}
-                </ul>
-              )}
+            <div role="status" className="rounded-xl bg-surface px-3.5 py-2.5 text-[12.5px]">
+              <div className="flex flex-wrap gap-3 font-medium">
+                <span className="text-emerald">{t("notes.imported")} {report.imported}</span>
+                <span className="text-muted">{t("notes.skipped")} {report.skipped_unchanged}</span>
+                {report.failed > 0 && (
+                  <span className="text-amber">{t("notes.failed")} {report.failed}</span>
+                )}
+              </div>
             </div>
           )}
           <div className="mt-1 flex justify-end gap-2">
             <button type="button" className="btn-quiet" onClick={onClose}>
               {report ? t("common.done") : t("common.cancel")}
             </button>
-            <button type="submit" className="btn-primary" disabled={busy || !importPath.trim()}>
+            <button type="submit" className="btn-primary" disabled={busy || !path.trim()}>
               {busy ? t("notes.importing") : t("notes.import")}
             </button>
           </div>
@@ -654,45 +963,43 @@ function ImportFolderModal({
 
 function ClipUrlModal({
   client,
-  space,
-  spaces,
+  defaultSpace,
   onClose,
   onClipped,
 }: {
   client: KoraClient;
-  space: string | null;
-  spaces: SpaceSummary[];
+  defaultSpace: string;
   onClose: () => void;
   onClipped: (note: NoteDetail) => void;
 }) {
   const { t } = useI18n();
   const [url, setUrl] = useState("");
   const [title, setTitle] = useState("");
-  const [spaceOverride, setSpaceOverride] = useState(space ?? "general");
+  const [space, setSpace] = useState(defaultSpace);
   const [tags, setTags] = useState("");
   const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const urlRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    urlRef.current?.focus();
-  }, []);
 
   async function submit() {
-    const nextUrl = url.trim();
-    if (!nextUrl || busy) return;
+    if (!url.trim() || busy) return;
     setBusy(true);
     setError(null);
+    setStatus(null);
     try {
-      const clipped = await client.clipUrl({
-        url: nextUrl,
+      const response = await client.clipUrl({
+        url: url.trim(),
         title: title.trim() || undefined,
-        space: spaceOverride.trim() || undefined,
-        tags: parseTagList(tags),
+        space: space.trim() || undefined,
+        tags: tags
+          .split(",")
+          .map((tag) => tag.trim())
+          .filter(Boolean),
       });
-      onClipped(clipped.note);
+      setStatus(t("notes.clipSaved", { title: response.title }));
+      onClipped(response.note);
     } catch (caught) {
-      setError(errorMessage(caught));
+      setError(friendlyError(caught, t));
     } finally {
       setBusy(false);
     }
@@ -700,22 +1007,20 @@ function ClipUrlModal({
 
   return (
     <div
-      className="fixed inset-0 z-40 flex items-start justify-center bg-[rgba(15,23,42,0.28)] px-4 pt-[16vh] backdrop-blur-[2px]"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[rgba(0,0,0,0.28)] px-4 backdrop-blur-[6px]"
       onMouseDown={onClose}
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-label={t("notes.clipUrlTitle")}
-        className="w-full max-w-[460px] overflow-hidden rounded-2xl border border-line bg-card shadow-[0_24px_80px_rgba(15,23,42,0.18)]"
+        className="w-full max-w-[480px] rounded-2xl border border-line bg-card p-5 shadow-[0_24px_70px_rgba(0,0,0,0.22)]"
         onMouseDown={(event) => event.stopPropagation()}
       >
-        <div className="border-b border-line px-5 py-3">
-          <h2 className="text-[15px] font-semibold tracking-[-0.02em]">{t("notes.clipUrlTitle")}</h2>
-          <p className="mt-1 text-[12px] leading-5 text-muted">{t("notes.clipUrlHint")}</p>
-        </div>
+        <h2 className="text-[16px] font-semibold tracking-[-0.02em]">{t("notes.clipUrlTitle")}</h2>
+        <p className="mt-1 text-[12.5px] leading-5 text-muted">{t("notes.clipUrlHint")}</p>
         <form
-          className="flex flex-col gap-3 px-5 py-4"
+          className="mt-4 flex flex-col gap-3"
           onSubmit={(event) => {
             event.preventDefault();
             void submit();
@@ -724,60 +1029,50 @@ function ClipUrlModal({
           <label className="text-[12px] text-muted">
             {t("notes.clipUrlField")}
             <input
-              ref={urlRef}
               aria-label={t("notes.clipUrlField")}
+              className="field mt-1"
               value={url}
+              autoFocus
               onChange={(event) => setUrl(event.target.value)}
               placeholder={t("notes.clipUrlPlaceholder")}
-              className="field mt-1"
-              inputMode="url"
-              autoComplete="url"
             />
           </label>
-          <label className="text-[12px] text-muted">
-            {t("notes.clipTitle")}
-            <input
-              aria-label={t("notes.clipTitle")}
-              value={title}
-              onChange={(event) => setTitle(event.target.value)}
-              placeholder={t("notes.clipTitlePlaceholder")}
-              className="field mt-1"
-            />
-          </label>
-          <label className="text-[12px] text-muted">
-            {t("notes.clipSpace")}
-            <input
-              aria-label={t("notes.clipSpace")}
-              list="kora-clip-spaces"
-              value={spaceOverride}
-              onChange={(event) => setSpaceOverride(event.target.value)}
-              placeholder={t("notes.clipSpace")}
-              className="field mt-1"
-            />
-            <datalist id="kora-clip-spaces">
-              {spaces.map((item) => (
-                <option key={item.space} value={item.space} />
-              ))}
-            </datalist>
-          </label>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="text-[12px] text-muted">
+              {t("notes.clipTitle")}
+              <input
+                aria-label={t("notes.clipTitle")}
+                className="field mt-1"
+                value={title}
+                onChange={(event) => setTitle(event.target.value)}
+                placeholder={t("notes.clipTitlePlaceholder")}
+              />
+            </label>
+            <label className="text-[12px] text-muted">
+              {t("notes.clipSpace")}
+              <input
+                aria-label={t("notes.clipSpace")}
+                className="field mt-1"
+                value={space}
+                onChange={(event) => setSpace(event.target.value)}
+              />
+            </label>
+          </div>
           <label className="text-[12px] text-muted">
             {t("notes.clipTags")}
             <input
               aria-label={t("notes.clipTags")}
+              className="field mt-1"
               value={tags}
               onChange={(event) => setTags(event.target.value)}
               placeholder={t("notes.clipTagsPlaceholder")}
-              className="field mt-1"
             />
           </label>
-          {error && (
-            <p role="alert" className="text-[13px] text-amber">
-              {error}
-            </p>
-          )}
+          {error && <p role="alert" className="text-[12.5px] text-amber">{error}</p>}
+          {status && <p role="status" className="text-[12.5px] text-emerald">{status}</p>}
           <div className="mt-1 flex justify-end gap-2">
             <button type="button" className="btn-quiet" onClick={onClose}>
-              {t("common.cancel")}
+              {status ? t("common.done") : t("common.cancel")}
             </button>
             <button type="submit" className="btn-primary" disabled={busy || !url.trim()}>
               {busy ? t("notes.clipping") : t("notes.clipSubmit")}
@@ -789,40 +1084,6 @@ function ClipUrlModal({
   );
 }
 
-function parseTagList(value: string): string[] {
-  return value
-    .split(/[,，]/)
-    .map((item) => item.trim())
-    .filter(Boolean);
-}
-
-function ModeButton({
-  current,
-  id,
-  icon,
-  onClick,
-  children,
-}: {
-  current: EditorMode;
-  id: EditorMode;
-  icon: ReactNode;
-  onClick: (mode: EditorMode) => void;
-  children: string;
-}) {
-  const active = current === id;
-  return (
-    <button
-      type="button"
-      aria-pressed={active}
-      onClick={() => onClick(id)}
-      className={`flex items-center gap-1 rounded-md px-2 py-1 text-[12px] ${active ? "bg-canvas text-ink" : "text-muted"}`}
-    >
-      {icon}
-      {children}
-    </button>
-  );
-}
-
 function toDraft(detail: NoteDetail): Draft {
   return {
     id: detail.meta.id,
@@ -830,7 +1091,7 @@ function toDraft(detail: NoteDetail): Draft {
     body: detail.body,
     space: detail.meta.space,
     tags: detail.meta.tags,
-    source: detail.meta.source || "human",
+    source: detail.meta.source,
     dirty: false,
   };
 }
@@ -845,8 +1106,17 @@ function noteBody(draft: Draft): NoteBody {
   };
 }
 
-export function distillPrompt(draft: Pick<Draft, "id" | "title" | "space">): string {
-  const title = draft.title.trim() || "Untitled";
-  const space = draft.space.trim() || "general";
-  return `Please read Kora note \`${draft.id}\` (\`${title}\`) in space \`${space}\` via \`kora_read_note\`, distill durable personal principles or preferences, check \`kora_recall_memory\` for conflicts, and propose them to my Inbox via \`kora_propose_memory\`.`;
+function formatShortDate(iso: string): string {
+  const parsed = Date.parse(iso);
+  if (Number.isNaN(parsed)) return iso.slice(0, 10);
+  const date = new Date(parsed);
+  return `${date.getMonth() + 1}/${date.getDate()}`;
+}
+
+function wrapFirstMention(body: string, term: string): string {
+  if (!term.trim()) return body;
+  const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const isAscii = /^[\x20-\x7e]+$/.test(term);
+  const pattern = isAscii ? new RegExp(`(?<![\\w\\[])(${escaped})(?![\\w\\]])`, "i") : new RegExp(`(${escaped})`);
+  return body.replace(pattern, "[[$1]]");
 }
