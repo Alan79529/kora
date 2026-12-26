@@ -1,23 +1,20 @@
-# Kora
+# Kora v3
 
 > Local-first Personal Context OS for every AI agent. Zero cloud LLM API keys.
 
-Kora is a personal Markdown vault, Inbox-governed evolving memory, and knowledge graph on the user's machine. External MCP clients do the reasoning. The desktop app never calls a cloud LLM.
-
-Replace `Alan79529` with this repository's GitHub owner.
+Kora is a personal Markdown vault, human-approved evolving memory, and knowledge graph on the user's machine. External MCP clients do the reasoning. The desktop app never calls a cloud LLM.
 
 ## Start here (agents)
 
-- [AGENT_SETUP.md](AGENT_SETUP.md): four-step install, non-destructive MCP merge, `kora-mcp --self-check`, skill copy. Execute it; do not ask redundant questions.
-- [skills/kora/SKILL.md](skills/kora/SKILL.md): operating contract for the nine `kora_*` MCP tools.
+- [AGENT_SETUP.md](AGENT_SETUP.md): deterministic install, non-destructive MCP merge, `kora-mcp --self-check`, skill install. Execute it; do not ask redundant questions.
+- [skills/kora/SKILL.md](skills/kora/SKILL.md): operating contract for the 5 MCP v3 tools (`kora_context`, `kora_find`, `kora_read`, `kora_write`, `kora_remember`).
 
-## Product
+## Product & Architecture
 
-- [README.md](README.md): positioning, architecture, performance, human/developer quickstart.
-- [docs/kora-v2-architecture.md](docs/kora-v2-architecture.md): system architecture (vault, memory, graph, MCP).
-- [docs/rules.md](docs/rules.md): engineering guardrails — Inbox isolation, no cloud LLM keys in the desktop app, product-copy neutrality.
+- [README.md](README.md): positioning, 3-step zero-compile onboarding, v3 highlights, architecture, benchmarks.
+- [docs/plans/kora-v3-architecture-and-design.md](docs/plans/kora-v3-architecture-and-design.md): v3 product design, Apple HIG UI, 5-tool MCP protocol, and WhisperFlow shared ASR topology.
+- [docs/rules.md](docs/rules.md): engineering guardrails — Inbox isolation, non-blocking lock granularity, no cloud LLM keys, copy neutrality, real-dataset release gate.
 
 ## Optional
 
-- [scripts/install.ps1](scripts/install.ps1): Windows zero-compile installer → `%LOCALAPPDATA%\Kora`.
-- [docs/kora-v2-dev-plan.md](docs/kora-v2-dev-plan.md): phased implementation slices.
+- [scripts/install.ps1](scripts/install.ps1): Windows zero-compile MCP installer → `%LOCALAPPDATA%\Kora`.
