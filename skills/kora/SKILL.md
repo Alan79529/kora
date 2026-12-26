@@ -1,11 +1,11 @@
 ---
 name: kora
-description: Local-first personal context OS via kora-mcp. Load the human-approved briefing, search the bilingual vault, propose Inbox memories, and save notes. Never store repo-local lint rules or build commands in Kora.
+description: Local-first personal context OS via kora-mcp. Load approved context, find and read vault notes, write notes, and propose Inbox memories. Never store repo-local lint rules or build commands in Kora.
 ---
 
 # Kora — cross-agent personal context
 
-Kora belongs to the **person**, not to a git repo. You (the agent) are the reasoning brain. Kora is the local vault and memory. It never calls a cloud LLM.
+Kora belongs to the **person**, not to a git repo. You (the agent) reason. Kora is the local vault and memory. It never calls a cloud LLM.
 
 | Keep in the editor (`AGENTS.md`, project rules) | Keep in Kora |
 | :--- | :--- |
@@ -13,33 +13,40 @@ Kora belongs to the **person**, not to a git repo. You (the agent) are the reaso
 
 If `kora-mcp` is not connected, follow [`AGENT_SETUP.md`](../../AGENT_SETUP.md) instead of asking the human to paste JSON by hand.
 
-## 1. Start of session / cross-project work
+## 1. Start of session / domain switch
 
-Call `kora_briefing()` (optional `budget_tokens`, default 500; optional `space`).
+Call `kora_context(space?, topic?, budget_tokens?)` (default budget 600).
 
-- Treat the returned `markdown` as the human-approved profile.
-- `inbox_pending` is a **count**, not unapproved text. Do not read Inbox items as active memory.
-- Inbox and superseded memories never belong in briefing. Do not try to bypass that.
+- Treat `profile_markdown` as the human-approved profile.
+- `relevant_memories` are active cards related to `topic`.
+- `pending_inbox_count` is a **count**, not unapproved text.
+- Inbox and superseded memories never belong in context. Do not try to bypass that.
 
-Skip Kora only for purely in-repo mechanical tasks that need no personal/domain context.
+Skip Kora only for purely in-repo mechanical tasks that need no personal or domain context.
 
-## 2. Domain lookup
+## 2. Find and read
 
-When you need facts from the vault (not just this repository):
+When you need facts from the vault:
 
-1. `kora_search(query, space?, mode?)` — hybrid bilingual CJK + English RRF (`mode`: `hybrid` | `bm25` | `vector`). Prefer `hybrid`.
-2. `kora_read_note(doc_id)` on the hits that matter.
-3. `kora_graph_neighbors(entity, hops?)` for `[[wikilink]]` targets, acronyms, and related notes/memories (`hops` 1 or 2).
-
-Helpers: `kora_list_notes(space?, limit?, offset?)`, `kora_recall_memory(query, space?)` (active memories only), `kora_get_glossary(space?)` before local voice/ASR work.
+1. `kora_find(query?, scope?, space?, related_to?, limit?)` — bilingual CJK + English search. Omit `query` to browse recent notes and active memories. `scope` is `all` | `notes` | `memories`. `related_to` expands 1-hop graph neighbors.
+2. `kora_read(id?, ids?, title?)` — full Markdown, metadata, wikilinks, and backlinks. Batch at most 5 ids.
 
 Do not dump the whole vault into context. Pull on demand.
 
-## 3. Propose durable memory (Inbox — never silent writes)
+## 3. Write notes
 
-Call `kora_propose_memory(text, kind?, space?, importance?, source_agent?, source_doc_ids?, supersedes_hint?)` only for **durable, cross-project** preferences, principles, methodology, or conclusions.
+Call `kora_write(body, title?, id?, mode?, space?, tags?, source?)`.
 
-Proposals stage into the **Memory Inbox** for human review in Kora (`Approve` / `Edit` / `Supersede` / `Reject`). They do **not** enter `kora_briefing` or default `kora_recall_memory` until approved.
+- Create: omit `id`, provide `title` and `body`. Default `space` is `general`.
+- Replace: pass `id` and `body`. Omit `title`, `space`, or `tags` to keep the existing values.
+- Append: `mode: "append"` with `id` and `body`.
+- Use `[[wikilinks]]` and `#tags`. Notes are indexed and graph-linked immediately.
+
+## 4. Propose durable memory (Inbox — never silent writes)
+
+Call `kora_remember(content, category?, space?, replaces?, sources?, agent?)` only for **durable, cross-project** preferences, principles, habits, or conclusions.
+
+Proposals stage into the **Memory Inbox** for human review in Kora. They do **not** enter `kora_context` or `kora_find` until approved. `conflict_candidates_count` reports overlapping active memories.
 
 **Never** store in Kora:
 
@@ -47,18 +54,10 @@ Proposals stage into the **Memory Inbox** for human review in Kora (`Approve` / 
 - one-off task status, secrets, or credentials
 - editor-native rules that belong in `AGENTS.md` / project rules
 
-Set `source_agent` to this product's name only as provenance (example values: `cursor`, `claude-code`, `windsurf`, `antigravity`). Prefer `source_doc_ids` from notes you actually read. Use `supersedes_hint` when replacing a stale active memory.
-
-## 4. Save structured notes
-
-Call `kora_save_note(title, body, space?, tags?, source?)` for lasting domain write-ups.
-
-- Use clean `[[wikilinks]]` to related notes/entities.
-- Use `#tags` plus a domain `space` (example: `general`, a research area name). Default space is `general`.
-- Body is Markdown. It is indexed and graph-linked immediately.
+Set `agent` to this product's name only as provenance (example values: `cursor`, `claude-code`, `windsurf`, `antigravity`). Prefer `sources` from notes you actually read. Use `replaces` when a new conclusion should supersede a stale active memory after approval.
 
 ## Anti-patterns
 
 - Do not treat Kora as a substitute for git, issue trackers, or project rules.
-- Do not re-propose the same memory every session; briefing/recall first.
+- Do not re-propose the same memory every session; load context and find first.
 - Do not put absolute developer checkout paths into notes or memories.

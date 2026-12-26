@@ -18,12 +18,16 @@ pub struct AgentClientInfo {
     pub has_space_warning: bool,
 }
 
+const KORA_SKILL_MD: &str = include_str!("../../../../skills/kora/SKILL.md");
+
 /// Result of writing `mcpServers.kora` into a client config.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentConnectResult {
     pub client: AgentClientInfo,
     pub backup_path: Option<String>,
     pub command_written: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skill_installed_path: Option<String>,
 }
 
 /// Result of appending a directory to the Windows User `PATH`.
@@ -39,6 +43,7 @@ struct ClientSpec {
     id: &'static str,
     name: &'static str,
     kind: ConfigKind,
+    skill_rel_path: Option<&'static [&'static str]>,
 }
 
 enum ConfigKind {
@@ -51,26 +56,31 @@ const CLIENTS: &[ClientSpec] = &[
         id: "cursor",
         name: "Cursor",
         kind: ConfigKind::UserProfile(&[".cursor", "mcp.json"]),
+        skill_rel_path: Some(&[".cursor", "skills", "kora", "SKILL.md"]),
     },
     ClientSpec {
         id: "claude_desktop",
         name: "Claude Desktop",
         kind: ConfigKind::AppData(&["Claude", "claude_desktop_config.json"]),
+        skill_rel_path: None,
     },
     ClientSpec {
         id: "claude_code",
         name: "Claude Code",
         kind: ConfigKind::UserProfile(&[".claude.json"]),
+        skill_rel_path: Some(&[".claude", "skills", "kora", "SKILL.md"]),
     },
     ClientSpec {
         id: "windsurf",
         name: "Windsurf",
         kind: ConfigKind::UserProfile(&[".codeium", "windsurf", "mcp_config.json"]),
+        skill_rel_path: None,
     },
     ClientSpec {
         id: "antigravity",
         name: "Antigravity",
         kind: ConfigKind::UserProfile(&[".gemini", "antigravity", "mcp_config.json"]),
+        skill_rel_path: Some(&[".gemini", "config", "skills", "kora", "SKILL.md"]),
     },
 ];
 
@@ -125,11 +135,28 @@ pub fn connect_client(
     let command = resolve_best_mcp_command(mcp_exe_path);
     let config_path = spec.config_path();
     let backup_path = connect_client_at(&config_path, &command, kora_home)?;
+    let skill_installed_path = match spec.skill_rel_path {
+        Some(parts) => Some(install_skill_at(&join_parts(user_profile(), parts))?),
+        None => None,
+    };
     Ok(AgentConnectResult {
         client: inspect_client(spec, &command),
         backup_path,
         command_written: command,
+        skill_installed_path,
     })
+}
+
+/// Write the embedded Kora skill to `path`, creating parent directories.
+pub fn install_skill_at(path: &Path) -> Result<String, String> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .map_err(|err| format!("failed to create {}: {err}", parent.display()))?;
+        }
+    }
+    atomic_write(path, KORA_SKILL_MD)?;
+    Ok(strip_extended_prefix(&path.display().to_string()))
 }
 
 /// Remove only `mcpServers.kora` from the named client's config.
@@ -630,6 +657,20 @@ mod tests {
         assert_eq!(info.command_in_use.as_deref(), Some(spaced));
         assert!(info.has_space_warning, "{info:?}");
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn install_skill_at_writes_embedded_v3_skill() {
+        let dir = unique_temp();
+        let skill = dir.join("skills").join("kora").join("SKILL.md");
+        let installed = install_skill_at(&skill).expect("install skill");
+        assert_eq!(Path::new(&installed), skill.as_path());
+        let body = std::fs::read_to_string(&skill).expect("read skill");
+        assert_eq!(body, KORA_SKILL_MD);
+        assert!(body.contains("kora_context"), "{body}");
+        assert!(body.contains("kora_remember"), "{body}");
+        assert!(!body.contains("kora_briefing"), "{body}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

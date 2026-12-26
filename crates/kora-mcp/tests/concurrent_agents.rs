@@ -423,7 +423,7 @@ fn run_agent(agent_id: usize, home: &Path, base: &str, barrier: &Barrier) -> Age
     barrier.wait();
 
     let saved = tool_json(&session.tool(
-        "kora_save_note",
+        "kora_write",
         json!({
             "title": format!("Agent {agent_id} WAL stress"),
             "body": format!("{note_token} — MAPPO [[WAL]] 并发笔记."),
@@ -432,44 +432,47 @@ fn run_agent(agent_id: usize, home: &Path, base: &str, barrier: &Barrier) -> Age
             "source": "concurrent-agents-test"
         }),
     ));
-    let note_id = saved["id"].as_str().expect("note id").to_string();
+    let note_id = saved["meta"]["id"].as_str().expect("note id").to_string();
 
     let hits = tool_json(&session.tool(
-        "kora_search",
+        "kora_find",
         json!({
             "query": note_token,
             "space": "uav-mec-rl",
-            "mode": "hybrid",
             "limit": 8
         }),
     ));
     assert!(
-        hits.as_array()
-            .expect("hits")
+        hits["notes"]
+            .as_array()
+            .expect("notes")
             .iter()
             .any(|hit| hit["doc_id"] == note_id),
-        "search missed saved note: {hits}"
+        "find missed saved note: {hits}"
     );
 
     let proposed = tool_json(&session.tool(
-        "kora_propose_memory",
+        "kora_remember",
         json!({
-            "text": format!("{memory_token} agent {agent_id} concurrent inbox proposal"),
-            "kind": "principle",
+            "content": format!("{memory_token} agent {agent_id} concurrent inbox proposal"),
+            "category": "principle",
             "space": "uav-mec-rl",
-            "importance": 0.7,
-            "source_agent": format!("agent-{agent_id}"),
-            "source_doc_ids": [note_id.clone()],
+            "agent": format!("agent-{agent_id}"),
+            "sources": [note_id.clone()],
         }),
     ));
     assert_eq!(proposed["status"], "inbox");
     let memory_id = proposed["id"].as_str().expect("memory id").to_string();
 
-    let briefing = tool_json(&session.tool("kora_briefing", json!({"budget_tokens": 500})));
-    let markdown = briefing["markdown"].as_str().unwrap_or("");
+    let context = tool_json(&session.tool("kora_context", json!({"budget_tokens": 600})));
+    let markdown = context["profile_markdown"].as_str().unwrap_or("");
     assert!(
         !markdown.contains(&memory_token),
-        "briefing leaked inbox memory: {briefing}"
+        "context leaked inbox memory: {context}"
+    );
+    assert!(
+        !context.to_string().contains(&memory_token),
+        "context leaked inbox memory: {context}"
     );
 
     let (status, approve_body) = http_post_json(
@@ -482,11 +485,11 @@ fn run_agent(agent_id: usize, home: &Path, base: &str, barrier: &Barrier) -> Age
     assert_eq!(status, 200, "{approve_body}");
     assert_eq!(approve_body["status"], "active");
 
-    let after = tool_json(&session.tool("kora_briefing", json!({"budget_tokens": 500})));
-    let after_md = after["markdown"].as_str().unwrap_or("");
+    let after = tool_json(&session.tool("kora_context", json!({"budget_tokens": 600})));
+    let after_md = after["profile_markdown"].as_str().unwrap_or("");
     assert!(
         after_md.contains(&format!("agent {agent_id}")),
-        "approved memory should appear in briefing: {after}"
+        "approved memory should appear in context: {after}"
     );
 
     assert_no_sqlite_busy(&session.stderr_text());
