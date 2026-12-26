@@ -7,6 +7,7 @@ pub mod engine;
 pub mod error;
 pub mod glossary;
 pub mod graph;
+pub mod ingest;
 pub mod memory;
 pub mod onnx_embedder;
 pub mod paths;
@@ -29,14 +30,20 @@ pub use graph::{
     rebuild_graph, strip_non_prose, suggest_wikilinks, BacklinkRef, GraphEdge, GraphNeighborhood,
     GraphNode, GraphRebuildReport, GraphSnapshot, GraphSnapshotOptions, WikilinkSuggestion,
 };
+pub use ingest::{
+    collect_l0_events, commit_raw_events, count_raw_events, list_unconsolidated_events,
+    mark_events_consolidated, parse_antigravity_dir, parse_cursor_dir, parse_whisperflow_sources,
+    redact_secrets, IngestReport, L0IngestConfig, NewRawEvent, RawEvent,
+};
 pub use memory::{
-    approve_inbox_item, compile_briefing, create_memory, default_conflict_threshold, delete_memory,
-    effective_strength, find_conflict_candidates, list_inbox, list_memories, propose_memory,
-    recall_memories, reject_inbox_item, set_pin, supersede_memory, AgentContext, ConflictCandidate,
+    add_memory_relation, approve_inbox_item, compile_briefing, create_memory,
+    default_conflict_threshold, delete_memory, effective_strength, find_conflict_candidates,
+    list_inbox, list_memories, list_memory_relations, propose_memory, recall_memories,
+    reject_inbox_item, set_pin, supersede_memory, AgentContext, ConflictCandidate,
     CreateMemoryInput, InboxItem, MemoryBriefing, MemoryHit, MemoryKind, MemoryRecord,
-    MemoryStatus, ProposeMemoryInput, SourceDocRef, UpdateMemoryInput, DEFAULT_BRIEFING_TOKENS,
-    DEFAULT_CONFLICT_THRESHOLD, DEFAULT_CONTEXT_TOKENS, HASH_CONFLICT_THRESHOLD,
-    NEURAL_CONFLICT_THRESHOLD,
+    MemoryRelationEdge, MemoryStatus, MemoryView, ProposeMemoryInput, SourceDocRef,
+    UpdateMemoryInput, DEFAULT_BRIEFING_TOKENS, DEFAULT_CONFLICT_THRESHOLD, DEFAULT_CONTEXT_TOKENS,
+    HASH_CONFLICT_THRESHOLD, NEURAL_CONFLICT_THRESHOLD,
 };
 #[cfg(feature = "onnx")]
 pub use onnx_embedder::OnnxEmbedder;

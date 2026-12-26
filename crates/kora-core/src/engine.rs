@@ -16,13 +16,18 @@ use crate::graph::{
     sync_memory_graph, unlink_target, BacklinkRef, GraphNeighborhood, GraphNode,
     GraphRebuildReport, GraphSnapshot, GraphSnapshotOptions, WikilinkSuggestion,
 };
+use crate::ingest::{
+    collect_l0_events, commit_raw_events, count_raw_events, list_unconsolidated_events,
+    mark_events_consolidated, IngestReport, L0IngestConfig, RawEvent,
+};
 use crate::memory::{
-    apply_memory_update, approve_prepared, commit_draft, compile_briefing,
+    add_memory_relation, apply_memory_update, approve_prepared, commit_draft, compile_briefing,
     compile_context_from_vector, delete_memory, find_conflict_candidates_from_vector, list_inbox,
-    list_memories, prepare_creation, prepare_memory_update, prepare_proposal, prepare_revision,
-    recall_memories_from_vector, reject_inbox_item, set_pin, supersede_with_draft, AgentContext,
-    ConflictCandidate, CreateMemoryInput, InboxItem, MemoryBriefing, MemoryHit, MemoryRecord,
-    ProposeMemoryInput, UpdateMemoryInput,
+    list_memories, list_memory_relations, prepare_creation, prepare_memory_update,
+    prepare_proposal, prepare_revision, recall_memories_from_vector, reject_inbox_item, set_pin,
+    supersede_with_draft, AgentContext, ConflictCandidate, CreateMemoryInput, InboxItem,
+    MemoryBriefing, MemoryHit, MemoryRecord, MemoryRelationEdge, MemoryView, ProposeMemoryInput,
+    UpdateMemoryInput,
 };
 use crate::onnx_embedder::{auto_embedder, lazy_auto_embedder};
 use crate::paths::KoraPaths;
@@ -274,6 +279,49 @@ impl KoraEngine {
             }
         }
         Ok(report)
+    }
+
+    /// Parse configured L0 sources outside the SQLite mutex, then commit in one short lock.
+    pub fn ingest_l0(&self, config: &L0IngestConfig) -> KoraResult<IngestReport> {
+        let events = collect_l0_events(config)?;
+        let conn = self.lock()?;
+        commit_raw_events(&conn, &events)
+    }
+
+    pub fn list_unconsolidated_events(&self, limit: usize) -> KoraResult<Vec<RawEvent>> {
+        let conn = self.lock()?;
+        list_unconsolidated_events(&conn, limit)
+    }
+
+    pub fn mark_events_consolidated(&self, ids: &[String]) -> KoraResult<usize> {
+        let conn = self.lock()?;
+        mark_events_consolidated(&conn, ids)
+    }
+
+    pub fn count_raw_events(&self) -> KoraResult<(usize, usize)> {
+        let conn = self.lock()?;
+        count_raw_events(&conn)
+    }
+
+    pub fn add_memory_relation(
+        &self,
+        src_id: &str,
+        dst_id: &str,
+        view: MemoryView,
+        relation: &str,
+        confidence: f64,
+    ) -> KoraResult<MemoryRelationEdge> {
+        let conn = self.lock()?;
+        add_memory_relation(&conn, src_id, dst_id, view, relation, confidence)
+    }
+
+    pub fn list_memory_relations(
+        &self,
+        memory_id: &str,
+        view_filter: Option<MemoryView>,
+    ) -> KoraResult<Vec<MemoryRelationEdge>> {
+        let conn = self.lock()?;
+        list_memory_relations(&conn, memory_id, view_filter)
     }
 
     pub fn status(&self) -> KoraResult<KoraStatus> {
