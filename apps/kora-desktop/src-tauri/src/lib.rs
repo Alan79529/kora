@@ -115,13 +115,13 @@ fn bind_std_listener(port: u16) -> Result<(StdTcpListener, u16), String> {
 fn detect_mcp_exe_path() -> String {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            let sibling = dir.join("kora-mcp.exe");
-            if sibling.is_file() {
-                return sibling.display().to_string();
-            }
             let bundled = dir.join("resources").join("kora-mcp.exe");
             if bundled.is_file() {
                 return bundled.display().to_string();
+            }
+            let sibling = dir.join("kora-mcp.exe");
+            if sibling.is_file() {
+                return sibling.display().to_string();
             }
         }
     }

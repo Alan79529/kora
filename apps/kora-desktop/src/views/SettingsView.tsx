@@ -436,16 +436,26 @@ export function SettingsView({
                     {agent.has_space_warning && (
                       <span className="pill text-amber">{t("settings.agentSpaceWarning")}</span>
                     )}
-                    <span className="ml-auto">
+                    <span className="ml-auto flex items-center gap-1.5">
                       {agent.status === "connected" ? (
-                        <button
-                          type="button"
-                          className="btn-quiet py-1 text-[12px]"
-                          disabled={busy || Boolean(agentBusyId)}
-                          onClick={() => void disconnectClient(agent.id)}
-                        >
-                          {t("settings.agentDisconnect")}
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            className="btn-quiet py-1 text-[12px]"
+                            disabled={busy || Boolean(agentBusyId)}
+                            onClick={() => void connectClient(agent.id)}
+                          >
+                            {t("settings.agentResync")}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-quiet py-1 text-[12px]"
+                            disabled={busy || Boolean(agentBusyId)}
+                            onClick={() => void disconnectClient(agent.id)}
+                          >
+                            {t("settings.agentDisconnect")}
+                          </button>
+                        </>
                       ) : (
                         <button
                           type="button"

@@ -120,6 +120,10 @@ export function encodeFlushMessage(): string {
   return JSON.stringify({ type: "flush" });
 }
 
+export function encodeEofMessage(): string {
+  return JSON.stringify({ type: "eof" });
+}
+
 export function resolveAsrWsUrl(health?: { asr_ws_url?: string } | null): string {
   const url = health?.asr_ws_url?.trim();
   return url ? url : DEFAULT_ASR_WS_URL;
@@ -202,6 +206,8 @@ export class AsrWebSocketClient {
   private socket: WebSocket | null = null;
   private current: AsrLiveState = { ...INITIAL_ASR_LIVE_STATE };
   private closedByUs = false;
+  private closingGracefully = false;
+  private finalsSeen = 0;
 
   constructor(
     private readonly url: string,
@@ -213,9 +219,19 @@ export class AsrWebSocketClient {
     return this.current;
   }
 
+  get finalCount(): number {
+    return this.finalsSeen;
+  }
+
+  get isOpen(): boolean {
+    return Boolean(this.socket && this.socket.readyState === this.SocketCtor.OPEN);
+  }
+
   connect(): void {
     this.teardown(false);
     this.closedByUs = false;
+    this.closingGracefully = false;
+    this.finalsSeen = 0;
     this.setState({ ...INITIAL_ASR_LIVE_STATE, phase: "connecting" });
     try {
       this.socket = new this.SocketCtor(this.url);
@@ -228,17 +244,24 @@ export class AsrWebSocketClient {
       if (typeof event.data !== "string") return;
       const parsed = parseAsrWsMessage(event.data);
       if (!parsed) return;
+      if (parsed.type === "final") this.finalsSeen += 1;
       this.setState(reduceAsrLiveState(this.current, parsed));
       if (parsed.type === "error") {
         this.handlers.onError?.(new Error(parsed.message));
       }
     };
     this.socket.onerror = () => {
+      if (this.closingGracefully || this.closedByUs) return;
       this.fail(new Error("ASR WebSocket is unreachable"));
     };
     this.socket.onclose = () => {
       this.socket = null;
-      if (!this.closedByUs && this.current.phase !== "final" && this.current.phase !== "error") {
+      if (
+        !this.closedByUs &&
+        !this.closingGracefully &&
+        this.current.phase !== "final" &&
+        this.current.phase !== "error"
+      ) {
         this.fail(new Error("ASR WebSocket is unreachable"));
       }
       this.handlers.onClose?.();
@@ -255,6 +278,12 @@ export class AsrWebSocketClient {
   flush(): void {
     if (!this.socket || this.socket.readyState !== this.SocketCtor.OPEN) return;
     this.socket.send(encodeFlushMessage());
+  }
+
+  eof(): void {
+    this.closingGracefully = true;
+    if (!this.socket || this.socket.readyState !== this.SocketCtor.OPEN) return;
+    this.socket.send(encodeEofMessage());
   }
 
   close(): void {

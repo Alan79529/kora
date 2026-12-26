@@ -134,6 +134,13 @@ async fn enroll_speaker(
     if name.is_empty() {
         return Err(ApiError::bad_request("speaker name is required"));
     }
+    if !is_valid_speaker_name(&name) {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "speaker_invalid_name",
+            "Speaker profile name must use ASCII letters, digits, hyphens, or underscores",
+        ));
+    }
     let files: Vec<UploadedFile> = form
         .files
         .into_iter()
@@ -511,6 +518,14 @@ fn map_transcribe_status(status: u16) -> ApiError {
         ),
         _ => ApiError::bad_gateway("asr_upstream", "Local voice engine returned an error"),
     }
+}
+
+fn is_valid_speaker_name(name: &str) -> bool {
+    let len = name.len();
+    (1..=64).contains(&len)
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
 }
 
 fn map_asr_status(status: u16) -> ApiError {

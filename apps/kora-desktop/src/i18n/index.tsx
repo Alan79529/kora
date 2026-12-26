@@ -62,6 +62,7 @@ const en = {
     asrLoading: "Voice engine is warming up the model. Please wait a few seconds.",
     asrUnreachable: "Voice engine is offline. Start it or open WhisperFlow to share it.",
     speakerNotFound: "Selected voice profile was not found. Please pick another or enroll again.",
+    speakerInvalidName: "Voice profile name supports letters, numbers, hyphens, and underscores (e.g. me or author).",
     switchUnsupported: "The running voice server does not support instant model switching.",
     network: "Could not reach the local service. Please try again.",
   },
@@ -252,7 +253,8 @@ const en = {
     enrollTitle: "Create Voice Profile",
     enrollHint: "Record 3–5 seconds of your voice in a quiet spot so Kora can filter out background speakers.",
     enrollName: "Profile name",
-    enrollNamePlaceholder: "e.g. Me",
+    enrollNamePlaceholder: "e.g. me or author (letters, digits, _ -)",
+    enrollNameInvalid: "Please use letters, digits, hyphens, or underscores (e.g. me or author).",
     enrollRecord: "Record Sample",
     enrollStop: "Stop & Save",
     enrollSaved: "Voice profile “{name}” is ready.",
@@ -362,6 +364,7 @@ const en = {
     agentDetected: "Detected",
     agentNotFound: "Not installed",
     agentConnect: "Connect",
+    agentResync: "Re-sync",
     agentDisconnect: "Disconnect",
     agentSkillSynced: "Skill synced",
     agentSpaceWarning: "Register PATH recommended",
@@ -452,6 +455,7 @@ const zhCN: Dict = {
     asrLoading: "语音模型正在加载中，请稍候片刻。",
     asrUnreachable: "本地语音引擎未连接，可先启动引擎或打开 WhisperFlow 共享使用。",
     speakerNotFound: "未找到所选声纹，请重新选择或录制声纹。",
+    speakerInvalidName: "声纹名称仅支持英文字母、数字、下划线或短横线（例如 me 或 author）。",
     switchUnsupported: "当前连接的语音服务暂不支持原位切换模型。",
     network: "无法连接本地服务，请稍后重试。",
   },
@@ -641,7 +645,8 @@ const zhCN: Dict = {
     enrollTitle: "录制我的声纹",
     enrollHint: "在安静环境朗读 3–5 秒，之后可在嘈杂或多人场景下只保留你的声音。",
     enrollName: "声纹名称",
-    enrollNamePlaceholder: "例如：本人",
+    enrollNamePlaceholder: "例如：me 或 author（支持英文、数字、下划线）",
+    enrollNameInvalid: "声纹名称仅支持英文字母、数字、下划线或短横线（例如 me 或 author）。",
     enrollRecord: "开始录制",
     enrollStop: "停止并保存",
     enrollSaved: "声纹「{name}」已创建完成。",
@@ -746,6 +751,7 @@ const zhCN: Dict = {
     agentDetected: "已检测到",
     agentNotFound: "未安装",
     agentConnect: "连接",
+    agentResync: "重新同步",
     agentDisconnect: "断开",
     agentSkillSynced: "已同步技能",
     agentSpaceWarning: "建议添加到 PATH",
@@ -898,6 +904,7 @@ export function friendlyError(error: unknown, t: TranslateFn): string {
     if (error.code === "asr_loading" || error.status === 503) return t("errors.asrLoading");
     if (error.code === "asr_unreachable") return t("errors.asrUnreachable");
     if (error.code === "speaker_not_found") return t("errors.speakerNotFound");
+    if (error.code === "speaker_invalid_name") return t("errors.speakerInvalidName");
     if (error.code === "switch_unsupported") return t("errors.switchUnsupported");
     if (error.code === "network") return t("errors.network");
   }

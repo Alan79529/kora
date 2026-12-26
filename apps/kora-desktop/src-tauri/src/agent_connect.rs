@@ -101,11 +101,28 @@ fn resolve_best_mcp_command_with(
     dir_registered: bool,
 ) -> String {
     let cleaned = strip_extended_prefix(mcp_exe_path);
+    // Prefer an existing space-free absolute binary path so already-open GUI hosts
+    // (Cursor, Claude, Antigravity) launch Kora immediately without needing PATH reload.
+    if !cleaned.is_empty() && !cleaned.contains(' ') && Path::new(&cleaned).is_file() {
+        return cleaned;
+    }
     if on_path || (cleaned.contains(' ') && dir_registered) {
         "kora-mcp".to_string()
     } else {
         cleaned
     }
+}
+
+fn command_is_runnable(command: &str) -> bool {
+    let cleaned = strip_extended_prefix(command.trim());
+    if cleaned.is_empty() {
+        return false;
+    }
+    let lower = cleaned.to_ascii_lowercase();
+    if lower == "kora-mcp" || lower == "kora-mcp.exe" {
+        return is_kora_mcp_on_path();
+    }
+    Path::new(&cleaned).is_file()
 }
 
 /// True when `command` is a filesystem path that contains whitespace.
@@ -335,14 +352,17 @@ fn status_from_config(
         };
     }
     match read_kora_command(config_path) {
-        Ok(Some(command)) => AgentClientInfo {
-            id: id.to_string(),
-            name: name.to_string(),
-            config_path: config_path_str,
-            status: "connected".to_string(),
-            has_space_warning: command_has_space_warning(&command),
-            command_in_use: Some(command),
-        },
+        Ok(Some(command)) => {
+            let runnable = command_is_runnable(&command);
+            AgentClientInfo {
+                id: id.to_string(),
+                name: name.to_string(),
+                config_path: config_path_str,
+                status: if runnable { "connected" } else { "available" }.to_string(),
+                has_space_warning: command_has_space_warning(&command),
+                command_in_use: Some(command),
+            }
+        }
         Ok(None) | Err(_) => AgentClientInfo {
             id: id.to_string(),
             name: name.to_string(),
@@ -650,11 +670,31 @@ mod tests {
 
         let dir = unique_temp();
         let config = dir.join("mcp.json");
-        let spaced = r"C:\Program Files\Kora\kora-mcp.exe";
-        connect_client_at(&config, spaced, r"D:\kora_data").unwrap();
+        let spaced_dir = dir.join("Program Files").join("Kora");
+        std::fs::create_dir_all(&spaced_dir).unwrap();
+        let spaced_exe = spaced_dir.join("kora-mcp.exe");
+        std::fs::write(&spaced_exe, b"bin").unwrap();
+        let spaced = spaced_exe.display().to_string();
+        connect_client_at(&config, &spaced, r"D:\kora_data").unwrap();
         let info = status_from_config("cursor", "Cursor", &config, "kora-mcp");
         assert_eq!(info.status, "connected");
-        assert_eq!(info.command_in_use.as_deref(), Some(spaced));
+        assert!(info.has_space_warning);
+
+        // A missing binary path must be reported as available (needs repair), not connected.
+        let missing = dir.join("missing-kora-mcp.exe").display().to_string();
+        connect_client_at(&config, &missing, r"D:\kora_data").unwrap();
+        let broken = status_from_config("cursor", "Cursor", &config, "kora-mcp");
+        assert_eq!(broken.status, "available");
+
+        // An existing space-free binary path is preferred over bare "kora-mcp".
+        let clean_exe = dir.join("kora-mcp.exe");
+        std::fs::write(&clean_exe, b"bin").unwrap();
+        let clean_path = clean_exe.display().to_string();
+        assert_eq!(
+            resolve_best_mcp_command_with(&clean_path, true, true),
+            clean_path
+        );
+        assert_eq!(info.command_in_use.as_deref(), Some(spaced.as_str()));
         assert!(info.has_space_warning, "{info:?}");
 
         let _ = std::fs::remove_dir_all(&dir);

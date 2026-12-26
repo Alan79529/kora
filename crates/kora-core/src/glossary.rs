@@ -12,7 +12,7 @@ use crate::KoraResult;
 /// Recommended Whisper `initial_prompt` budget.
 pub const DEFAULT_GLOSSARY_TOKENS: usize = 200;
 const MAX_GLOSSARY_TOKENS: usize = 220;
-const MAX_HOTWORDS: usize = 60;
+const MAX_HOTWORDS: usize = 20;
 const PINNED_BONUS: f64 = 100.0;
 const SPACE_BONUS: f64 = 25.0;
 const ACTIVE_NOTE_BONUS: f64 = 150.0;
@@ -434,13 +434,17 @@ fn pack_hotwords(ranked: &[Accumulator]) -> String {
 
 fn is_hotword_term(term: &str) -> bool {
     let len = term.chars().count();
-    if !(2..=32).contains(&len) {
+    if !(2..=28).contains(&len) {
         return false;
     }
     if term.chars().any(char::is_whitespace) {
         return false;
     }
-    term.chars().any(|ch| ch.is_ascii_alphanumeric())
+    if !term.chars().any(|ch| ch.is_ascii_alphabetic()) {
+        return false;
+    }
+    term.chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | '+'))
 }
 
 fn uppercase_count(name: &str) -> usize {

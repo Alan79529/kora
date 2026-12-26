@@ -423,7 +423,10 @@ fn walk_models(dir: &Path, depth: u32, out: &mut Vec<DiscoveredModel>, seen: &mu
     if bin.is_file() {
         let key = canonical_key(dir);
         if seen.insert(key) {
-            out.push(model_from_dir(dir, &bin));
+            let model = model_from_dir(dir, &bin);
+            if should_keep_discovered_model(&model) {
+                out.push(model);
+            }
         }
     }
     if depth == MAX_WALK_DEPTH {
@@ -447,6 +450,16 @@ fn walk_models(dir: &Path, depth: u32, out: &mut Vec<DiscoveredModel>, seen: &mu
         }
         walk_models(&path, depth + 1, out, seen);
     }
+}
+
+fn should_keep_discovered_model(model: &DiscoveredModel) -> bool {
+    let lower_path = model.path.to_ascii_lowercase();
+    let is_dev_export_cache = lower_path.contains(r"\hf_cache\exported\")
+        || lower_path.contains("/hf_cache/exported/");
+    if !is_dev_export_cache {
+        return true;
+    }
+    is_flagship_pro(&model.name, &model.path) || is_flagship_fast(&model.name, &model.path)
 }
 
 fn should_skip_dir(name: &str) -> bool {
@@ -846,6 +859,40 @@ mod tests {
         assert!(!models
             .iter()
             .any(|model| model.recommended && model.name.contains("exp07")));
+    }
+
+    #[test]
+    fn hf_cache_exported_filters_out_intermediate_exp_checkpoints() {
+        let root = unique_temp("kora-voice-hf").join("hf_cache").join("exported");
+        let v6 = root
+            .join("v6")
+            .join("exp13_v6_large_v3_grpo")
+            .join("ct2_int8_fp16");
+        let v5 = root
+            .join("v5")
+            .join("exp10_tech_overlap_sft")
+            .join("ct2_int8_fp16");
+        let exp12 = root
+            .join("v6")
+            .join("exp12_v6_large_v3_sft")
+            .join("ct2_int8_fp16");
+        let exp07 = root
+            .join("v2")
+            .join("exp07_dpo_grpo")
+            .join("ct2_int8_fp16");
+        write_model_bin(&v6, 2_097_152);
+        write_model_bin(&v5, 1_048_576);
+        write_model_bin(&exp12, 2_097_152);
+        write_model_bin(&exp07, 1_048_576);
+
+        let models = discover_models(std::slice::from_ref(&root));
+        let _ = std::fs::remove_dir_all(root.parent().unwrap().parent().unwrap());
+
+        assert_eq!(models.len(), 2, "{models:?}");
+        assert_eq!(models[0].display_name, "v6 Large-v3 Pro");
+        assert!(models[0].recommended);
+        assert_eq!(models[1].display_name, "v5 Turbo Fast");
+        assert!(!models[1].recommended);
     }
 
     #[test]

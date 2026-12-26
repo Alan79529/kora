@@ -66,7 +66,7 @@ export function VoiceView({
   const [speakers, setSpeakers] = useState<SpeakerProfileInfo[]>([]);
   const [speaker, setSpeaker] = useState("");
   const [enrollOpen, setEnrollOpen] = useState(false);
-  const [denoise, setDenoise] = useState<DenoiseMode>("none");
+  const [denoise, setDenoise] = useState<DenoiseMode>("spectral");
   const [recording, setRecording] = useState(false);
   const [liveState, setLiveState] = useState<AsrLiveState>(INITIAL_ASR_LIVE_STATE);
   const [transcript, setTranscript] = useState("");
@@ -180,34 +180,35 @@ export function VoiceView({
     setDiagnostics(null);
     setLiveState({ ...INITIAL_ASR_LIVE_STATE, phase: "connecting" });
     let glossaryPrompt = prompt;
-    let glossaryHotwords = hotwords;
     try {
       const glossary = await client.getGlossary({
         space: voiceSpace.trim() || undefined,
         active_doc_id: activeDocId ?? undefined,
-        budget_tokens: 200,
+        budget_tokens: 100,
       });
       glossaryPrompt = glossary.prompt;
-      glossaryHotwords = glossary.hotwords ?? "";
       setPrompt(glossaryPrompt);
-      setHotwords(glossaryHotwords);
+      setHotwords(glossary.hotwords ?? "");
       setTermCount(glossary.terms?.length ?? 0);
     } catch {
       // Keep last known glossary terms.
     }
+    // Live streaming passes a concise prompt without aggressive CTranslate2 hotword logit bias
+    // to prevent hallucinated English tokens during short rolling windows or pauses.
     const url = buildAsrWsUrl(wsDisplay, {
       language: "zh",
-      step_sec: 0.6,
+      step_sec: activeTier === "pro" ? 1.0 : 0.7,
       prompt: glossaryPrompt.trim() || undefined,
-      hotwords: glossaryHotwords.trim() || undefined,
       speaker_profile: speaker.trim() || undefined,
       denoise,
     });
     const stream = new AsrWebSocketClient(url, {
       onState: (state) => {
         setLiveState(state);
-        if (state.phase === "final") applyTranscript(state.text);
-        if (state.phase === "error" && state.error) setError(t("errors.asrUnreachable"));
+        if (state.phase === "final" && state.text.trim()) applyTranscript(state.text);
+        if (state.phase === "error" && state.error) {
+          setError(t("errors.asrUnreachable"));
+        }
       },
       onError: () => {
         setError(t("errors.asrUnreachable"));
@@ -237,19 +238,21 @@ export function VoiceView({
     stopMic.current = null;
     setRecording(false);
     const stream = wsClient.current;
-    stream?.flush();
+    if (!stream) return;
+    const finalsBefore = stream.finalCount;
+    stream.eof();
     const started = Date.now();
     while (
-      stream &&
-      stream.state.phase !== "final" &&
+      stream.isOpen &&
+      stream.finalCount === finalsBefore &&
       stream.state.phase !== "error" &&
-      Date.now() - started < 1600
+      Date.now() - started < 5000
     ) {
       await delay(80);
     }
-    const state = stream?.state;
-    if (state?.text) applyTranscript(state.text);
-    stream?.close();
+    const finalText = stream.state.text || stream.state.committed;
+    if (finalText.trim()) applyTranscript(finalText);
+    stream.close();
     wsClient.current = null;
   }
 
@@ -745,13 +748,18 @@ function EnrollSpeakerModal({
       setError(null);
       try {
         const wav = encodePcm16Wav(downsample(merged, rate, 16000), 16000);
-        const profile = await client.enrollSpeaker(name.trim() || "Me", wav, "sample.wav");
+        const profile = await client.enrollSpeaker(name.trim() || "me", wav, "sample.wav");
         onEnrolled(profile);
       } catch (caught) {
         setError(friendlyError(caught, t));
       } finally {
         setBusy(false);
       }
+      return;
+    }
+    const resolvedName = name.trim() || "me";
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(resolvedName)) {
+      setError(t("voice.enrollNameInvalid"));
       return;
     }
     try {
