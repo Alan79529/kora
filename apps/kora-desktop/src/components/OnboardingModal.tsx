@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { copyToClipboard, errorMessage, type KoraClient } from "../api/client";
+import { Brain, Check, FileText, FolderInput, Mic, Plug, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { copyToClipboard, type KoraClient } from "../api/client";
 import {
-  buildCursorMcpSnippet,
+  buildMcpConfigSnippet,
   connectAgentClient,
   discoverVoiceEngine,
   getDesktopInfo,
@@ -10,35 +11,27 @@ import {
   startVoiceEngine,
 } from "../api/desktop";
 import type { AgentClientInfo, DesktopInfo, FolderImportReport } from "../api/types";
-import {
-  ACCENT_COLORS,
-  ACCENT_PRESETS,
-  markOnboardingDone,
-  useI18n,
-  type AccentPreset,
-  type Locale,
-  type ThemeMode,
-} from "../i18n";
+import { friendlyError, markOnboardingDone, useI18n } from "../i18n";
 
 interface OnboardingModalProps {
   client: KoraClient;
   desktopInfo?: DesktopInfo | null;
-  theme: ThemeMode;
-  onThemeChange: (theme: ThemeMode) => void;
   onChanged: () => void;
   onClose: () => void;
 }
 
+type GuideTab = "overview" | "import" | "connect" | "voice";
+
+const TABS: GuideTab[] = ["overview", "import", "connect", "voice"];
+
 export function OnboardingModal({
   client,
   desktopInfo,
-  theme,
-  onThemeChange,
   onChanged,
   onClose,
 }: OnboardingModalProps) {
-  const { locale, setLocale, accent, setAccent, t } = useI18n();
-  const [step, setStep] = useState(1);
+  const { t } = useI18n();
+  const [tab, setTab] = useState<GuideTab>("overview");
   const [desktop, setDesktop] = useState<DesktopInfo | null>(desktopInfo ?? null);
   const [folderPath, setFolderPath] = useState("");
   const [busy, setBusy] = useState(false);
@@ -79,9 +72,9 @@ export function OnboardingModal({
     };
   }, []);
 
-  const mcpSnippet = buildCursorMcpSnippet({
+  const mcpSnippet = buildMcpConfigSnippet({
     kora_home: desktop?.kora_home || "D:\\kora_data",
-    mcp_exe_path: desktop?.mcp_exe_path || "kora-mcp.exe",
+    mcp_exe_path: desktop?.mcp_exe_path || "kora-mcp",
   });
 
   function finish() {
@@ -89,39 +82,8 @@ export function OnboardingModal({
     onClose();
   }
 
-  async function connectDetected(clientId: string) {
-    if (busy || connectingRef.current) return;
-    connectingRef.current = true;
-    setConnectingId(clientId);
-    setError(null);
-    try {
-      const result = await connectAgentClient(clientId);
-      setAgents((current) => current.map((item) => (item.id === result.client.id ? result.client : item)));
-      setNotice(
-        result.backup_path
-          ? t("settings.connectOkBackup", { name: result.client.name })
-          : t("settings.connectOk", { name: result.client.name }),
-      );
-    } catch (caught) {
-      setError(errorMessage(caught));
-    } finally {
-      connectingRef.current = false;
-      setConnectingId(null);
-    }
-  }
-
-  async function copyMcp() {
-    try {
-      await copyToClipboard(mcpSnippet);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1400);
-    } catch (caught) {
-      setError(errorMessage(caught));
-    }
-  }
-
   async function browseFolder() {
-    const picked = await pickFolder({ title: t("onboarding.chooseFolder") });
+    const picked = await pickFolder({ title: t("guide.chooseFolder") });
     if (picked) setFolderPath(picked);
   }
 
@@ -133,12 +95,41 @@ export function OnboardingModal({
     try {
       const report = await client.importFolder({ path });
       setImportReport(report);
-      setNotice(t("onboarding.importedOk", { count: report.imported }));
+      setNotice(t("guide.importedOk", { count: report.imported }));
       onChanged();
     } catch (caught) {
-      setError(errorMessage(caught));
+      setError(friendlyError(caught, t));
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function connectDetected(clientId: string) {
+    if (busy || connectingRef.current) return;
+    connectingRef.current = true;
+    setConnectingId(clientId);
+    setError(null);
+    try {
+      const result = await connectAgentClient(clientId);
+      setAgents((current) =>
+        current.map((item) => (item.id === result.client.id ? result.client : item)),
+      );
+      setNotice(t("guide.connectDone"));
+    } catch (caught) {
+      setError(friendlyError(caught, t));
+    } finally {
+      connectingRef.current = false;
+      setConnectingId(null);
+    }
+  }
+
+  async function copyManual() {
+    try {
+      await copyToClipboard(mcpSnippet);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1400);
+    } catch (caught) {
+      setError(friendlyError(caught, t));
     }
   }
 
@@ -149,7 +140,7 @@ export function OnboardingModal({
     try {
       const discovery = await discoverVoiceEngine();
       if (!discovery) {
-        throw new Error("Voice engine control requires the Kora desktop app.");
+        throw new Error(t("settings.desktopOnly"));
       }
       const recommended =
         discovery.models.find((model) => model.recommended) ?? discovery.models[0];
@@ -161,101 +152,234 @@ export function OnboardingModal({
         repo_path: discovery.config.repo_path || discovery.default_repo_path,
         port: discovery.config.port || 18000,
       });
-      setNotice(t("onboarding.voiceOk", { port: status.port }));
+      setNotice(status.shared_instance ? t("guide.voiceSharedOk") : t("guide.voiceStartedOk"));
       onChanged();
     } catch (caught) {
-      setError(errorMessage(caught));
+      setError(friendlyError(caught, t));
     } finally {
       setBusy(false);
     }
   }
 
+  const currentIndex = TABS.indexOf(tab);
+
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-[rgba(15,23,42,0.32)] px-4 pt-[8vh] backdrop-blur-[3px]"
-      onMouseDown={(event) => event.target === event.currentTarget && finish()}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[rgba(0,0,0,0.32)] px-4 backdrop-blur-[8px]"
+      onMouseDown={finish}
     >
       <div
         role="dialog"
         aria-modal="true"
-        aria-label={t("onboarding.dialog")}
-        className="flex w-full max-w-[560px] flex-col overflow-hidden rounded-2xl border border-line bg-card shadow-[0_28px_90px_rgba(15,23,42,0.22)]"
+        aria-label={t("guide.dialog")}
+        className="w-full max-w-[660px] overflow-hidden rounded-2xl border border-line bg-card shadow-[0_28px_80px_rgba(0,0,0,0.24)]"
         onMouseDown={(event) => event.stopPropagation()}
       >
-        <header className="border-b border-line px-6 py-5">
-          <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-muted">
-            {t("onboarding.kicker")}
-          </p>
-          <h1 className="mt-1 text-[22px] font-semibold tracking-[-0.03em]">{t("onboarding.title")}</h1>
-          <p className="mt-1 text-[13px] leading-5 text-muted">{t("onboarding.subtitle")}</p>
-          <div className="mt-4 flex items-center gap-2">
-            {[1, 2, 3].map((item) => (
-              <span
-                key={item}
-                className={`h-1.5 flex-1 rounded-full ${item <= step ? "bg-accent" : "bg-canvas"}`}
-                aria-hidden
-              />
+        <div className="flex items-start justify-between border-b border-line px-6 pt-5 pb-4">
+          <div>
+            <h1 className="text-[20px] font-semibold tracking-[-0.03em]">{t("guide.title")}</h1>
+            <p className="mt-0.5 text-[13px] text-muted">{t("guide.subtitle")}</p>
+          </div>
+          <button type="button" aria-label={t("common.close")} className="btn-icon" onClick={finish}>
+            <X size={16} strokeWidth={1.7} aria-hidden />
+          </button>
+        </div>
+
+        <div className="border-b border-line bg-surface/70 px-6 py-2.5">
+          <div className="seg-control" role="tablist" aria-label={t("guide.dialog")}>
+            {TABS.map((id) => (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={tab === id}
+                aria-pressed={tab === id}
+                onClick={() => {
+                  setTab(id);
+                  setError(null);
+                  setNotice(null);
+                }}
+                className="seg-item"
+              >
+                {t(`guide.tabs.${id}`)}
+              </button>
             ))}
           </div>
-          <p className="mt-2 text-[11px] text-muted">{t("onboarding.stepOf", { n: step })}</p>
-        </header>
+        </div>
 
-        <div className="min-h-[280px] px-6 py-5">
-          {step === 1 && (
-            <StepLook
-              locale={locale}
-              setLocale={setLocale}
-              theme={theme}
-              onThemeChange={onThemeChange}
-              accent={accent}
-              setAccent={setAccent}
-            />
+        <div className="min-h-[290px] px-6 py-5">
+          {tab === "overview" && (
+            <div className="flex flex-col gap-3">
+              <p className="text-[13px] font-medium text-muted">{t("guide.overviewTitle")}</p>
+              <div className="grid gap-3 sm:grid-cols-3">
+                <GuideFeatureCard
+                  icon={<FileText size={17} strokeWidth={1.65} aria-hidden />}
+                  title={t("guide.cardNotesTitle")}
+                  body={t("guide.cardNotesBody")}
+                />
+                <GuideFeatureCard
+                  icon={<Brain size={17} strokeWidth={1.65} aria-hidden />}
+                  title={t("guide.cardMemoryTitle")}
+                  body={t("guide.cardMemoryBody")}
+                />
+                <GuideFeatureCard
+                  icon={<Mic size={17} strokeWidth={1.65} aria-hidden />}
+                  title={t("guide.cardVoiceTitle")}
+                  body={t("guide.cardVoiceBody")}
+                />
+              </div>
+            </div>
           )}
-          {step === 2 && (
-            <StepWalkthrough
-              snippet={mcpSnippet}
-              copied={copied}
-              onCopy={() => void copyMcp()}
-              agents={agents}
-              connectingId={connectingId}
-              onConnect={(id) => void connectDetected(id)}
-            />
+
+          {tab === "import" && (
+            <div className="flex flex-col gap-4">
+              <div className="flex items-start gap-3">
+                <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-accent/10 text-accent">
+                  <FolderInput size={18} strokeWidth={1.65} aria-hidden />
+                </span>
+                <div>
+                  <h2 className="text-[15.5px] font-semibold tracking-[-0.02em]">
+                    {t("guide.importTitle")}
+                  </h2>
+                  <p className="mt-1 text-[13px] leading-6 text-muted">{t("guide.importBody")}</p>
+                </div>
+              </div>
+              <div className="flex gap-2">
+                <input
+                  aria-label={t("notes.folderPath")}
+                  value={folderPath}
+                  onChange={(event) => setFolderPath(event.target.value)}
+                  placeholder="D:\notes"
+                  className="field"
+                />
+                <button type="button" className="btn-quiet shrink-0" onClick={() => void browseFolder()}>
+                  {t("common.browse")}
+                </button>
+              </div>
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  className="btn-primary"
+                  disabled={busy || !folderPath.trim()}
+                  onClick={() => void importFirstFolder()}
+                >
+                  {busy ? t("notes.importing") : t("guide.importAction")}
+                </button>
+                {importReport && (
+                  <span className="text-[12.5px] text-emerald">
+                    {t("guide.importedOk", { count: importReport.imported })}
+                  </span>
+                )}
+              </div>
+            </div>
           )}
-          {step === 3 && (
-            <StepQuickStart
-              folderPath={folderPath}
-              onFolderPath={setFolderPath}
-              onBrowse={() => void browseFolder()}
-              onImport={() => void importFirstFolder()}
-              onLaunch={() => void launchVoice()}
-              busy={busy}
-              importReport={importReport}
-            />
+
+          {tab === "connect" && (
+            <div className="flex flex-col gap-3.5">
+              <div className="flex items-start gap-3">
+                <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-accent/10 text-accent">
+                  <Plug size={18} strokeWidth={1.65} aria-hidden />
+                </span>
+                <div>
+                  <h2 className="text-[15.5px] font-semibold tracking-[-0.02em]">
+                    {t("guide.connectTitle")}
+                  </h2>
+                  <p className="mt-1 text-[13px] leading-6 text-muted">{t("guide.connectBody")}</p>
+                </div>
+              </div>
+
+              {agents.length > 0 ? (
+                <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-surface">
+                  {agents.map((agent) => (
+                    <li
+                      key={agent.id}
+                      className="flex items-center justify-between gap-3 px-3.5 py-2.5"
+                    >
+                      <span className="text-[13.5px] font-medium">{agent.name}</span>
+                      {agent.status === "connected" ? (
+                        <span className="inline-flex items-center gap-1 text-[12px] font-medium text-emerald">
+                          <Check size={13.5} strokeWidth={2} aria-hidden />
+                          {t("settings.agentConnected")}
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn-quiet py-1 text-[12px]"
+                          disabled={Boolean(connectingId)}
+                          onClick={() => void connectDetected(agent.id)}
+                        >
+                          {t("settings.agentConnect")}
+                        </button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="text-[12.5px] text-muted">{t("settings.desktopOnly")}</p>
+              )}
+
+              <div>
+                <button type="button" className="btn-quiet" onClick={() => void copyManual()}>
+                  {copied ? t("common.copied") : t("guide.copyManual")}
+                </button>
+              </div>
+            </div>
           )}
-          {notice && (
-            <p role="status" className="mt-4 text-[12px] text-emerald">
-              {notice}
+
+          {tab === "voice" && (
+            <div className="flex flex-col gap-4">
+              <div className="flex items-start gap-3">
+                <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-accent/10 text-accent">
+                  <Mic size={18} strokeWidth={1.65} aria-hidden />
+                </span>
+                <div>
+                  <h2 className="text-[15.5px] font-semibold tracking-[-0.02em]">
+                    {t("guide.voiceTitle")}
+                  </h2>
+                  <p className="mt-1 text-[13px] leading-6 text-muted">{t("guide.voiceBody")}</p>
+                </div>
+              </div>
+              <div>
+                <button
+                  type="button"
+                  className="btn-primary"
+                  disabled={busy}
+                  onClick={() => void launchVoice()}
+                >
+                  {t("guide.voiceStart")}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {error && (
+            <p role="alert" className="mt-4 rounded-xl bg-amber/10 px-3.5 py-2 text-[12.5px] text-amber">
+              {error}
             </p>
           )}
-          {error && (
-            <p role="alert" className="mt-3 text-[12px] text-amber">
-              {error}
+          {notice && (
+            <p role="status" className="mt-4 rounded-xl bg-emerald/10 px-3.5 py-2 text-[12.5px] text-emerald">
+              {notice}
             </p>
           )}
         </div>
 
-        <footer className="flex items-center justify-between border-t border-line px-6 py-3">
-          <button type="button" className="btn-quiet" onClick={finish}>
-            {t("common.skip")}
+        <footer className="flex items-center justify-between border-t border-line bg-surface px-6 py-3.5">
+          <button
+            type="button"
+            className="btn-quiet"
+            disabled={currentIndex === 0}
+            onClick={() => setTab(TABS[Math.max(0, currentIndex - 1)])}
+          >
+            {t("common.back")}
           </button>
-          <div className="flex gap-2">
-            {step > 1 && (
-              <button type="button" className="btn-quiet" onClick={() => setStep((value) => value - 1)}>
-                {t("common.back")}
-              </button>
-            )}
-            {step < 3 ? (
-              <button type="button" className="btn-primary" onClick={() => setStep((value) => value + 1)}>
+          <div className="flex items-center gap-2">
+            {currentIndex < TABS.length - 1 ? (
+              <button
+                type="button"
+                className="btn-primary"
+                onClick={() => setTab(TABS[currentIndex + 1])}
+              >
                 {t("common.next")}
               </button>
             ) : (
@@ -270,225 +394,22 @@ export function OnboardingModal({
   );
 }
 
-function StepLook({
-  locale,
-  setLocale,
-  theme,
-  onThemeChange,
-  accent,
-  setAccent,
-}: {
-  locale: Locale;
-  setLocale: (locale: Locale) => void;
-  theme: ThemeMode;
-  onThemeChange: (theme: ThemeMode) => void;
-  accent: AccentPreset;
-  setAccent: (accent: AccentPreset) => void;
-}) {
-  const { t } = useI18n();
-  return (
-    <div className="flex flex-col gap-5">
-      <div>
-        <h2 className="text-[15px] font-semibold tracking-[-0.02em]">{t("onboarding.step1Title")}</h2>
-        <p className="mt-1 text-[13px] leading-5 text-muted">{t("onboarding.step1Hint")}</p>
-      </div>
-      <fieldset>
-        <legend className="text-[12px] font-medium text-muted">{t("onboarding.language")}</legend>
-        <div className="mt-2 flex gap-1.5">
-          <Segment pressed={locale === "zh-CN"} onClick={() => setLocale("zh-CN")}>
-            {t("settings.chinese")}
-          </Segment>
-          <Segment pressed={locale === "en"} onClick={() => setLocale("en")}>
-            {t("settings.english")}
-          </Segment>
-        </div>
-      </fieldset>
-      <fieldset>
-        <legend className="text-[12px] font-medium text-muted">{t("onboarding.theme")}</legend>
-        <div className="mt-2 flex gap-1.5">
-          <Segment pressed={theme === "light"} onClick={() => onThemeChange("light")}>
-            {t("onboarding.light")}
-          </Segment>
-          <Segment pressed={theme === "dark"} onClick={() => onThemeChange("dark")}>
-            {t("onboarding.dark")}
-          </Segment>
-        </div>
-      </fieldset>
-      <fieldset>
-        <legend className="text-[12px] font-medium text-muted">{t("onboarding.accents")}</legend>
-        <div className="mt-2 flex gap-2.5">
-          {ACCENT_PRESETS.map((preset) => (
-            <button
-              key={preset}
-              type="button"
-              className="accent-swatch"
-              style={{ background: ACCENT_COLORS[preset][theme] }}
-              aria-label={t(`accent.${preset}`)}
-              aria-pressed={accent === preset}
-              onClick={() => setAccent(preset)}
-            />
-          ))}
-        </div>
-      </fieldset>
-    </div>
-  );
-}
-
-function StepWalkthrough({
-  snippet,
-  copied,
-  onCopy,
-  agents,
-  connectingId,
-  onConnect,
-}: {
-  snippet: string;
-  copied: boolean;
-  onCopy: () => void;
-  agents: AgentClientInfo[];
-  connectingId: string | null;
-  onConnect: (clientId: string) => void;
-}) {
-  const { t } = useI18n();
-  const detected = agents.filter((agent) => agent.status !== "not_found");
-  return (
-    <div className="flex flex-col gap-3">
-      <div>
-        <h2 className="text-[15px] font-semibold tracking-[-0.02em]">{t("onboarding.step2Title")}</h2>
-        <p className="mt-1 text-[13px] leading-5 text-muted">{t("onboarding.step2Hint")}</p>
-      </div>
-      <WalkCard title={t("onboarding.cardNotesTitle")} body={t("onboarding.cardNotesBody")} />
-      <WalkCard title={t("onboarding.cardVoiceTitle")} body={t("onboarding.cardVoiceBody")} />
-      <WalkCard title={t("onboarding.cardMcpTitle")} body={t("onboarding.cardMcpBody")}>
-        {detected.length > 0 && (
-          <div className="mt-2 flex flex-wrap gap-1.5">
-            {detected.map((agent) => (
-              <button
-                key={agent.id}
-                type="button"
-                className="btn-quiet"
-                disabled={agent.status === "connected" || connectingId !== null}
-                onClick={() => onConnect(agent.id)}
-              >
-                {agent.name}
-                {" · "}
-                {agent.status === "connected" ? t("settings.agentConnected") : t("onboarding.connectAgent")}
-              </button>
-            ))}
-          </div>
-        )}
-        <pre className="mt-2 max-h-[120px] overflow-auto rounded-lg bg-canvas px-3 py-2 text-[11px] leading-5">
-          {snippet}
-        </pre>
-        <button type="button" className="btn-quiet mt-2" onClick={onCopy}>
-          {copied ? t("common.copied") : t("onboarding.copyMcp")}
-        </button>
-      </WalkCard>
-    </div>
-  );
-}
-
-function StepQuickStart({
-  folderPath,
-  onFolderPath,
-  onBrowse,
-  onImport,
-  onLaunch,
-  busy,
-  importReport,
-}: {
-  folderPath: string;
-  onFolderPath: (value: string) => void;
-  onBrowse: () => void;
-  onImport: () => void;
-  onLaunch: () => void;
-  busy: boolean;
-  importReport: FolderImportReport | null;
-}) {
-  const { t } = useI18n();
-  return (
-    <div className="flex flex-col gap-4">
-      <div>
-        <h2 className="text-[15px] font-semibold tracking-[-0.02em]">{t("onboarding.step3Title")}</h2>
-        <p className="mt-1 text-[13px] leading-5 text-muted">{t("onboarding.step3Hint")}</p>
-      </div>
-      <section className="rounded-xl border border-line bg-canvas px-4 py-3">
-        <h3 className="text-[13px] font-semibold">{t("onboarding.importTitle")}</h3>
-        <p className="mt-1 text-[12px] leading-5 text-muted">{t("onboarding.importBody")}</p>
-        <div className="mt-3 flex gap-2">
-          <input
-            aria-label={t("notes.folderPath")}
-            value={folderPath}
-            onChange={(event) => onFolderPath(event.target.value)}
-            placeholder="D:\Notes\ObsidianVault"
-            className="field"
-          />
-          <button type="button" className="btn-quiet shrink-0" onClick={onBrowse}>
-            {t("common.browse")}
-          </button>
-        </div>
-        <button
-          type="button"
-          className="btn-primary mt-3"
-          disabled={busy || !folderPath.trim()}
-          onClick={onImport}
-        >
-          {t("onboarding.importAction")}
-        </button>
-        {importReport && (
-          <p className="mt-2 text-[12px] text-muted">
-            {importReport.imported} / {importReport.skipped_unchanged} / {importReport.failed}
-          </p>
-        )}
-      </section>
-      <section className="rounded-xl border border-line bg-canvas px-4 py-3">
-        <h3 className="text-[13px] font-semibold">{t("onboarding.voiceTitle")}</h3>
-        <p className="mt-1 text-[12px] leading-5 text-muted">{t("onboarding.voiceBody")}</p>
-        <button type="button" className="btn-primary mt-3" disabled={busy} onClick={onLaunch}>
-          {t("onboarding.voiceAction")}
-        </button>
-      </section>
-    </div>
-  );
-}
-
-function WalkCard({
+function GuideFeatureCard({
+  icon,
   title,
   body,
-  children,
 }: {
+  icon: React.ReactNode;
   title: string;
   body: string;
-  children?: ReactNode;
 }) {
   return (
-    <article className="rounded-xl border border-line bg-canvas px-4 py-3">
-      <h3 className="text-[13px] font-semibold">{title}</h3>
-      <p className="mt-1 text-[12px] leading-5 text-muted">{body}</p>
-      {children}
-    </article>
-  );
-}
-
-function Segment({
-  pressed,
-  onClick,
-  children,
-}: {
-  pressed: boolean;
-  onClick: () => void;
-  children: string;
-}) {
-  return (
-    <button
-      type="button"
-      aria-pressed={pressed}
-      onClick={onClick}
-      className={`rounded-lg px-3 py-1.5 text-[12.5px] font-semibold ${
-        pressed ? "bg-accent text-white" : "bg-canvas text-muted"
-      }`}
-    >
-      {children}
-    </button>
+    <div className="rounded-xl border border-line bg-surface p-4">
+      <div className="mb-2.5 grid h-8 w-8 place-items-center rounded-lg bg-accent/10 text-accent">
+        {icon}
+      </div>
+      <h3 className="text-[13.5px] font-semibold tracking-[-0.015em]">{title}</h3>
+      <p className="mt-1.5 text-[12.5px] leading-[1.6] text-muted">{body}</p>
+    </div>
   );
 }

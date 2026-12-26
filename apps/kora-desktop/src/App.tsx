@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { defaultApiBaseUrl, errorMessage, KoraClient, resolveApiBaseUrl } from "./api/client";
+import { defaultApiBaseUrl, KoraClient, resolveApiBaseUrl } from "./api/client";
 import { getDesktopInfo } from "./api/desktop";
-import type { AsrHealth, DesktopInfo, HealthResponse, MemoryBriefing, SpaceSummary } from "./api/types";
+import type { AsrHealth, DesktopInfo, HealthResponse, SpaceSummary } from "./api/types";
 import { OnboardingModal } from "./components/OnboardingModal";
 import { Sidebar, type WorkspaceView } from "./components/Sidebar";
 import { SpotlightModal } from "./components/SpotlightModal";
-import { I18nProvider, isOnboardingDone, useI18n, type ThemeMode } from "./i18n";
+import { TitleBar } from "./components/TitleBar";
+import { friendlyError, I18nProvider, isOnboardingDone, useI18n, type ThemeMode } from "./i18n";
 import { GraphView } from "./views/GraphView";
-import { InboxView } from "./views/InboxView";
 import { MemoriesView } from "./views/MemoriesView";
 import { NotesView } from "./views/NotesView";
 import { SettingsView } from "./views/SettingsView";
@@ -55,11 +55,12 @@ function AppWorkspace({
   const client = useMemo(() => new KoraClient(baseUrl), [baseUrl]);
   const [view, setView] = useState<WorkspaceView>("notes");
   const [space, setSpace] = useState<string | null>(null);
+  const [activeDocId, setActiveDocId] = useState<string | null>(null);
   const [spotlightOpen, setSpotlightOpen] = useState(false);
   const [onboardingOpen, setOnboardingOpen] = useState(() => !isOnboardingDone());
+  const [openAddMemory, setOpenAddMemory] = useState(false);
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [desktopInfo, setDesktopInfo] = useState<DesktopInfo | null>(null);
-  const [briefing, setBriefing] = useState<MemoryBriefing | null>(null);
   const [spaces, setSpaces] = useState<SpaceSummary[]>([]);
   const [asr, setAsr] = useState<AsrHealth | null>(null);
   const [jumpNoteId, setJumpNoteId] = useState<string | null>(null);
@@ -120,19 +121,17 @@ function AppWorkspace({
         rememberHealth(nextHealth);
         setHealth(nextHealth);
         setError(null);
-        const [nextBriefing, nextSpaces, nextAsr] = await Promise.all([
-          client.getBriefing({ budget_tokens: 500 }).catch(() => null),
+        const [nextSpaces, nextAsr] = await Promise.all([
           client.listSpaces().catch(() => [] as SpaceSummary[]),
           client.getAsrHealth().catch(
             (): AsrHealth => ({
               reachable: false,
-              asr_server_url: "http://127.0.0.1:8000",
+              asr_server_url: "http://127.0.0.1:18000",
               upstream: null,
             }),
           ),
         ]);
         if (cancelled) return;
-        setBriefing(nextBriefing);
         setSpaces(nextSpaces.length > 0 ? nextSpaces : (nextHealth.spaces ?? []));
         setAsr(nextAsr);
       } catch (caught: unknown) {
@@ -145,9 +144,7 @@ function AppWorkspace({
           return;
         }
         setError(
-          hasConnected.current
-            ? errorMessage(caught) || t("app.vaultUnreachable")
-            : t("app.vaultUnreachable"),
+          hasConnected.current ? friendlyError(caught, t) : t("app.vaultUnreachable"),
         );
         if (!hasConnected.current) setHealth(null);
       }
@@ -173,7 +170,7 @@ function AppWorkspace({
           }
         })
         .catch(() => {
-          // Keep the last successful snapshot while the poll misses.
+          // Ignore transient poll errors.
         });
     }, INDEXING_POLL_MS);
     return () => window.clearInterval(timer);
@@ -209,77 +206,58 @@ function AppWorkspace({
     };
   }, [client, rememberHealth, revision]);
 
-  const healthReady = health !== null;
-  useEffect(() => {
-    if (!healthReady) return;
-    let cancelled = false;
-    let inFlight = false;
-    let queued = false;
-
-    const syncIfChanged = async () => {
-      if (cancelled) return;
-      if (inFlight) {
-        queued = true;
-        return;
-      }
-      inFlight = true;
-      try {
-        const nextHealth = await client.getHealth();
-        if (cancelled) return;
-        if (vaultNeedsRefresh(nextHealth, lastFingerprintRef.current, lastCountsRef.current)) {
-          rememberHealth(nextHealth);
-          setHealth(nextHealth);
+  const checkLiveSync = useCallback(() => {
+    if (!hasConnected.current) return;
+    if (typeof document !== "undefined" && document.hidden) return;
+    void client
+      .getHealth()
+      .then((next) => {
+        const changed = hasExternalStateChange(
+          lastFingerprintRef.current,
+          lastCountsRef.current,
+          next,
+        );
+        rememberHealth(next);
+        setHealth(next);
+        if (next.spaces && next.spaces.length > 0) {
+          setSpaces(next.spaces);
+        }
+        if (changed) {
           refresh();
         }
-      } catch {
-        // Keep the last successful snapshot while a quiet poll misses.
-      } finally {
-        inFlight = false;
-        if (queued && !cancelled) {
-          queued = false;
-          void syncIfChanged();
-        }
-      }
-    };
+      })
+      .catch(() => {
+        // Ignore transient sync misses.
+      });
+  }, [client, refresh, rememberHealth]);
 
-    const onFocus = () => {
-      void syncIfChanged();
-    };
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      checkLiveSync();
+    }, HEALTH_SYNC_MS);
+    const onFocus = () => checkLiveSync();
     const onVisibility = () => {
-      if (document.visibilityState === "visible") void syncIfChanged();
+      if (!document.hidden) checkLiveSync();
     };
-
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onVisibility);
-    const timer = window.setInterval(() => {
-      if (document.visibilityState !== "visible") return;
-      void syncIfChanged();
-    }, HEALTH_SYNC_MS);
-
     return () => {
-      cancelled = true;
+      window.clearInterval(timer);
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onVisibility);
-      window.clearInterval(timer);
     };
-  }, [client, healthReady, rememberHealth, refresh]);
+  }, [checkLiveSync]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
         setSpotlightOpen((open) => !open);
-      } else if (event.key === "Escape") {
-        setSpotlightOpen(false);
       }
     };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
   }, []);
-
-  function toggleTheme() {
-    onThemeChange(theme === "dark" ? "light" : "dark");
-  }
 
   function openNote(id: string) {
     setJumpNoteId(id);
@@ -293,115 +271,151 @@ function AppWorkspace({
     setSpotlightOpen(false);
   }
 
-  const inboxCount = briefing?.inbox_pending ?? health?.inbox_count ?? 0;
+  async function handleQuickAction(action: "new-note" | "new-memory" | "voice" | "guide") {
+    setSpotlightOpen(false);
+    if (action === "voice") {
+      setView("voice");
+      return;
+    }
+    if (action === "guide") {
+      setOnboardingOpen(true);
+      return;
+    }
+    if (action === "new-memory") {
+      setOpenAddMemory(true);
+      setView("memories");
+      return;
+    }
+    try {
+      const created = await client.createNote({
+        title: t("notes.untitled"),
+        body: "",
+        space: space ?? "general",
+        tags: [],
+        source: "human",
+      });
+      setJumpNoteId(created.meta.id);
+      setView("notes");
+      refresh();
+    } catch (caught) {
+      setError(friendlyError(caught, t));
+    }
+  }
+
+  const inboxCount = health?.inbox_count ?? 0;
 
   return (
-    <div data-testid="workspace" className="flex h-screen overflow-hidden bg-canvas text-ink">
-      <Sidebar
-        view={view}
-        onViewChange={(next) => {
-          setView(next);
-          setSpotlightOpen(false);
-        }}
-        onOpenSpotlight={() => setSpotlightOpen(true)}
-        spaces={spaces}
-        space={space}
-        onSpaceChange={setSpace}
-        noteCount={health?.note_count ?? 0}
-        inboxCount={inboxCount}
-        memoryCount={health?.active_memory_count ?? 0}
-        asrReachable={asr ? asr.reachable : null}
-        vaultPath={health ? `${health.kora_home} · v${desktopInfo?.version ?? health.version}` : ""}
-        theme={theme}
-        onToggleTheme={toggleTheme}
-      />
-      <main className="flex min-h-0 min-w-0 flex-1 flex-col">
-        {!health && !error && (
-          <p
-            data-testid="startup-banner"
-            role="status"
-            className="border-b border-line px-5 py-2 text-[12px] text-muted"
-          >
-            {t("app.startingVault")}
-          </p>
-        )}
-        {error && !health && (
-          <p role="alert" className="border-b border-line px-5 py-2 text-[12px] text-amber">
-            {error}
-          </p>
-        )}
-        {health?.indexing?.active && (
-          <p
-            data-testid="indexing-banner"
-            role="status"
-            className="border-b border-line px-5 py-1 text-[11px] text-muted"
-          >
-            {t("app.indexingProgress", {
-              completed: health.indexing.completed,
-              total: health.indexing.total,
-            })}
-          </p>
-        )}
-        <div className="min-h-0 flex-1">
-          {view === "notes" && (
-            <NotesView
-              client={client}
-              space={space}
-              spaces={spaces}
-              revision={revision}
-              jumpNoteId={jumpNoteId}
-              onChanged={refresh}
-            />
+    <div className="flex h-screen w-screen flex-col overflow-hidden bg-canvas text-ink">
+      <TitleBar />
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        <Sidebar
+          view={view}
+          onViewChange={setView}
+          onOpenSpotlight={() => setSpotlightOpen(true)}
+          onOpenGuide={() => setOnboardingOpen(true)}
+          spaces={spaces}
+          space={space}
+          onSpaceChange={setSpace}
+          noteCount={health?.note_count ?? 0}
+          inboxCount={inboxCount}
+          memoryCount={health?.active_memory_count ?? 0}
+          asrReachable={asr ? asr.reachable : null}
+          theme={theme}
+          onToggleTheme={() => onThemeChange(theme === "dark" ? "light" : "dark")}
+        />
+        <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
+          {!health && !error && (
+            <div
+              role="status"
+              data-testid="startup-banner"
+              className="flex items-center gap-2 border-b border-line bg-surface px-6 py-2 text-[12px] text-muted"
+            >
+              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-accent" aria-hidden />
+              <span>{t("app.startingVault")}</span>
+            </div>
           )}
-          {view === "inbox" && (
-            <InboxView client={client} space={space} revision={revision} onOpenNote={openNote} onChanged={refresh} />
+          {health?.indexing?.active && (
+            <div
+              role="status"
+              data-testid="indexing-banner"
+              className="flex items-center gap-2 border-b border-line bg-surface px-6 py-2 text-[12px] text-muted"
+            >
+              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-accent" aria-hidden />
+              <span>
+                {t("app.indexingProgress", {
+                  completed: health.indexing.completed,
+                  total: health.indexing.total,
+                })}
+              </span>
+            </div>
           )}
-          {view === "memories" && (
-            <MemoriesView
-              client={client}
-              space={space}
-              spaces={spaces}
-              revision={revision}
-              focusMemoryId={focusMemoryId}
-              onSpaceChange={setSpace}
-              onChanged={refresh}
-            />
+          {error && (
+            <div
+              role="alert"
+              className="border-b border-line bg-amber/10 px-6 py-2 text-[12.5px] text-amber"
+            >
+              {error}
+            </div>
           )}
-          {view === "graph" && (
-            <GraphView
-              client={client}
-              space={space}
-              spaces={spaces}
-              revision={revision}
-              onSpaceChange={setSpace}
-              onOpenNote={openNote}
-              onOpenMemory={openMemory}
-            />
-          )}
-          {view === "voice" && (
-            <VoiceView
-              client={client}
-              space={space}
-              spaces={spaces}
-              onOpenNote={openNote}
-              onChanged={refresh}
-              onOpenSettings={() => setView("settings")}
-            />
-          )}
-          {view === "settings" && (
-            <SettingsView
-              client={client}
-              health={health}
-              desktopInfo={desktopInfo}
-              theme={theme}
-              onThemeChange={onThemeChange}
-              onReopenOnboarding={() => setOnboardingOpen(true)}
-              onChanged={refresh}
-              onAsrUpdated={refresh}
-            />
-          )}
-        </div>
-      </main>
+          <div className="min-h-0 flex-1 overflow-hidden">
+            {view === "notes" && (
+              <NotesView
+                client={client}
+                space={space}
+                spaces={spaces}
+                revision={revision}
+                jumpNoteId={jumpNoteId}
+                onActiveDocChange={setActiveDocId}
+                onChanged={refresh}
+              />
+            )}
+            {view === "memories" && (
+              <MemoriesView
+                client={client}
+                space={space}
+                revision={revision}
+                focusMemoryId={focusMemoryId}
+                initialOpenAdd={openAddMemory}
+                onConsumeOpenAdd={() => setOpenAddMemory(false)}
+                onOpenNote={openNote}
+                onChanged={refresh}
+              />
+            )}
+            {view === "graph" && (
+              <GraphView
+                client={client}
+                space={space}
+                revision={revision}
+                onOpenNote={openNote}
+                onOpenMemory={openMemory}
+              />
+            )}
+            {view === "voice" && (
+              <VoiceView
+                client={client}
+                space={space}
+                activeDocId={activeDocId}
+                spaces={spaces}
+                onOpenNote={openNote}
+                onChanged={refresh}
+                onOpenSettings={() => setView("settings")}
+              />
+            )}
+            {view === "settings" && (
+              <SettingsView
+                client={client}
+                health={health}
+                desktopInfo={desktopInfo}
+                theme={theme}
+                onThemeChange={onThemeChange}
+                onReopenOnboarding={() => setOnboardingOpen(true)}
+                onChanged={refresh}
+                onAsrUpdated={refresh}
+              />
+            )}
+          </div>
+        </main>
+      </div>
       {spotlightOpen && (
         <SpotlightModal
           client={client}
@@ -409,14 +423,13 @@ function AppWorkspace({
           onClose={() => setSpotlightOpen(false)}
           onOpenNote={openNote}
           onOpenMemory={openMemory}
+          onQuickAction={(action) => void handleQuickAction(action)}
         />
       )}
       {onboardingOpen && (
         <OnboardingModal
           client={client}
           desktopInfo={desktopInfo}
-          theme={theme}
-          onThemeChange={onThemeChange}
           onChanged={refresh}
           onClose={() => setOnboardingOpen(false)}
         />
@@ -425,35 +438,41 @@ function AppWorkspace({
   );
 }
 
-function loadTheme(): ThemeMode {
-  try {
-    return localStorage.getItem(THEME_KEY) === "dark" ? "dark" : "light";
-  } catch {
-    return "light";
-  }
-}
-
-function applyTheme(theme: ThemeMode) {
-  document.documentElement.classList.toggle("dark", theme === "dark");
-  document.documentElement.style.colorScheme = theme;
-}
-
 interface HealthCounts {
   note_count: number;
   inbox_count: number;
   active_memory_count: number;
 }
 
-function vaultNeedsRefresh(
+function hasExternalStateChange(
+  previousFingerprint: string | null,
+  previousCounts: HealthCounts | null,
   next: HealthResponse,
-  fingerprint: string | null,
-  counts: HealthCounts | null,
 ): boolean {
-  if ((next.state_fingerprint ?? null) !== fingerprint) return true;
-  if (!counts) return false;
+  if (next.state_fingerprint) {
+    return previousFingerprint !== null && previousFingerprint !== next.state_fingerprint;
+  }
+  if (!previousCounts) return false;
   return (
-    next.note_count !== counts.note_count ||
-    next.inbox_count !== counts.inbox_count ||
-    next.active_memory_count !== counts.active_memory_count
+    previousCounts.note_count !== next.note_count ||
+    previousCounts.inbox_count !== next.inbox_count ||
+    previousCounts.active_memory_count !== next.active_memory_count
   );
+}
+
+function loadTheme(): ThemeMode {
+  try {
+    const saved = localStorage.getItem(THEME_KEY);
+    if (saved === "light" || saved === "dark") return saved;
+  } catch {
+    // Fall back to system preference.
+  }
+  if (typeof window !== "undefined" && window.matchMedia?.("(prefers-color-scheme: dark)").matches) {
+    return "dark";
+  }
+  return "light";
+}
+
+function applyTheme(theme: ThemeMode) {
+  document.documentElement.classList.toggle("dark", theme === "dark");
 }

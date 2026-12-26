@@ -1,6 +1,6 @@
 export const PCM_SAMPLE_RATE = 16000;
 
-export const DEFAULT_ASR_WS_URL = "ws://127.0.0.1:8000/v1/audio/stream";
+export const DEFAULT_ASR_WS_URL = "ws://127.0.0.1:18000/v1/audio/stream";
 
 export type AsrLivePhase = "idle" | "connecting" | "ready" | "partial" | "final" | "error";
 
@@ -30,6 +30,7 @@ export interface AsrWsQuery {
   language?: string;
   step_sec?: number;
   prompt?: string;
+  hotwords?: string;
   speaker_profile?: string;
   denoise?: string;
 }
@@ -133,6 +134,7 @@ export function buildAsrWsUrl(baseUrl: string, query: AsrWsQuery = {}): string {
   push("language", query.language);
   if (query.step_sec !== undefined) push("step_sec", query.step_sec);
   push("prompt", query.prompt);
+  push("hotwords", query.hotwords);
   push("speaker_profile", query.speaker_profile);
   if (query.denoise && query.denoise !== "none") push("denoise", query.denoise);
   if (params.length === 0) return baseUrl;

@@ -106,11 +106,17 @@ describe("ASR websocket URL", () => {
   });
 
   it("falls back to the local whisper-cs-asr stream when health omits asr_ws_url", () => {
-    expect(resolveAsrWsUrl(undefined)).toBe("ws://127.0.0.1:8000/v1/audio/stream");
-    expect(resolveAsrWsUrl({ asr_ws_url: "  " })).toBe("ws://127.0.0.1:8000/v1/audio/stream");
+    expect(resolveAsrWsUrl(undefined)).toBe("ws://127.0.0.1:18000/v1/audio/stream");
+    expect(resolveAsrWsUrl({ asr_ws_url: "  " })).toBe("ws://127.0.0.1:18000/v1/audio/stream");
     expect(resolveAsrWsUrl({ asr_ws_url: "ws://127.0.0.1:8000/v1/audio/stream" })).toBe(
       "ws://127.0.0.1:8000/v1/audio/stream",
     );
+    expect(
+      buildAsrWsUrl("ws://127.0.0.1:18000/v1/audio/stream", {
+        language: "zh",
+        hotwords: "MAPPO Multi-UAV",
+      }),
+    ).toContain("hotwords=MAPPO%20Multi-UAV");
   });
 });
 

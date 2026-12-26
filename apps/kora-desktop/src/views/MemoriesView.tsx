@@ -1,65 +1,96 @@
-import { ChevronDown, Copy, Pin, PinOff, RefreshCw, Trash2 } from "lucide-react";
+import {
+  Check,
+  Copy,
+  Eye,
+  History,
+  Pencil,
+  Pin,
+  PinOff,
+  Plus,
+  RefreshCw,
+  Sparkles,
+  Trash2,
+  X,
+} from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
-import { copyToClipboard, errorMessage, type KoraClient } from "../api/client";
-import type { MemoryBriefing, MemoryKind, MemoryRecord, SpaceSummary } from "../api/types";
-import { SpaceFilterBar } from "../components/Sidebar";
-import { useI18n } from "../i18n";
+import { copyToClipboard, type KoraClient } from "../api/client";
+import type { InboxItem, MemoryBriefing, MemoryKind, MemoryRecord } from "../api/types";
+import {
+  formatMemoryKind,
+  formatMemorySource,
+  formatSpaceName,
+  friendlyError,
+  useI18n,
+} from "../i18n";
 
 const KINDS: MemoryKind[] = ["profile", "preference", "principle", "conclusion", "fact"];
 
 interface MemoriesViewProps {
   client: KoraClient;
   space: string | null;
-  spaces: SpaceSummary[];
   revision: number;
   focusMemoryId: string | null;
-  onSpaceChange: (space: string | null) => void;
+  initialOpenAdd?: boolean;
+  onConsumeOpenAdd?: () => void;
+  onOpenNote: (id: string) => void;
   onChanged: () => void;
 }
 
 export function MemoriesView({
   client,
   space,
-  spaces,
   revision,
   focusMemoryId,
-  onSpaceChange,
+  initialOpenAdd,
+  onConsumeOpenAdd,
+  onOpenNote,
   onChanged,
 }: MemoriesViewProps) {
   const { t } = useI18n();
-  const [briefing, setBriefing] = useState<MemoryBriefing | null>(null);
-  const [briefingOpen, setBriefingOpen] = useState(true);
+  const [inbox, setInbox] = useState<InboxItem[]>([]);
   const [memories, setMemories] = useState<MemoryRecord[]>([]);
+  const [briefing, setBriefing] = useState<MemoryBriefing | null>(null);
+  const [previewOpen, setPreviewOpen] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
   const [adding, setAdding] = useState(false);
   const [draftText, setDraftText] = useState("");
-  const [draftKind, setDraftKind] = useState<MemoryKind>("principle");
+  const [draftKind, setDraftKind] = useState<MemoryKind>("preference");
+  const [draftPinned, setDraftPinned] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
+    if (initialOpenAdd) {
+      setAdding(true);
+      onConsumeOpenAdd?.();
+    }
+  }, [initialOpenAdd, onConsumeOpenAdd]);
+
+  useEffect(() => {
     let cancelled = false;
     Promise.all([
-      client.getBriefing({ budget_tokens: 500, space: space ?? undefined }),
+      client.listInbox(space ?? undefined).catch(() => [] as InboxItem[]),
       client.listMemories({
         space: space ?? undefined,
         includeSuperseded: showHistory,
         limit: 200,
       }),
+      client.getBriefing({ budget_tokens: 500, space: space ?? undefined }).catch(() => null),
     ])
-      .then(([nextBriefing, nextMemories]) => {
+      .then(([nextInbox, nextMemories, nextBriefing]) => {
         if (cancelled) return;
-        setBriefing(nextBriefing);
+        setInbox(nextInbox);
         setMemories(nextMemories);
+        setBriefing(nextBriefing);
         setError(null);
       })
       .catch((caught: unknown) => {
-        if (!cancelled) setError(errorMessage(caught));
+        if (!cancelled) setError(friendlyError(caught, t));
       });
     return () => {
       cancelled = true;
     };
-  }, [client, revision, showHistory, space]);
+  }, [client, revision, showHistory, space, t]);
 
   useEffect(() => {
     if (!focusMemoryId) return;
@@ -77,7 +108,7 @@ export function MemoriesView({
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1400);
     } catch (caught) {
-      setError(errorMessage(caught));
+      setError(friendlyError(caught, t));
     }
   }
 
@@ -90,71 +121,67 @@ export function MemoriesView({
         kind: draftKind,
         space: space ?? "general",
         source_agent: "human",
-        pinned: draftKind === "profile" || draftKind === "preference",
+        pinned: draftPinned || draftKind === "profile",
       });
       setDraftText("");
+      setDraftPinned(false);
       setAdding(false);
       onChanged();
     } catch (caught) {
-      setError(errorMessage(caught));
+      setError(friendlyError(caught, t));
     }
   }
 
   return (
-    <div className="h-full overflow-y-auto px-8 py-7">
-      <div className="mx-auto flex max-w-3xl flex-col gap-5">
-        <header className="flex flex-wrap items-end justify-between gap-3">
-          <div>
-            <h1 className="text-[26px] font-semibold tracking-[-0.03em]">{t("memories.title")}</h1>
-            <p className="mt-1 text-[13px] text-muted">{t("memories.subtitle")}</p>
+    <div className="h-full overflow-y-auto bg-canvas px-8 py-7">
+      <div className="mx-auto flex max-w-[740px] flex-col gap-6">
+        <header className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-baseline gap-2.5">
+            <h1 className="text-[23px] font-semibold tracking-[-0.03em]">{t("memories.title")}</h1>
+            {space && (
+              <span className="text-[13px] font-medium text-muted">
+                · {formatSpaceName(space, t)}
+              </span>
+            )}
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <button type="button" className="btn-quiet" onClick={onChanged}>
-              <RefreshCw size={13} strokeWidth={1.5} aria-hidden />
-              {t("common.refresh")}
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              className="btn-quiet"
+              onClick={() => setPreviewOpen(true)}
+            >
+              <Eye size={13.5} strokeWidth={1.65} aria-hidden />
+              {t("memories.previewAi")}
             </button>
-            <button type="button" className="btn-primary" onClick={() => setAdding((open) => !open)}>
+            <button
+              type="button"
+              aria-pressed={showHistory}
+              className={`btn-quiet ${showHistory ? "border-accent/40 text-accent" : ""}`}
+              onClick={() => setShowHistory((open) => !open)}
+            >
+              <History size={13.5} strokeWidth={1.65} aria-hidden />
+              {t("memories.showHistory")}
+            </button>
+            <button
+              type="button"
+              className="btn-primary"
+              onClick={() => setAdding((open) => !open)}
+            >
+              <Plus size={14} strokeWidth={2} aria-hidden />
               {t("memories.addMemory")}
             </button>
           </div>
         </header>
-        <SpaceFilterBar spaces={spaces} space={space} onSpaceChange={onSpaceChange} />
-        <label className="inline-flex items-center gap-2 text-[13px] text-muted">
-          <input type="checkbox" checked={showHistory} onChange={(event) => setShowHistory(event.target.checked)} />
-          {t("memories.showHistory")}
-        </label>
+
         {error && (
-          <p role="alert" className="text-[13px] text-amber">
+          <p role="alert" className="rounded-xl bg-amber/10 px-3.5 py-2.5 text-[13px] text-amber">
             {error}
           </p>
         )}
-        <section className="card overflow-hidden">
-          <button
-            type="button"
-            className="flex w-full items-center gap-2 px-4 py-3 text-left"
-            aria-expanded={briefingOpen}
-            onClick={() => setBriefingOpen((open) => !open)}
-          >
-            <ChevronDown size={15} strokeWidth={1.5} className={briefingOpen ? "" : "-rotate-90"} aria-hidden />
-            <span className="font-medium">{t("memories.briefing")}</span>
-            <span className="text-[12px] text-muted">{t("memories.under500")}</span>
-            {briefing && <span className="pill ml-auto">{t("memories.tokens", { count: briefing.token_estimate })}</span>}
-          </button>
-          {briefingOpen && briefing && (
-            <div className="border-t border-line px-4 py-3">
-              <div className="mb-2 flex justify-end">
-                <button type="button" className="btn-quiet" onClick={() => void copyBriefing()}>
-                  <Copy size={13} strokeWidth={1.5} aria-hidden />
-                  {copied ? t("common.copied") : t("common.copy")}
-                </button>
-              </div>
-              <pre className="whitespace-pre-wrap font-sans text-[13px] leading-6 text-ink">{briefing.markdown}</pre>
-            </div>
-          )}
-        </section>
+
         {adding && (
           <form
-            className="card flex flex-col gap-2 p-4"
+            className="card flex flex-col gap-3 p-4"
             onSubmit={(event) => {
               event.preventDefault();
               void addMemory();
@@ -163,58 +190,370 @@ export function MemoriesView({
             <textarea
               aria-label={t("memories.newMemory")}
               value={draftText}
+              autoFocus
               onChange={(event) => setDraftText(event.target.value)}
               placeholder={t("memories.newMemoryPlaceholder")}
-              className="field min-h-[72px]"
+              className="field min-h-[78px] resize-y leading-6"
             />
-            <div className="flex gap-2">
+            <div className="flex flex-wrap items-center gap-2.5">
               <select
                 aria-label={t("memories.memoryKind")}
                 value={draftKind}
                 onChange={(event) => setDraftKind(event.target.value as MemoryKind)}
-                className="field max-w-[180px]"
+                className="field w-auto min-w-[132px]"
               >
                 {KINDS.map((kind) => (
                   <option key={kind} value={kind}>
-                    {kind}
+                    {formatMemoryKind(kind, t)}
                   </option>
                 ))}
               </select>
-              <button type="submit" className="btn-primary">
-                {t("memories.addMemorySubmit")}
-              </button>
+              <label className="inline-flex items-center gap-1.5 text-[12.5px] text-muted">
+                <input
+                  type="checkbox"
+                  checked={draftPinned}
+                  onChange={(event) => setDraftPinned(event.target.checked)}
+                />
+                {t("memories.pinnedLabel")}
+              </label>
+              <div className="ml-auto flex gap-2">
+                <button type="button" className="btn-quiet" onClick={() => setAdding(false)}>
+                  {t("common.cancel")}
+                </button>
+                <button type="submit" className="btn-primary" disabled={!draftText.trim()}>
+                  {t("memories.addMemorySubmit")}
+                </button>
+              </div>
             </div>
           </form>
         )}
+
+        {inbox.length > 0 && (
+          <section
+            data-testid="pending-review-section"
+            className="rounded-2xl border border-accent/20 bg-accent/[0.045] p-4"
+          >
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Sparkles size={15} strokeWidth={1.7} className="text-accent" aria-hidden />
+                <h2 className="text-[14px] font-semibold tracking-[-0.015em]">
+                  {t("memories.pendingTitle")}
+                </h2>
+              </div>
+              <span className="pill text-accent">
+                {t("memories.pendingCount", { count: inbox.length })}
+              </span>
+            </div>
+            <div className="flex flex-col gap-3">
+              {inbox.map((item) => (
+                <PendingCard
+                  key={item.memory.id}
+                  client={client}
+                  item={item}
+                  onOpenNote={onOpenNote}
+                  onChanged={onChanged}
+                  onError={setError}
+                />
+              ))}
+            </div>
+          </section>
+        )}
+
         <MemorySection title={t("memories.pinnedSection")} empty={t("memories.pinnedEmpty")}>
           {pinned.map((memory) => (
-            <MemoryCard key={memory.id} client={client} memory={memory} highlight={memory.id === focusMemoryId} onChanged={onChanged} onError={setError} />
+            <MemoryCard
+              key={memory.id}
+              client={client}
+              memory={memory}
+              highlight={memory.id === focusMemoryId}
+              onChanged={onChanged}
+              onError={setError}
+            />
           ))}
         </MemorySection>
+
         <MemorySection title={t("memories.activeSection")} empty={t("memories.activeEmpty")}>
           {active.map((memory) => (
-            <MemoryCard key={memory.id} client={client} memory={memory} highlight={memory.id === focusMemoryId} onChanged={onChanged} onError={setError} />
+            <MemoryCard
+              key={memory.id}
+              client={client}
+              memory={memory}
+              highlight={memory.id === focusMemoryId}
+              onChanged={onChanged}
+              onError={setError}
+            />
           ))}
         </MemorySection>
+
         {showHistory && (
           <MemorySection title={t("memories.historySection")} empty={t("memories.historyEmpty")}>
             {superseded.map((memory) => (
-              <MemoryCard key={memory.id} client={client} memory={memory} highlight={memory.id === focusMemoryId} onChanged={onChanged} onError={setError} />
+              <MemoryCard
+                key={memory.id}
+                client={client}
+                memory={memory}
+                highlight={memory.id === focusMemoryId}
+                onChanged={onChanged}
+                onError={setError}
+              />
             ))}
           </MemorySection>
         )}
       </div>
+
+      {previewOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[rgba(0,0,0,0.3)] px-4 backdrop-blur-[6px]"
+          onMouseDown={() => setPreviewOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={t("memories.previewAiTitle")}
+            className="w-full max-w-[560px] overflow-hidden rounded-2xl border border-line bg-card shadow-[0_24px_70px_rgba(0,0,0,0.22)]"
+            onMouseDown={(event) => event.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-line px-5 py-4">
+              <div>
+                <h2 className="text-[15.5px] font-semibold tracking-[-0.02em]">
+                  {t("memories.previewAiTitle")}
+                </h2>
+                <p className="mt-0.5 text-[12.5px] text-muted">{t("memories.previewAiHint")}</p>
+              </div>
+              <button
+                type="button"
+                aria-label={t("common.close")}
+                className="btn-icon"
+                onClick={() => setPreviewOpen(false)}
+              >
+                <X size={15} strokeWidth={1.7} aria-hidden />
+              </button>
+            </div>
+            <div className="max-h-[380px] overflow-y-auto px-5 py-4">
+              {briefing?.markdown?.trim() ? (
+                <pre className="whitespace-pre-wrap font-sans text-[13.5px] leading-6 text-ink">
+                  {briefing.markdown}
+                </pre>
+              ) : (
+                <p className="py-6 text-center text-[13px] text-muted">
+                  {t("memories.previewAiEmpty")}
+                </p>
+              )}
+            </div>
+            <div className="flex items-center justify-end gap-2 border-t border-line bg-surface px-5 py-3">
+              {briefing?.markdown?.trim() && (
+                <button type="button" className="btn-quiet" onClick={() => void copyBriefing()}>
+                  <Copy size={13} strokeWidth={1.65} aria-hidden />
+                  {copied ? t("common.copied") : t("common.copy")}
+                </button>
+              )}
+              <button type="button" className="btn-primary" onClick={() => setPreviewOpen(false)}>
+                {t("common.done")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
 
-function MemorySection({ title, empty, children }: { title: string; empty: string; children: ReactNode }) {
+function PendingCard({
+  client,
+  item,
+  onOpenNote,
+  onChanged,
+  onError,
+}: {
+  client: KoraClient;
+  item: InboxItem;
+  onOpenNote: (id: string) => void;
+  onChanged: () => void;
+  onError: (message: string | null) => void;
+}) {
+  const { t } = useI18n();
+  const [text, setText] = useState(item.memory.text);
+  const [pinned, setPinned] = useState(item.memory.pinned);
+  const [selectedId, setSelectedId] = useState(item.conflict_candidates[0]?.memory.id ?? "");
+  const [pending, setPending] = useState(false);
+
+  useEffect(() => {
+    setText(item.memory.text);
+    setPinned(item.memory.pinned);
+    setSelectedId(item.conflict_candidates[0]?.memory.id ?? "");
+  }, [item]);
+
+  async function approve(supersedesId?: string) {
+    if (!text.trim() || pending) return;
+    setPending(true);
+    try {
+      await client.approveInbox(item.memory.id, {
+        text: text.trim(),
+        space: item.memory.space,
+        kind: item.memory.kind,
+        pinned,
+        ...(supersedesId ? { supersedes_id: supersedesId } : {}),
+      });
+      onError(null);
+      onChanged();
+    } catch (caught) {
+      onError(friendlyError(caught, t));
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function reject() {
+    if (pending) return;
+    setPending(true);
+    try {
+      await client.rejectInbox(item.memory.id);
+      onError(null);
+      onChanged();
+    } catch (caught) {
+      onError(friendlyError(caught, t));
+    } finally {
+      setPending(false);
+    }
+  }
+
+  const sources = item.source_docs && item.source_docs.length > 0
+    ? item.source_docs
+    : item.memory.source_doc_ids.map((id) => ({ id, title: id, space: item.memory.space }));
+
+  return (
+    <article className="card p-4">
+      <div className="mb-2 flex flex-wrap items-center gap-2 text-[12px] text-muted">
+        <span className="font-medium text-ink">{formatMemoryKind(item.memory.kind, t)}</span>
+        <span>·</span>
+        <span>{formatSpaceName(item.memory.space, t)}</span>
+        <span>·</span>
+        <span>{formatMemorySource(item.memory.source_agent, t)}</span>
+      </div>
+
+      <textarea
+        aria-label={t("memories.newMemory")}
+        value={text}
+        onChange={(event) => setText(event.target.value)}
+        className="field min-h-[70px] resize-y text-[14px] leading-6"
+      />
+
+      {sources.length > 0 && (
+        <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[12px] text-muted">
+          <span>{t("memories.pendingSource")}</span>
+          {sources.map((src) => (
+            <button
+              key={src.id}
+              type="button"
+              className="wikilink"
+              onClick={() => onOpenNote(src.id)}
+            >
+              {src.title}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {item.conflict_candidates.length > 0 && (
+        <div className="mt-3 rounded-xl border border-line bg-surface p-3">
+          <div className="mb-2 text-[12px] font-medium text-muted">
+            {t("memories.conflictHeading")}
+          </div>
+          <div className="flex flex-col gap-2">
+            {item.conflict_candidates.map((candidate) => (
+              <label
+                key={candidate.memory.id}
+                className="flex cursor-pointer items-start gap-2.5 rounded-lg p-1.5 text-[13px] hover:bg-card"
+              >
+                <input
+                  type="radio"
+                  name={`conflict-${item.memory.id}`}
+                  checked={selectedId === candidate.memory.id}
+                  onChange={() => setSelectedId(candidate.memory.id)}
+                  className="mt-1"
+                />
+                <span className="min-w-0 flex-1 space-y-1">
+                  <span className="block text-muted line-through">
+                    {candidate.memory.text}
+                  </span>
+                </span>
+              </label>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <div className="mt-3.5 flex flex-wrap items-center gap-2">
+        <label className="mr-auto inline-flex items-center gap-1.5 text-[12.5px] text-muted">
+          <input
+            type="checkbox"
+            checked={pinned}
+            onChange={(event) => setPinned(event.target.checked)}
+          />
+          {t("memories.pinnedLabel")}
+        </label>
+        <button type="button" className="btn-quiet" disabled={pending} onClick={() => void reject()}>
+          {t("memories.reject")}
+        </button>
+        {item.conflict_candidates.length > 0 ? (
+          <>
+            <button
+              type="button"
+              className="btn-quiet"
+              disabled={pending}
+              onClick={() => void approve()}
+            >
+              {t("memories.approveNew")}
+            </button>
+            <button
+              type="button"
+              className="btn-primary"
+              disabled={pending || !selectedId}
+              onClick={() => void approve(selectedId)}
+            >
+              <Check size={13.5} strokeWidth={2} aria-hidden />
+              {t("memories.approveSupersede")}
+            </button>
+          </>
+        ) : (
+          <button
+            type="button"
+            className="btn-primary"
+            disabled={pending || !text.trim()}
+            onClick={() => void approve()}
+          >
+            <Check size={13.5} strokeWidth={2} aria-hidden />
+            {t("memories.approveNew")}
+          </button>
+        )}
+      </div>
+    </article>
+  );
+}
+
+function MemorySection({
+  title,
+  empty,
+  children,
+}: {
+  title: string;
+  empty: string;
+  children: ReactNode;
+}) {
   const list = Array.isArray(children) ? children : [children];
   const present = list.some(Boolean);
   return (
     <section>
-      <h2 className="mb-2 text-[13px] font-semibold uppercase tracking-[0.06em] text-muted">{title}</h2>
-      <div className="flex flex-col gap-2">{present ? children : <p className="text-[13px] text-muted">{empty}</p>}</div>
+      <h2 className="mb-2.5 text-[12px] font-semibold tracking-[0.02em] text-subtle">{title}</h2>
+      <div className="flex flex-col gap-2.5">
+        {present ? (
+          children
+        ) : (
+          <p className="rounded-xl border border-dashed border-line px-4 py-5 text-[13px] text-muted">
+            {empty}
+          </p>
+        )}
+      </div>
     </section>
   );
 }
@@ -233,18 +572,37 @@ function MemoryCard({
   onError: (message: string | null) => void;
 }) {
   const { t } = useI18n();
-  const [supersedeText, setSupersedeText] = useState("");
+  const [editing, setEditing] = useState(false);
+  const [editText, setEditText] = useState(memory.text);
+  const [editKind, setEditKind] = useState<MemoryKind>(memory.kind);
   const [openSupersede, setOpenSupersede] = useState(false);
+  const [supersedeText, setSupersedeText] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
   const superseded = memory.status === "superseded";
-  const strength = Math.max(0, Math.min(1, memory.effective_strength));
+
+  useEffect(() => {
+    setEditText(memory.text);
+    setEditKind(memory.kind);
+  }, [memory.kind, memory.text]);
 
   async function togglePin() {
     try {
       await client.setPin(memory.id, !memory.pinned);
       onChanged();
     } catch (caught) {
-      onError(errorMessage(caught));
+      onError(friendlyError(caught, t));
+    }
+  }
+
+  async function saveEdit() {
+    const next = editText.trim();
+    if (!next) return;
+    try {
+      await client.updateMemory(memory.id, { text: next, kind: editKind });
+      setEditing(false);
+      onChanged();
+    } catch (caught) {
+      onError(friendlyError(caught, t));
     }
   }
 
@@ -263,7 +621,7 @@ function MemoryCard({
       setOpenSupersede(false);
       onChanged();
     } catch (caught) {
-      onError(errorMessage(caught));
+      onError(friendlyError(caught, t));
     }
   }
 
@@ -276,75 +634,179 @@ function MemoryCard({
       await client.deleteMemory(memory.id);
       onChanged();
     } catch (caught) {
-      onError(errorMessage(caught));
+      onError(friendlyError(caught, t));
     }
   }
 
+  const usageLabel = memory.pinned
+    ? t("memories.pinnedLabel")
+    : memory.access_count > 0
+      ? t("memories.usedCount", { count: memory.access_count })
+      : t("memories.neverUsed");
+
   return (
-    <article id={`memory-${memory.id}`} className={`card p-4 ${highlight ? "ring-2 ring-accent/40" : ""}`}>
-      <div className="flex flex-wrap items-center gap-1.5">
-        <span className="pill">{memory.kind}</span>
-        <span className="pill">{memory.space}</span>
-        <span className="pill">{memory.source_agent}</span>
-        {superseded && <span className="pill">{t("memories.superseded")}</span>}
-      </div>
-      <p className={`mt-2 text-[14px] leading-6 ${superseded ? "text-muted line-through decoration-slate-400" : ""}`}>
-        {memory.text}
-      </p>
-      {memory.superseded_by && (
-        <button
-          type="button"
-          className="mt-1 text-[12px] text-accent"
-          onClick={() => document.getElementById(`memory-${memory.superseded_by}`)?.scrollIntoView({ block: "center" })}
-        >
-          {t("memories.supersededBy", { id: memory.superseded_by })}
-        </button>
-      )}
-      <div className="mt-3">
-        <div className="mb-1 flex items-center justify-between gap-2 text-[11px] text-muted">
-          <span>{t("memories.strength")}</span>
-          <div className="flex items-center gap-1.5">
-            <span className="pill text-accent">{t("memories.recalled", { count: memory.access_count })}</span>
-            <span>{Math.round(strength * 100)}%</span>
-          </div>
-        </div>
-        <div className="h-1 overflow-hidden rounded-full bg-canvas" aria-hidden>
-          <div className="h-full rounded-full bg-accent/80" style={{ width: `${Math.round(strength * 100)}%` }} />
-        </div>
-      </div>
-      {!superseded && (
-        <div className="mt-3 flex flex-wrap gap-1.5">
-          <button type="button" className="btn-quiet" onClick={() => void togglePin()}>
-            {memory.pinned ? <PinOff size={13} strokeWidth={1.5} aria-hidden /> : <Pin size={13} strokeWidth={1.5} aria-hidden />}
-            {memory.pinned ? t("common.unpin") : t("common.pin")}
-          </button>
-          <button type="button" className="btn-quiet" onClick={() => setOpenSupersede((open) => !open)}>
-            {t("memories.supersede")}
-          </button>
-          <button type="button" className="btn-quiet" onClick={() => void remove()}>
-            <Trash2 size={13} strokeWidth={1.5} aria-hidden />
-            {confirmDelete ? t("common.confirmDelete") : t("common.delete")}
-          </button>
-        </div>
-      )}
-      {openSupersede && (
+    <article
+      id={`memory-${memory.id}`}
+      className={`group card px-4 py-3.5 transition-colors hover:border-ink/15 ${
+        highlight ? "ring-2 ring-accent/40" : ""
+      }`}
+    >
+      {editing ? (
         <form
-          className="mt-3 flex flex-col gap-2"
+          className="flex flex-col gap-2.5"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void saveEdit();
+          }}
+        >
+          <textarea
+            aria-label={t("memories.newMemory")}
+            value={editText}
+            autoFocus
+            onChange={(event) => setEditText(event.target.value)}
+            className="field min-h-[72px] resize-y text-[14px] leading-6"
+          />
+          <div className="flex items-center gap-2">
+            <select
+              aria-label={t("memories.memoryKind")}
+              value={editKind}
+              onChange={(event) => setEditKind(event.target.value as MemoryKind)}
+              className="field w-auto min-w-[128px]"
+            >
+              {KINDS.map((kind) => (
+                <option key={kind} value={kind}>
+                  {formatMemoryKind(kind, t)}
+                </option>
+              ))}
+            </select>
+            <div className="ml-auto flex gap-2">
+              <button type="button" className="btn-quiet" onClick={() => setEditing(false)}>
+                {t("common.cancel")}
+              </button>
+              <button type="submit" className="btn-primary" disabled={!editText.trim()}>
+                {t("common.save")}
+              </button>
+            </div>
+          </div>
+        </form>
+      ) : (
+        <>
+          <p
+            className={`text-[14.5px] leading-[1.65] ${
+              superseded ? "text-muted line-through" : "text-ink"
+            }`}
+          >
+            {memory.text}
+          </p>
+
+          <div className="mt-2.5 flex min-h-[28px] flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5 text-[12px] text-subtle">
+              <span>{formatMemoryKind(memory.kind, t)}</span>
+              <span>·</span>
+              <span>{formatSpaceName(memory.space, t)}</span>
+              <span>·</span>
+              <span className={memory.pinned ? "text-accent" : ""}>{usageLabel}</span>
+              {superseded && (
+                <>
+                  <span>·</span>
+                  <span>{t("memories.superseded")}</span>
+                </>
+              )}
+              {memory.superseded_by && (
+                <button
+                  type="button"
+                  className="ml-1 text-accent hover:underline"
+                  onClick={() =>
+                    document
+                      .getElementById(`memory-${memory.superseded_by}`)
+                      ?.scrollIntoView({ block: "center" })
+                  }
+                >
+                  {t("memories.supersededBy")}
+                </button>
+              )}
+            </div>
+
+            {!superseded && (
+              <div className="flex items-center gap-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
+                <button
+                  type="button"
+                  className="btn-icon"
+                  aria-label={memory.pinned ? t("common.unpin") : t("common.pin")}
+                  title={memory.pinned ? t("common.unpin") : t("common.pin")}
+                  onClick={() => void togglePin()}
+                >
+                  {memory.pinned ? (
+                    <PinOff size={13.5} strokeWidth={1.65} aria-hidden />
+                  ) : (
+                    <Pin size={13.5} strokeWidth={1.65} aria-hidden />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  className="btn-icon"
+                  aria-label={t("common.edit")}
+                  title={t("common.edit")}
+                  onClick={() => {
+                    setOpenSupersede(false);
+                    setEditing(true);
+                  }}
+                >
+                  <Pencil size={13.5} strokeWidth={1.65} aria-hidden />
+                </button>
+                <button
+                  type="button"
+                  className="btn-icon"
+                  aria-label={t("memories.supersede")}
+                  title={t("memories.supersede")}
+                  onClick={() => setOpenSupersede((open) => !open)}
+                >
+                  <RefreshCw size={13.5} strokeWidth={1.65} aria-hidden />
+                </button>
+                <button
+                  type="button"
+                  className={`btn-icon ${confirmDelete ? "w-auto px-2 text-[11.5px] text-amber" : ""}`}
+                  aria-label={confirmDelete ? t("common.confirmDelete") : t("common.delete")}
+                  title={confirmDelete ? t("common.confirmDelete") : t("common.delete")}
+                  onClick={() => void remove()}
+                >
+                  <Trash2 size={13.5} strokeWidth={1.65} aria-hidden />
+                  {confirmDelete && <span className="ml-1">{t("common.confirmDelete")}</span>}
+                </button>
+              </div>
+            )}
+          </div>
+        </>
+      )}
+
+      {openSupersede && !editing && (
+        <form
+          className="mt-3 flex flex-col gap-2 border-t border-line pt-3"
           onSubmit={(event) => {
             event.preventDefault();
             void supersede();
           }}
         >
           <textarea
-            aria-label={t("memories.supersedeAria", { id: memory.id })}
+            aria-label={t("memories.supersedeAria")}
             value={supersedeText}
+            autoFocus
             onChange={(event) => setSupersedeText(event.target.value)}
             placeholder={t("memories.replacement")}
             className="field min-h-[64px]"
           />
-          <button type="submit" className="btn-primary self-start">
-            {t("memories.supersede")}
-          </button>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              className="btn-quiet"
+              onClick={() => setOpenSupersede(false)}
+            >
+              {t("common.cancel")}
+            </button>
+            <button type="submit" className="btn-primary" disabled={!supersedeText.trim()}>
+              {t("memories.supersede")}
+            </button>
+          </div>
         </form>
       )}
     </article>

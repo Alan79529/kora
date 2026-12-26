@@ -1,4 +1,5 @@
 export type SearchMode = "hybrid" | "bm25" | "vector";
+export type FindScope = "all" | "notes" | "memories";
 
 export type MemoryKind = "profile" | "preference" | "principle" | "conclusion" | "fact";
 
@@ -49,6 +50,7 @@ export interface AgentConnectResult {
   client: AgentClientInfo;
   backup_path: string | null;
   command_written: string;
+  skill_installed_path?: string | null;
 }
 
 export interface PathRegisterResult {
@@ -76,7 +78,30 @@ export interface GlossaryResponse {
   terms: string[];
   entries: GlossaryEntry[];
   prompt: string;
+  hotwords?: string;
   token_estimate: number;
+}
+
+export interface BacklinkRef {
+  doc_id: string;
+  title: string;
+  space: string;
+}
+
+export interface VoiceNoteMeta {
+  doc_id: string;
+  asr_raw: string;
+  asr_model: string;
+  speaker_profile: string;
+  prompt_used: string;
+  feedback_sent: boolean;
+  created_at: string;
+}
+
+export interface WikilinkSuggestion {
+  term: string;
+  target_doc_id: string | null;
+  occurrences: number;
 }
 
 export interface NoteRecord {
@@ -97,6 +122,8 @@ export interface NoteDetail {
   meta: NoteRecord;
   body: string;
   wikilinks: string[];
+  backlinks?: BacklinkRef[];
+  voice_meta?: VoiceNoteMeta | null;
 }
 
 export interface NoteBody {
@@ -126,6 +153,13 @@ export interface SearchResponse {
   hits: SearchHit[];
 }
 
+export interface UnifiedFindResult {
+  notes: SearchHit[];
+  recent_notes: NoteRecord[];
+  memories: MemoryHit[];
+  related_entities: GraphNode[];
+}
+
 export interface MemoryRecord {
   id: string;
   text: string;
@@ -151,9 +185,16 @@ export interface ConflictCandidate {
   similarity: number;
 }
 
+export interface SourceDocRef {
+  id: string;
+  title: string;
+  space: string;
+}
+
 export interface InboxItem {
   memory: MemoryRecord;
   conflict_candidates: ConflictCandidate[];
+  source_docs?: SourceDocRef[];
 }
 
 export interface MemoryHit {
@@ -169,6 +210,13 @@ export interface CreateMemoryBody {
   source_agent?: string;
   source_doc_ids?: string[];
   supersedes_hint?: string;
+  pinned?: boolean;
+}
+
+export interface UpdateMemoryBody {
+  text?: string;
+  kind?: string;
+  space?: string;
   pinned?: boolean;
 }
 
@@ -214,7 +262,35 @@ export interface AsrHealth {
   reachable: boolean;
   asr_server_url: string;
   asr_ws_url?: string;
+  loaded?: boolean | null;
+  model?: string | null;
+  model_path?: string | null;
+  device?: string | null;
+  compute_type?: string | null;
+  vram_mb?: number | null;
+  cold_start_sec?: number | null;
+  speaker_encoder?: string | null;
   upstream: unknown;
+}
+
+export interface AsrSwitchResponse {
+  ok: boolean;
+  model?: string | null;
+  model_path?: string | null;
+  vram_mb?: number | null;
+  upstream: unknown;
+}
+
+export interface SpeakerProfileInfo {
+  name: string;
+  sample_count?: number;
+  created_at?: string;
+}
+
+export interface SpeakerDiagnostics {
+  kept: number | null;
+  rejected: number | null;
+  mean_similarity: number | null;
 }
 
 export interface ImportFolderRequest {
@@ -234,6 +310,9 @@ export interface FolderImportReport {
 export interface TranscribeResponse {
   transcript: string;
   glossary_used: string;
+  hotwords_used?: string;
+  asr_model?: string | null;
+  speaker_diagnostics?: SpeakerDiagnostics | null;
   saved_note: NoteDetail | null;
   upstream: unknown;
 }
@@ -243,6 +322,8 @@ export interface AsrFeedbackBody {
   user_corrected: string;
   speaker_profile?: string;
   domain?: string;
+  prompt_used?: string;
+  doc_id?: string;
 }
 
 export interface AsrFeedbackResponse {
@@ -270,11 +351,14 @@ export interface TranscribeInput {
   file: Blob;
   filename: string;
   space?: string;
+  active_doc_id?: string;
   speaker_profile?: string;
   denoise?: DenoiseMode | string;
   save_as_note?: boolean;
   language?: string;
   prompt?: string;
+  hotwords?: string;
+  glossary_postprocess?: boolean;
   title?: string;
 }
 
@@ -320,6 +404,8 @@ export interface DesktopInfo {
 
 export interface DiscoveredModel {
   name: string;
+  display_name?: string;
+  tier?: string;
   path: string;
   size_mb: number;
   recommended: boolean;
@@ -340,6 +426,8 @@ export interface VoiceEngineDiscovery {
 
 export interface VoiceEngineStatus {
   running: boolean;
+  managed_by_self?: boolean;
+  shared_instance?: boolean;
   pid: number | null;
   port: number;
   model_path: string;

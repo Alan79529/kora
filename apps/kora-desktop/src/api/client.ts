@@ -6,11 +6,13 @@ import type {
   AsrFeedbackBody,
   AsrFeedbackResponse,
   AsrHealth,
+  AsrSwitchResponse,
   ClipUrlInput,
   ClipUrlResponse,
   CreateMemoryBody,
   DeletedBody,
   EmbeddingReindexReport,
+  FindScope,
   FolderImportReport,
   GlossaryResponse,
   GraphNeighborhood,
@@ -31,8 +33,12 @@ import type {
   SearchMode,
   SearchResponse,
   SpaceSummary,
+  SpeakerProfileInfo,
   TranscribeInput,
   TranscribeResponse,
+  UnifiedFindResult,
+  UpdateMemoryBody,
+  WikilinkSuggestion,
 } from "./types";
 
 const DEFAULT_API_BASE = "http://127.0.0.1:7788";
@@ -80,6 +86,9 @@ function hasTauriInternals(): boolean {
 }
 
 export function errorMessage(error: unknown): string {
+  if (error instanceof KoraApiError) {
+    if (error.message.trim()) return error.message;
+  }
   if (error instanceof Error && error.message.trim()) return error.message;
   return "Something went wrong";
 }
@@ -143,7 +152,9 @@ export class KoraClient {
     return this.request("/v1/spaces");
   }
 
-  getGlossary(query: { space?: string; budget_tokens?: number } = {}): Promise<GlossaryResponse> {
+  getGlossary(
+    query: { space?: string; active_doc_id?: string; budget_tokens?: number } = {},
+  ): Promise<GlossaryResponse> {
     return this.request(`/v1/glossary${toQuery(query)}`);
   }
 
@@ -168,6 +179,19 @@ export class KoraClient {
 
   deleteNote(id: string): Promise<DeletedBody> {
     return this.request(`/v1/notes/${encodeURIComponent(id)}`, { method: "DELETE" });
+  }
+
+  suggestLinks(body: { doc_id?: string; body: string; limit?: number }): Promise<WikilinkSuggestion[]> {
+    return this.request<{ suggestions: WikilinkSuggestion[] }>("/v1/notes/suggest-links", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }).then((res) => res.suggestions ?? []);
+  }
+
+  markVoiceFeedbackSent(docId: string): Promise<{ feedback_sent: boolean; id: string }> {
+    return this.request(`/v1/notes/${encodeURIComponent(docId)}/voice-feedback-sent`, {
+      method: "POST",
+    });
   }
 
   importNoteFile(input: ImportNoteInput): Promise<NoteDetail> {
@@ -202,6 +226,24 @@ export class KoraClient {
 
   reindexEmbeddings(): Promise<EmbeddingReindexReport> {
     return this.request("/v1/embeddings/reindex", { method: "POST" });
+  }
+
+  find(query: {
+    q?: string;
+    scope?: FindScope;
+    space?: string;
+    related_to?: string;
+    limit?: number;
+  }): Promise<UnifiedFindResult> {
+    return this.request(
+      `/v1/find${toQuery({
+        q: query.q,
+        scope: query.scope ?? "all",
+        space: query.space,
+        related_to: query.related_to,
+        limit: query.limit,
+      })}`,
+    );
   }
 
   search(query: {
@@ -240,6 +282,13 @@ export class KoraClient {
 
   createMemory(body: CreateMemoryBody): Promise<MemoryRecord> {
     return this.request("/v1/memories", { method: "POST", body: JSON.stringify(body) });
+  }
+
+  updateMemory(id: string, body: UpdateMemoryBody): Promise<MemoryRecord> {
+    return this.request(`/v1/memories/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify(body),
+    });
   }
 
   proposeMemory(body: CreateMemoryBody): Promise<MemoryRecord> {
@@ -334,15 +383,46 @@ export class KoraClient {
     return this.request("/v1/asr/health");
   }
 
+  switchAsrModel(body: { model_path: string; model_name?: string }): Promise<AsrSwitchResponse> {
+    return this.request("/v1/asr/switch", {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+  }
+
+  async listSpeakers(): Promise<SpeakerProfileInfo[]> {
+    const res = await this.request<{ data?: SpeakerProfileInfo[] } | SpeakerProfileInfo[]>(
+      "/v1/asr/speakers",
+    );
+    if (Array.isArray(res)) return res;
+    return Array.isArray(res?.data) ? res.data : [];
+  }
+
+  enrollSpeaker(name: string, file: Blob, filename = "enroll.wav"): Promise<SpeakerProfileInfo> {
+    const form = new FormData();
+    form.append("name", name.trim());
+    form.append("file", file, filename);
+    return this.request("/v1/asr/speakers/enroll", { method: "POST", body: form });
+  }
+
+  deleteSpeaker(name: string): Promise<{ deleted?: boolean; name: string }> {
+    return this.request(`/v1/asr/speakers/${encodeURIComponent(name)}`, { method: "DELETE" });
+  }
+
   transcribeAudio(input: TranscribeInput): Promise<TranscribeResponse> {
     const form = new FormData();
     form.append("file", input.file, input.filename);
     appendField(form, "space", input.space);
+    appendField(form, "active_doc_id", input.active_doc_id);
     appendField(form, "speaker_profile", input.speaker_profile);
     appendField(form, "denoise", input.denoise);
     appendField(form, "language", input.language);
     appendField(form, "prompt", input.prompt);
+    appendField(form, "hotwords", input.hotwords);
     appendField(form, "title", input.title);
+    if (input.glossary_postprocess !== undefined) {
+      form.append("glossary_postprocess", input.glossary_postprocess ? "true" : "false");
+    }
     if (input.save_as_note !== undefined) {
       form.append("save_as_note", input.save_as_note ? "true" : "false");
     }
@@ -356,6 +436,8 @@ export class KoraClient {
     };
     if (body.speaker_profile?.trim()) payload.speaker_profile = body.speaker_profile.trim();
     if (body.domain?.trim()) payload.domain = body.domain.trim();
+    if (body.prompt_used?.trim()) payload.prompt_used = body.prompt_used.trim();
+    if (body.doc_id?.trim()) payload.doc_id = body.doc_id.trim();
     return this.request("/v1/asr/feedback", {
       method: "POST",
       body: JSON.stringify(payload),
