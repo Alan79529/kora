@@ -2374,13 +2374,17 @@ tail
         );
         assert!(headings.contains(&"Method > Other"), "{headings:?}");
         assert!(
-            chunks.iter().any(|chunk| chunk.text.contains("# Not A Heading")),
+            chunks
+                .iter()
+                .any(|chunk| chunk.text.contains("# Not A Heading")),
             "fenced hashes must stay in chunk text"
         );
         assert!(
-            !headings.iter().any(|heading| heading.contains("Not A Heading")
-                || heading.contains("Still ignored")
-                || heading.contains("Also ignored")),
+            !headings
+                .iter()
+                .any(|heading| heading.contains("Not A Heading")
+                    || heading.contains("Still ignored")
+                    || heading.contains("Also ignored")),
             "{headings:?}"
         );
     }
@@ -2392,9 +2396,7 @@ tail
         let chunks = chunk_markdown(&body, 900);
         assert!(chunks.len() >= 2);
         assert!(chunks.iter().any(|chunk| chunk.heading == "标题"));
-        assert!(chunks
-            .iter()
-            .any(|chunk| chunk.heading == "标题 > Detail"));
+        assert!(chunks.iter().any(|chunk| chunk.heading == "标题 > Detail"));
         for chunk in &chunks {
             assert!(body.is_char_boundary(chunk.start_byte));
             assert!(body.is_char_boundary(chunk.end_byte));

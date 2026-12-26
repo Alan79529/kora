@@ -193,21 +193,33 @@ fn discover_voice_engine(state: tauri::State<'_, AppState>) -> VoiceEngineDiscov
 }
 
 #[tauri::command]
-fn get_voice_engine_status(state: tauri::State<'_, AppState>) -> VoiceEngineStatus {
-    state.voice_engine.status()
+async fn get_voice_engine_status(
+    state: tauri::State<'_, AppState>,
+) -> Result<VoiceEngineStatus, String> {
+    let manager = state.voice_engine.clone();
+    tokio::task::spawn_blocking(move || manager.status())
+        .await
+        .map_err(|err| format!("voice engine status task failed: {err}"))
 }
 
 #[tauri::command]
-fn start_voice_engine(
+async fn start_voice_engine(
     state: tauri::State<'_, AppState>,
     req: StartVoiceEngineRequest,
 ) -> Result<VoiceEngineStatus, String> {
-    state.voice_engine.start(req, &state.asr_url_handle)
+    let manager = state.voice_engine.clone();
+    let asr_handle = state.asr_url_handle.clone();
+    tokio::task::spawn_blocking(move || manager.start(req, &asr_handle))
+        .await
+        .map_err(|err| format!("voice engine start task failed: {err}"))?
 }
 
 #[tauri::command]
-fn stop_voice_engine(state: tauri::State<'_, AppState>) -> VoiceEngineStatus {
-    state.voice_engine.stop()
+async fn stop_voice_engine(state: tauri::State<'_, AppState>) -> Result<VoiceEngineStatus, String> {
+    let manager = state.voice_engine.clone();
+    tokio::task::spawn_blocking(move || manager.stop())
+        .await
+        .map_err(|err| format!("voice engine stop task failed: {err}"))
 }
 
 #[tauri::command]

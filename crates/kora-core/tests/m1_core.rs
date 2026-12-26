@@ -26,7 +26,11 @@ fn note(title: &str, body: &str, space: &str) -> NoteInput {
 fn voice_meta_roundtrip_on_get_note() {
     let (engine, _tmp) = engine();
     let created = engine
-        .create_note(&note("Voice Capture", "corrected MAPPO transcript", "general"))
+        .create_note(&note(
+            "Voice Capture",
+            "corrected MAPPO transcript",
+            "general",
+        ))
         .unwrap();
     let stored = engine
         .set_voice_meta(

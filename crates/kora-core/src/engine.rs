@@ -9,14 +9,12 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::db::with_immediate_tx;
 use crate::embedder::{encode_f32_le, Embedder, PendingEmbedder};
-use crate::glossary::{
-    export_domain_glossary, export_domain_glossary_for_context, DomainGlossary,
-};
+use crate::glossary::{export_domain_glossary, export_domain_glossary_for_context, DomainGlossary};
 use crate::graph::{
     get_backlinks, graph_neighbors, graph_snapshot_with_options as snapshot_with_options,
-    rebuild_graph as rebuild_graph_store, suggest_wikilinks, sync_document_graph, sync_memory_graph,
-    unlink_target, BacklinkRef, GraphNeighborhood, GraphNode, GraphRebuildReport, GraphSnapshot,
-    GraphSnapshotOptions, WikilinkSuggestion,
+    rebuild_graph as rebuild_graph_store, suggest_wikilinks, sync_document_graph,
+    sync_memory_graph, unlink_target, BacklinkRef, GraphNeighborhood, GraphNode,
+    GraphRebuildReport, GraphSnapshot, GraphSnapshotOptions, WikilinkSuggestion,
 };
 use crate::memory::{
     apply_memory_update, approve_prepared, commit_draft, compile_briefing,
@@ -688,19 +686,14 @@ impl KoraEngine {
                     )?;
                 }
                 if matches!(query.scope, FindScope::All | FindScope::Memories) {
-                    result.memories = list_memories(
-                        &conn,
-                        Some("active"),
-                        query.space.as_deref(),
-                        false,
-                        limit,
-                    )?
-                    .into_iter()
-                    .map(|memory| MemoryHit {
-                        score: memory.effective_strength,
-                        memory,
-                    })
-                    .collect();
+                    result.memories =
+                        list_memories(&conn, Some("active"), query.space.as_deref(), false, limit)?
+                            .into_iter()
+                            .map(|memory| MemoryHit {
+                                score: memory.effective_strength,
+                                memory,
+                            })
+                            .collect();
                 }
             }
             Some(text) => {
@@ -709,7 +702,8 @@ impl KoraEngine {
                     search.space = query.space.clone();
                     search.limit = limit;
                     search.dedup_by_doc = true;
-                    result.notes = hybrid_search_with_vector(&conn, &search, &query_vector, &model)?;
+                    result.notes =
+                        hybrid_search_with_vector(&conn, &search, &query_vector, &model)?;
                 }
                 if matches!(query.scope, FindScope::All | FindScope::Memories) {
                     result.memories = recall_memories_from_vector(

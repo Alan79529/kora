@@ -1746,18 +1746,8 @@ pub fn suggest_wikilinks(
             .is_some()
             .cmp(&left.target_doc_id.is_some())
             .then_with(|| right.occurrences.cmp(&left.occurrences))
-            .then_with(|| {
-                right
-                    .term
-                    .chars()
-                    .count()
-                    .cmp(&left.term.chars().count())
-            })
-            .then_with(|| {
-                left.term
-                    .to_lowercase()
-                    .cmp(&right.term.to_lowercase())
-            })
+            .then_with(|| right.term.chars().count().cmp(&left.term.chars().count()))
+            .then_with(|| left.term.to_lowercase().cmp(&right.term.to_lowercase()))
     });
     let mut deduped = Vec::new();
     let mut seen = HashSet::new();

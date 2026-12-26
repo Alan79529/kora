@@ -71,7 +71,7 @@ pub struct ServerConfig {
     pub host: String,
     /// Bind port. Env `KORA_PORT`, default `7788`.
     pub port: u16,
-    /// whisper-cs-asr base URL. Env `ASR_SERVER_URL`, default `http://127.0.0.1:8000`.
+    /// whisper-cs-asr base URL. Env `ASR_SERVER_URL`, default `http://127.0.0.1:18000`.
     pub asr_server_url: String,
     /// Allow `clip_url` to fetch loopback hosts. Production stays `false`; tests may enable it.
     pub allow_loopback_clips: bool,
@@ -86,7 +86,7 @@ impl ServerConfig {
                 .ok()
                 .and_then(|value| value.trim().parse().ok())
                 .unwrap_or(7788),
-            asr_server_url: env_string("ASR_SERVER_URL", "http://127.0.0.1:8000"),
+            asr_server_url: env_string("ASR_SERVER_URL", "http://127.0.0.1:18000"),
             allow_loopback_clips: false,
         }
     }
@@ -262,6 +262,18 @@ impl ApiError {
 
     pub(crate) fn not_found(message: impl Into<String>) -> Self {
         Self::new(StatusCode::NOT_FOUND, "not_found", message)
+    }
+
+    pub(crate) fn too_many_requests(code: &'static str, message: impl Into<String>) -> Self {
+        Self::new(StatusCode::TOO_MANY_REQUESTS, code, message)
+    }
+
+    pub(crate) fn service_unavailable(code: &'static str, message: impl Into<String>) -> Self {
+        Self::new(StatusCode::SERVICE_UNAVAILABLE, code, message)
+    }
+
+    pub(crate) fn not_implemented(code: &'static str, message: impl Into<String>) -> Self {
+        Self::new(StatusCode::NOT_IMPLEMENTED, code, message)
     }
 
     pub(crate) fn bad_gateway(code: &'static str, message: impl Into<String>) -> Self {
@@ -475,7 +487,7 @@ pub(crate) fn asr_websocket_url(asr_server_url: &str) -> String {
     } else if let Some(rest) = trimmed.strip_prefix("ws://") {
         ("ws", rest)
     } else if trimmed.is_empty() {
-        return "ws://127.0.0.1:8000/v1/audio/stream".to_string();
+        return "ws://127.0.0.1:18000/v1/audio/stream".to_string();
     } else {
         return format!("ws://{}/v1/audio/stream", trimmed.trim_end_matches('/'));
     };
@@ -568,6 +580,13 @@ mod tests {
         assert!(!config.host.is_empty());
         assert!(!config.asr_server_url.is_empty());
         assert!(!config.allow_loopback_clips);
+        if std::env::var("ASR_SERVER_URL")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .is_none()
+        {
+            assert_eq!(config.asr_server_url, "http://127.0.0.1:18000");
+        }
     }
 
     #[test]
@@ -594,7 +613,10 @@ mod tests {
             asr_websocket_url("https://127.0.0.1:8000/"),
             "wss://127.0.0.1:8000/v1/audio/stream"
         );
-        assert_eq!(asr_websocket_url(""), "ws://127.0.0.1:8000/v1/audio/stream");
+        assert_eq!(
+            asr_websocket_url(""),
+            "ws://127.0.0.1:18000/v1/audio/stream"
+        );
     }
 
     #[test]

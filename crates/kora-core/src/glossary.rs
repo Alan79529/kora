@@ -254,7 +254,10 @@ fn apply_active_note(
     active_doc_id: Option<&str>,
     terms: &mut HashMap<String, Accumulator>,
 ) -> KoraResult<()> {
-    let Some(doc_id) = active_doc_id.map(str::trim).filter(|value| !value.is_empty()) else {
+    let Some(doc_id) = active_doc_id
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
         return Ok(());
     };
     let title: Option<String> = conn
@@ -350,16 +353,18 @@ fn bump_named(
     if norm.is_empty() || name.contains(',') {
         return;
     }
-    let entry = terms.entry(norm.to_string()).or_insert_with(|| Accumulator {
-        term: name.to_string(),
-        score: mention_score(1),
-        source_kind: source_kind.to_string(),
-        pinned_applied: false,
-        space_applied: false,
-        active_applied: false,
-        recent_applied: false,
-        extra_applied: false,
-    });
+    let entry = terms
+        .entry(norm.to_string())
+        .or_insert_with(|| Accumulator {
+            term: name.to_string(),
+            score: mention_score(1),
+            source_kind: source_kind.to_string(),
+            pinned_applied: false,
+            space_applied: false,
+            active_applied: false,
+            recent_applied: false,
+            extra_applied: false,
+        });
     let already = match kind {
         BonusKind::Active => entry.active_applied,
         BonusKind::Recent => entry.recent_applied,

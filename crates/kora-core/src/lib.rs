@@ -52,9 +52,9 @@ pub use search::{
 };
 pub use tokenizer::{build_fts_query, estimate_tokens, is_cjk_han, tokenize_for_fts};
 pub use vault::{
-    append_to_note, chunk_markdown, create_note, delete_note, extract_inline_tags, extract_wikilinks,
-    find_note_by_title, get_note, get_voice_meta, import_folder, ingest_file, list_notes,
-    list_spaces, mark_voice_feedback_sent, parse_note_markdown, reindex_document,
+    append_to_note, chunk_markdown, create_note, delete_note, extract_inline_tags,
+    extract_wikilinks, find_note_by_title, get_note, get_voice_meta, import_folder, ingest_file,
+    list_notes, list_spaces, mark_voice_feedback_sent, parse_note_markdown, reindex_document,
     render_note_markdown, set_voice_meta, update_note, ChunkDraft, FolderImportReport, NoteDetail,
     NoteFrontMatter, NoteInput, NoteRecord, SpaceSummary, VoiceNoteMeta, VoiceNoteMetaInput,
     DEFAULT_CHUNK_CHARS, DEFAULT_IMPORT_MAX_FILES,

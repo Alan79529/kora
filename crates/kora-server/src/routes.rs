@@ -317,7 +317,9 @@ async fn find(
         related_to: blank_owned(query.related_to),
         limit: query.limit.unwrap_or(8) as usize,
     };
-    Ok(Json(block(move || state.engine.unified_find(&request)).await?))
+    Ok(Json(
+        block(move || state.engine.unified_find(&request)).await?,
+    ))
 }
 
 async fn search(
@@ -609,7 +611,9 @@ fn parse_find_scope(scope: Option<&str>) -> Result<FindScope, ApiError> {
         "all" => Ok(FindScope::All),
         "notes" => Ok(FindScope::Notes),
         "memories" => Ok(FindScope::Memories),
-        other => Err(ApiError::bad_request(format!("unknown find scope: {other}"))),
+        other => Err(ApiError::bad_request(format!(
+            "unknown find scope: {other}"
+        ))),
     }
 }
 
