@@ -2029,7 +2029,7 @@ dependencies = [
 
 [[package]]
 name = "kora-core"
-version = "0.6.0"
+version = "3.0.0"
 dependencies = [
  "chrono",
  "flate2",
@@ -2046,7 +2046,7 @@ dependencies = [
 
 [[package]]
 name = "kora-desktop"
-version = "0.6.0"
+version = "3.0.0"
 dependencies = [
  "axum",
  "kora-core",
@@ -2062,7 +2062,7 @@ dependencies = [
 
 [[package]]
 name = "kora-server"
-version = "0.6.0"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "axum",

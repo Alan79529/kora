@@ -448,7 +448,7 @@ pub fn auto_embedder(paths: &KoraPaths) -> Box<dyn Embedder> {
 /// Detect a local ONNX embedder without loading `onnxruntime` or the session.
 ///
 /// [`Embedder::embed`] / [`Embedder::embed_batch`] load the runtime on first use
-/// so MCP tools such as `kora_briefing` stay cheap. Missing or invalid model
+/// so MCP tools such as `kora_context` stay cheap. Missing or invalid model
 /// files still fall back to [`LocalBilingualEmbedder`] immediately.
 #[must_use]
 pub fn lazy_auto_embedder(paths: &KoraPaths) -> Box<dyn Embedder> {
