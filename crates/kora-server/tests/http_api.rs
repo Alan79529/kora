@@ -1261,6 +1261,112 @@ async fn cors_allowlist_echoes_local_origins_and_hides_foreign() {
 }
 
 #[tokio::test]
+async fn m1_find_suggest_update_and_glossary_routes() {
+    let harness = harness("http://127.0.0.1:9");
+    let app = &harness.app;
+
+    let (status, target) = send_json(
+        app,
+        "POST",
+        "/v1/notes",
+        note("MAPPO Planner", "Target note for backlinks.", "uav-mec-rl"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{target}");
+    let target_id = target["meta"]["id"].as_str().unwrap().to_string();
+
+    let (status, source) = send_json(
+        app,
+        "POST",
+        "/v1/notes",
+        note(
+            "Experiment Log",
+            "Discuss MAPPO Planner and MAPPO in this log. MAPPO again.",
+            "uav-mec-rl",
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{source}");
+
+    let (status, suggestions) = send_json(
+        app,
+        "POST",
+        "/v1/notes/suggest-links",
+        json!({
+            "body": "Please cite MAPPO Planner and MAPPO here.",
+            "limit": 8
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{suggestions}");
+    assert!(suggestions["suggestions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| item["term"] == "MAPPO Planner"));
+
+    let (status, memory) = send_json(
+        app,
+        "POST",
+        "/v1/memories",
+        json!({
+            "text": "ACTIVE_FIND prefer MAPPO.",
+            "kind": "preference",
+            "space": "uav-mec-rl",
+            "pinned": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{memory}");
+    let memory_id = memory["id"].as_str().unwrap().to_string();
+
+    let (status, updated) = send_json(
+        app,
+        "PUT",
+        &format!("/v1/memories/{memory_id}"),
+        json!({
+            "text": "ACTIVE_FIND prefer GRPO now.",
+            "kind": "principle",
+            "pinned": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    assert_eq!(updated["text"], "ACTIVE_FIND prefer GRPO now.");
+    assert_eq!(updated["kind"], "principle");
+
+    let (status, found) = get_json(app, "/v1/find?q=MAPPO&scope=all&space=uav-mec-rl&limit=8").await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    assert!(found["notes"].as_array().unwrap().iter().any(|hit| {
+        hit["title"] == "MAPPO Planner" || hit["title"] == "Experiment Log"
+    }));
+    assert!(found["memories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|hit| hit["memory"]["status"] == "active"));
+
+    let (status, glossary) = get_json(
+        app,
+        &format!("/v1/glossary?budget_tokens=180&active_doc_id={target_id}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{glossary}");
+    assert!(glossary["hotwords"].is_string(), "{glossary}");
+    assert!(glossary["prompt"].is_string(), "{glossary}");
+    assert!(glossary.get("token_estimate").is_some(), "{glossary}");
+
+    let (status, missing) = send_json(
+        app,
+        "POST",
+        &format!("/v1/notes/{target_id}/voice-feedback-sent"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{missing}");
+}
+
+#[tokio::test]
 async fn clip_url_rejects_ssrf_targets() {
     let harness = harness("http://127.0.0.1:9");
     let app = &harness.app;

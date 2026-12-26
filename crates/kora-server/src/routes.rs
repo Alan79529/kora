@@ -6,13 +6,14 @@ use axum::extract::multipart::MultipartRejection;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Json, Multipart, Path, Query, State};
 use axum::http::StatusCode;
-use axum::routing::{delete, get, post};
+use axum::routing::{get, post, put};
 use axum::Router;
 use kora_core::{
-    CreateMemoryInput, DomainGlossary, EmbeddingReindexReport, FolderImportReport, GlossaryEntry,
-    GraphNeighborhood, GraphRebuildReport, GraphSnapshot, InboxItem, KoraStatus, MemoryBriefing,
-    MemoryHit, MemoryRecord, NoteDetail, NoteInput, NoteRecord, ProposeMemoryInput,
-    ReindexProgress, SearchHit, SearchMode, SearchQuery, SpaceSummary,
+    CreateMemoryInput, DomainGlossary, EmbeddingReindexReport, FindScope, FolderImportReport,
+    GlossaryEntry, GraphNeighborhood, GraphRebuildReport, GraphSnapshot, InboxItem, KoraStatus,
+    MemoryBriefing, MemoryHit, MemoryRecord, NoteDetail, NoteInput, NoteRecord, ProposeMemoryInput,
+    ReindexProgress, SearchHit, SearchMode, SearchQuery, SpaceSummary, UnifiedFindQuery,
+    UnifiedFindResult, UpdateMemoryInput, WikilinkSuggestion,
 };
 use serde::{Deserialize, Serialize};
 
@@ -31,17 +32,26 @@ pub(crate) fn router() -> Router<AppState> {
         .route("/v1/notes/import", post(import_note))
         .route("/v1/notes/import-folder", post(import_folder))
         .route("/v1/notes/clip-url", post(clip_url))
+        .route("/v1/notes/suggest-links", post(suggest_links))
         .route(
             "/v1/notes/{id}",
             get(get_note).put(update_note).delete(delete_note),
         )
+        .route(
+            "/v1/notes/{id}/voice-feedback-sent",
+            post(mark_voice_feedback_sent),
+        )
         .route("/v1/search", get(search))
+        .route("/v1/find", get(find))
         .route("/v1/memories", get(list_memories).post(create_memory))
         .route("/v1/memories/propose", post(propose_memory))
         .route("/v1/memories/recall", get(recall_memories))
         .route("/v1/memories/{id}/pin", post(pin_memory))
         .route("/v1/memories/{id}/supersede", post(supersede_memory))
-        .route("/v1/memories/{id}", delete(delete_memory))
+        .route(
+            "/v1/memories/{id}",
+            put(update_memory).delete(delete_memory),
+        )
         .route("/v1/inbox", get(list_inbox))
         .route("/v1/inbox/{id}/approve", post(approve_inbox))
         .route("/v1/inbox/{id}/reject", post(reject_inbox))
@@ -91,8 +101,17 @@ async fn glossary(
 ) -> Result<Json<GlossaryBody>, ApiError> {
     let query = query_params(query)?;
     let space = blank_owned(query.space);
+    let active_doc_id = blank_owned(query.active_doc_id);
     let budget = query.budget_tokens.unwrap_or(180) as usize;
-    let glossary = block(move || state.engine.export_glossary(space.as_deref(), budget)).await?;
+    let glossary = block(move || {
+        state.engine.export_glossary_for_context(
+            space.as_deref(),
+            active_doc_id.as_deref(),
+            &[],
+            budget,
+        )
+    })
+    .await?;
     Ok(Json(GlossaryBody::from(glossary)))
 }
 
@@ -254,6 +273,53 @@ async fn import_folder(
     Ok(Json(report))
 }
 
+async fn suggest_links(
+    State(state): State<AppState>,
+    body: Result<Json<SuggestLinksBody>, JsonRejection>,
+) -> Result<Json<SuggestLinksResponse>, ApiError> {
+    let body = json_body(body)?;
+    if body.body.trim().is_empty() {
+        return Err(ApiError::bad_request("body is required"));
+    }
+    let doc_id = blank_owned(body.doc_id);
+    let limit = body.limit.unwrap_or(0);
+    let suggestions = block(move || {
+        state
+            .engine
+            .suggest_wikilinks(doc_id.as_deref(), &body.body, limit)
+    })
+    .await?;
+    Ok(Json(SuggestLinksResponse { suggestions }))
+}
+
+async fn mark_voice_feedback_sent(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<VoiceFeedbackBody>, ApiError> {
+    let target = id.clone();
+    block(move || state.engine.mark_voice_feedback_sent(&target)).await?;
+    Ok(Json(VoiceFeedbackBody {
+        feedback_sent: true,
+        id,
+    }))
+}
+
+async fn find(
+    State(state): State<AppState>,
+    query: Result<Query<FindParams>, QueryRejection>,
+) -> Result<Json<UnifiedFindResult>, ApiError> {
+    let query = query_params(query)?;
+    let scope = parse_find_scope(query.scope.as_deref())?;
+    let request = UnifiedFindQuery {
+        query: blank_owned(query.q),
+        scope,
+        space: blank_owned(query.space),
+        related_to: blank_owned(query.related_to),
+        limit: query.limit.unwrap_or(8) as usize,
+    };
+    Ok(Json(block(move || state.engine.unified_find(&request)).await?))
+}
+
 async fn search(
     State(state): State<AppState>,
     query: Result<Query<SearchParams>, QueryRejection>,
@@ -349,6 +415,17 @@ async fn supersede_memory(
     let input = create_input(json_body(body)?);
     let record = block(move || state.engine.supersede_memory(&id, &input)).await?;
     Ok(Json(record))
+}
+
+async fn update_memory(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    body: Result<Json<UpdateMemoryInput>, JsonRejection>,
+) -> Result<Json<MemoryRecord>, ApiError> {
+    let input = json_body(body)?;
+    Ok(Json(
+        block(move || state.engine.update_memory(&id, &input)).await?,
+    ))
 }
 
 async fn delete_memory(
@@ -523,6 +600,19 @@ fn asr_config_body(asr_server_url: &str) -> AsrConfigBody {
     }
 }
 
+fn parse_find_scope(scope: Option<&str>) -> Result<FindScope, ApiError> {
+    match blank_ref(scope)
+        .unwrap_or("all")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "all" => Ok(FindScope::All),
+        "notes" => Ok(FindScope::Notes),
+        "memories" => Ok(FindScope::Memories),
+        other => Err(ApiError::bad_request(format!("unknown find scope: {other}"))),
+    }
+}
+
 fn parse_mode(mode: Option<&str>) -> Result<SearchMode, ApiError> {
     match blank_ref(mode)
         .unwrap_or("hybrid")
@@ -564,6 +654,7 @@ struct GlossaryBody {
     terms: Vec<String>,
     entries: Vec<GlossaryEntry>,
     prompt: String,
+    hotwords: String,
     token_estimate: usize,
 }
 
@@ -578,6 +669,7 @@ impl From<DomainGlossary> for GlossaryBody {
             terms,
             entries: glossary.terms,
             prompt: glossary.prompt,
+            hotwords: glossary.hotwords,
             token_estimate: glossary.token_estimate,
         }
     }
@@ -616,6 +708,42 @@ struct GlossaryQuery {
     budget_tokens: Option<u32>,
     #[serde(default)]
     space: Option<String>,
+    #[serde(default)]
+    active_doc_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SuggestLinksBody {
+    #[serde(default)]
+    doc_id: Option<String>,
+    body: String,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+#[derive(Serialize)]
+struct SuggestLinksResponse {
+    suggestions: Vec<WikilinkSuggestion>,
+}
+
+#[derive(Serialize)]
+struct VoiceFeedbackBody {
+    feedback_sent: bool,
+    id: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct FindParams {
+    #[serde(default)]
+    q: Option<String>,
+    #[serde(default)]
+    scope: Option<String>,
+    #[serde(default)]
+    space: Option<String>,
+    #[serde(default)]
+    related_to: Option<String>,
+    #[serde(default)]
+    limit: Option<u32>,
 }
 
 #[derive(Debug, Deserialize)]

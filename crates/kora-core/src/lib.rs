@@ -21,20 +21,22 @@ pub use embedder::{
 pub use engine::{EmbeddingReindexReport, KoraEngine, KoraStatus, ReindexProgress};
 pub use error::{KoraError, KoraResult};
 pub use glossary::{
-    export_domain_glossary, DomainGlossary, GlossaryEntry, DEFAULT_GLOSSARY_TOKENS,
+    export_domain_glossary, export_domain_glossary_for_context, DomainGlossary, GlossaryEntry,
+    DEFAULT_GLOSSARY_TOKENS,
 };
 pub use graph::{
-    extract_entities, graph_neighbors, graph_snapshot, graph_snapshot_with_options, rebuild_graph,
-    strip_non_prose, GraphEdge, GraphNeighborhood, GraphNode, GraphRebuildReport, GraphSnapshot,
-    GraphSnapshotOptions,
+    extract_entities, get_backlinks, graph_neighbors, graph_snapshot, graph_snapshot_with_options,
+    rebuild_graph, strip_non_prose, suggest_wikilinks, BacklinkRef, GraphEdge, GraphNeighborhood,
+    GraphNode, GraphRebuildReport, GraphSnapshot, GraphSnapshotOptions, WikilinkSuggestion,
 };
 pub use memory::{
     approve_inbox_item, compile_briefing, create_memory, default_conflict_threshold, delete_memory,
     effective_strength, find_conflict_candidates, list_inbox, list_memories, propose_memory,
-    recall_memories, reject_inbox_item, set_pin, supersede_memory, ConflictCandidate,
+    recall_memories, reject_inbox_item, set_pin, supersede_memory, AgentContext, ConflictCandidate,
     CreateMemoryInput, InboxItem, MemoryBriefing, MemoryHit, MemoryKind, MemoryRecord,
-    MemoryStatus, ProposeMemoryInput, DEFAULT_BRIEFING_TOKENS, DEFAULT_CONFLICT_THRESHOLD,
-    HASH_CONFLICT_THRESHOLD, NEURAL_CONFLICT_THRESHOLD,
+    MemoryStatus, ProposeMemoryInput, SourceDocRef, UpdateMemoryInput, DEFAULT_BRIEFING_TOKENS,
+    DEFAULT_CONFLICT_THRESHOLD, DEFAULT_CONTEXT_TOKENS, HASH_CONFLICT_THRESHOLD,
+    NEURAL_CONFLICT_THRESHOLD,
 };
 #[cfg(feature = "onnx")]
 pub use onnx_embedder::OnnxEmbedder;
@@ -44,11 +46,16 @@ pub use onnx_embedder::{
 };
 pub use paths::KoraPaths;
 pub use rusqlite::Connection;
-pub use search::{hybrid_search, SearchHit, SearchMode, SearchQuery};
+pub use search::{
+    hybrid_search, FindScope, SearchHit, SearchMode, SearchQuery, UnifiedFindQuery,
+    UnifiedFindResult,
+};
 pub use tokenizer::{build_fts_query, estimate_tokens, is_cjk_han, tokenize_for_fts};
 pub use vault::{
-    chunk_markdown, create_note, delete_note, extract_inline_tags, extract_wikilinks, get_note,
-    import_folder, ingest_file, list_notes, list_spaces, parse_note_markdown, reindex_document,
-    render_note_markdown, update_note, ChunkDraft, FolderImportReport, NoteDetail, NoteFrontMatter,
-    NoteInput, NoteRecord, SpaceSummary, DEFAULT_CHUNK_CHARS, DEFAULT_IMPORT_MAX_FILES,
+    append_to_note, chunk_markdown, create_note, delete_note, extract_inline_tags, extract_wikilinks,
+    find_note_by_title, get_note, get_voice_meta, import_folder, ingest_file, list_notes,
+    list_spaces, mark_voice_feedback_sent, parse_note_markdown, reindex_document,
+    render_note_markdown, set_voice_meta, update_note, ChunkDraft, FolderImportReport, NoteDetail,
+    NoteFrontMatter, NoteInput, NoteRecord, SpaceSummary, VoiceNoteMeta, VoiceNoteMetaInput,
+    DEFAULT_CHUNK_CHARS, DEFAULT_IMPORT_MAX_FILES,
 };

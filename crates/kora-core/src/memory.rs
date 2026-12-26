@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use chrono::SecondsFormat;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use uuid::Uuid;
 
 use crate::db::with_immediate_tx;
@@ -171,6 +171,25 @@ pub struct ConflictCandidate {
 pub struct InboxItem {
     pub memory: MemoryRecord,
     pub conflict_candidates: Vec<ConflictCandidate>,
+    #[serde(default)]
+    pub source_docs: Vec<SourceDocRef>,
+}
+
+/// Resolved source note for an inbox proposal.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SourceDocRef {
+    pub id: String,
+    pub title: String,
+    pub space: String,
+}
+
+/// Partial update for an existing memory card.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct UpdateMemoryInput {
+    pub text: Option<String>,
+    pub kind: Option<String>,
+    pub space: Option<String>,
+    pub pinned: Option<bool>,
 }
 
 /// One recalled memory and its combined score.
@@ -188,7 +207,22 @@ pub struct MemoryBriefing {
     pub pinned_count: usize,
     pub active_included: usize,
     pub inbox_pending: usize,
+    #[serde(default)]
+    pub memory_ids: Vec<String>,
 }
+
+/// Token-budgeted agent context: briefing plus topic-relevant active memories.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AgentContext {
+    pub profile_markdown: String,
+    pub relevant_memories: Vec<MemoryHit>,
+    pub spaces: Vec<crate::vault::SpaceSummary>,
+    pub pending_inbox_count: i64,
+    pub token_estimate: usize,
+}
+
+/// Default `compile_context` token budget.
+pub const DEFAULT_CONTEXT_TOKENS: usize = 600;
 
 struct LoadedMemory {
     record: MemoryRecord,
@@ -326,9 +360,11 @@ pub fn list_inbox(
             &active,
             threshold,
         );
+        let source_docs = resolve_source_docs(conn, &item.record.source_doc_ids)?;
         items.push(InboxItem {
             memory: item.record,
             conflict_candidates: candidates,
+            source_docs,
         });
     }
     Ok(items)
@@ -568,6 +604,7 @@ pub fn compile_briefing(
     let mut other_lines = Vec::new();
     let mut pinned_count = 0usize;
     let mut active_included = 0usize;
+    let mut memory_ids = Vec::new();
     for item in &active {
         let line = one_line(&item.record.text);
         let profile_section = matches!(
@@ -589,6 +626,7 @@ pub fn compile_briefing(
             break;
         }
         active_included += 1;
+        memory_ids.push(item.record.id.clone());
         if item.record.pinned {
             pinned_count += 1;
         }
@@ -600,7 +638,154 @@ pub fn compile_briefing(
         pinned_count,
         active_included,
         inbox_pending: count_inbox(conn, space)?,
+        memory_ids,
     })
+}
+
+/// Compile briefing plus optional topic recall. Inbox/superseded text never leaks.
+pub(crate) fn compile_context_from_vector(
+    conn: &Connection,
+    space: Option<&str>,
+    topic: Option<&str>,
+    topic_vector: &[f32],
+    budget_tokens: usize,
+) -> KoraResult<AgentContext> {
+    let budget = if budget_tokens == 0 {
+        DEFAULT_CONTEXT_TOKENS
+    } else {
+        budget_tokens
+    };
+    let briefing = compile_briefing(conn, budget, space)?;
+    let mut relevant_memories = Vec::new();
+    if let Some(topic) = topic.map(str::trim).filter(|value| !value.is_empty()) {
+        let recalled = recall_memories_from_vector(conn, topic, topic_vector, space, false, 5)?;
+        let included: HashSet<&str> = briefing.memory_ids.iter().map(String::as_str).collect();
+        relevant_memories = recalled
+            .into_iter()
+            .filter(|hit| !included.contains(hit.memory.id.as_str()))
+            .collect();
+    }
+    let spaces = crate::vault::list_spaces(conn)?;
+    let mut token_estimate = briefing.token_estimate;
+    for hit in &relevant_memories {
+        token_estimate = token_estimate.saturating_add(estimate_tokens(&hit.memory.text));
+    }
+    Ok(AgentContext {
+        profile_markdown: briefing.markdown,
+        relevant_memories,
+        spaces,
+        pending_inbox_count: i64::try_from(briefing.inbox_pending).unwrap_or(i64::MAX),
+        token_estimate,
+    })
+}
+
+pub(crate) struct PreparedMemoryUpdate {
+    pub text: Option<(String, String, Vec<u8>)>,
+    pub kind: Option<MemoryKind>,
+    pub space: Option<String>,
+    pub pinned: Option<bool>,
+}
+
+pub(crate) fn prepare_memory_update(
+    embedder: &dyn Embedder,
+    input: &UpdateMemoryInput,
+) -> KoraResult<PreparedMemoryUpdate> {
+    let text = match input.text.as_deref() {
+        Some(value) => {
+            let text = require_text(value)?;
+            let tokens = tokenize_for_fts(&text);
+            let vector = encode_f32_le(&embedder.embed(&text));
+            Some((text, tokens, vector))
+        }
+        None => None,
+    };
+    let kind = match input.kind.as_deref() {
+        Some(value) => Some(MemoryKind::parse(value)?),
+        None => None,
+    };
+    let space = match input.space.as_deref() {
+        Some(value) => Some(clean_space(value)?),
+        None => None,
+    };
+    Ok(PreparedMemoryUpdate {
+        text,
+        kind,
+        space,
+        pinned: input.pinned,
+    })
+}
+
+pub(crate) fn apply_memory_update(
+    conn: &Connection,
+    id: &str,
+    prepared: &PreparedMemoryUpdate,
+) -> KoraResult<MemoryRecord> {
+    with_immediate_tx(conn, |tx| {
+        let current = fetch_required(tx, id)?;
+        let text = prepared
+            .text
+            .as_ref()
+            .map(|(text, _, _)| text.clone())
+            .unwrap_or_else(|| current.record.text.clone());
+        let tokens = prepared
+            .text
+            .as_ref()
+            .map(|(_, tokens, _)| tokens.clone())
+            .unwrap_or_else(|| current.record.search_tokens.clone());
+        let vector = prepared
+            .text
+            .as_ref()
+            .map(|(_, _, vector)| vector.clone())
+            .unwrap_or_else(|| encode_f32_le(&current.vector));
+        let kind = prepared.kind.unwrap_or(current.record.kind);
+        let space = prepared
+            .space
+            .clone()
+            .unwrap_or_else(|| current.record.space.clone());
+        let pinned = prepared.pinned.unwrap_or(current.record.pinned);
+        let now = utc_now();
+        tx.execute(
+            "UPDATE memories
+             SET text = ?1, kind = ?2, space = ?3, pinned = ?4,
+                 decay_half_life_days = ?5, search_tokens = ?6, vector = ?7, updated_at = ?8
+             WHERE id = ?9",
+            params![
+                text,
+                kind.as_str(),
+                space,
+                i64::from(pinned),
+                kind.half_life_days(),
+                tokens,
+                vector,
+                now,
+                id,
+            ],
+        )?;
+        Ok(fetch_required(tx, id)?.record)
+    })
+}
+
+fn resolve_source_docs(conn: &Connection, ids: &[String]) -> KoraResult<Vec<SourceDocRef>> {
+    let mut out = Vec::new();
+    for id in ids {
+        let found = conn
+            .query_row(
+                "SELECT id, title, space FROM documents WHERE id = ?1",
+                [id],
+                |row| {
+                    Ok(SourceDocRef {
+                        id: row.get(0)?,
+                        title: row.get(1)?,
+                        space: row.get(2)?,
+                    })
+                },
+            )
+            .optional()?;
+        if let Some(doc) = found {
+            out.push(doc);
+        }
+    }
+    Ok(out)
 }
 
 #[allow(clippy::too_many_arguments)]
