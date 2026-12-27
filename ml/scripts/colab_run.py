@@ -216,7 +216,7 @@ def build_repo_tarball(project_root: Path, output_tar: Path) -> Path:
         if candidate.is_file():
             files.append(candidate)
 
-    for dirname in ("src", "scripts", "configs"):
+    for dirname in ("src", "scripts", "configs", "benchmarks"):
         directory = root / dirname
         if not directory.is_dir():
             continue

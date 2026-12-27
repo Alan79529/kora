@@ -52,6 +52,8 @@ class TrainConfig(BaseModel):
     brier_weight: float = 0.0
     dpo_beta: float = 0.1
     dpo_margin: float = 0.0
+    dpo_mode: Literal["logp", "logodds_cal"] = "logp"
+    sft_anchor_weight: float = 0.25
     hf_repo_id: str | None = None
     gradient_checkpointing: bool = True
 

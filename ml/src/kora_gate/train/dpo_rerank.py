@@ -176,22 +176,31 @@ def collate_dpo_pairs(
     return {"ids": [item["id"] for item in batch], "chosen": chosen, "rejected": rejected}
 
 
-def _relevant_logprobs(model: Any, batch: dict[str, Any]) -> Any:
-    import torch.nn.functional as F
-
+def _score_option_logits(model: Any, batch: dict[str, Any]) -> Any:
     out = model(
         input_ids=batch["input_ids"],
         attention_mask=batch["attention_mask"],
         use_cache=False,
     )
-    opt_logits = gather_option_logits(
+    return gather_option_logits(
         out.logits.float(),
         batch["attention_mask"],
         batch["option_ids"],
         batch["option_mask"],
     )
+
+
+def _relevant_logprobs(model: Any, batch: dict[str, Any]) -> Any:
+    import torch.nn.functional as F
+
+    opt_logits = _score_option_logits(model, batch)
     log_probs = F.log_softmax(opt_logits.float(), dim=-1)
     return log_probs[:, RELEVANT_OPTION_INDEX]
+
+
+def _relevant_logodds(opt_logits: Any) -> Any:
+    """Symmetric binary log-odds z_R - z_I (prevents asymmetric log P(R) collapse)."""
+    return opt_logits[:, 0] - opt_logits[:, 1]
 
 
 def train_pairwise_dpo(cfg: TrainConfig) -> dict[str, Any]:
@@ -297,25 +306,70 @@ def train_pairwise_dpo(cfg: TrainConfig) -> dict[str, Any]:
             rejected = _batch_to_torch(raw_pair["rejected"], device)
             sft_batch = _batch_to_torch(_next_sft(), device)
             with torch.amp.autocast("cuda", dtype=autocast_dtype, enabled=use_autocast):
-                policy_chosen = _relevant_logprobs(model, chosen)
-                policy_rejected = _relevant_logprobs(model, rejected)
-                with torch.no_grad():
-                    disable = getattr(model, "disable_adapter", None)
-                    if callable(disable):
-                        with disable():
-                            ref_chosen = _relevant_logprobs(model, chosen)
-                            ref_rejected = _relevant_logprobs(model, rejected)
-                    else:
-                        ref_chosen = policy_chosen.detach()
-                        ref_rejected = policy_rejected.detach()
-                dpo_loss = compute_pairwise_dpo_loss(
-                    policy_chosen,
-                    policy_rejected,
-                    ref_chosen,
-                    ref_rejected,
-                    beta=cfg.dpo_beta,
-                    margin=cfg.dpo_margin,
-                )
+                if cfg.dpo_mode == "logodds_cal":
+                    pi_chosen_logits = _score_option_logits(model, chosen)
+                    pi_rejected_logits = _score_option_logits(model, rejected)
+                    policy_chosen = _relevant_logodds(pi_chosen_logits)
+                    policy_rejected = _relevant_logodds(pi_rejected_logits)
+                    with torch.no_grad():
+                        disable = getattr(model, "disable_adapter", None)
+                        if callable(disable):
+                            with disable():
+                                ref_chosen = _relevant_logodds(_score_option_logits(model, chosen))
+                                ref_rejected = _relevant_logodds(
+                                    _score_option_logits(model, rejected)
+                                )
+                        else:
+                            ref_chosen = policy_chosen.detach()
+                            ref_rejected = policy_rejected.detach()
+                    dpo_loss = compute_pairwise_dpo_loss(
+                        policy_chosen,
+                        policy_rejected,
+                        ref_chosen,
+                        ref_rejected,
+                        beta=cfg.dpo_beta,
+                        margin=cfg.dpo_margin,
+                    )
+                    scale_reg = 0.01 * (
+                        (policy_chosen - ref_chosen).pow(2).mean()
+                        + (policy_rejected - ref_rejected).pow(2).mean()
+                    )
+                    rej_targets = torch.ones_like(chosen["target_idx"])
+                    pw_chosen = compute_single_step_loss(
+                        pi_chosen_logits,
+                        chosen["target_idx"],
+                        option_mask=chosen["option_mask"],
+                        label_smoothing=0.05,
+                        brier_weight=max(cfg.brier_weight, 0.2),
+                    )
+                    pw_rejected = compute_single_step_loss(
+                        pi_rejected_logits,
+                        rej_targets,
+                        option_mask=rejected["option_mask"],
+                        label_smoothing=0.05,
+                        brier_weight=max(cfg.brier_weight, 0.2),
+                    )
+                    pref_loss = dpo_loss + scale_reg + 0.25 * (pw_chosen + pw_rejected)
+                else:
+                    policy_chosen = _relevant_logprobs(model, chosen)
+                    policy_rejected = _relevant_logprobs(model, rejected)
+                    with torch.no_grad():
+                        disable = getattr(model, "disable_adapter", None)
+                        if callable(disable):
+                            with disable():
+                                ref_chosen = _relevant_logprobs(model, chosen)
+                                ref_rejected = _relevant_logprobs(model, rejected)
+                        else:
+                            ref_chosen = policy_chosen.detach()
+                            ref_rejected = policy_rejected.detach()
+                    pref_loss = compute_pairwise_dpo_loss(
+                        policy_chosen,
+                        policy_rejected,
+                        ref_chosen,
+                        ref_rejected,
+                        beta=cfg.dpo_beta,
+                        margin=cfg.dpo_margin,
+                    )
                 sft_out = model(
                     input_ids=sft_batch["input_ids"],
                     attention_mask=sft_batch["attention_mask"],
@@ -331,8 +385,11 @@ def train_pairwise_dpo(cfg: TrainConfig) -> dict[str, Any]:
                     sft_logits,
                     sft_batch["target_idx"],
                     option_mask=sft_batch["option_mask"],
+                    label_smoothing=cfg.label_smoothing,
+                    brier_weight=cfg.brier_weight,
                 )
-                loss = (dpo_loss + SFT_ANCHOR_WEIGHT * sft_loss) / max(1, cfg.grad_accum)
+                anchor_w = float(cfg.sft_anchor_weight or SFT_ANCHOR_WEIGHT)
+                loss = (pref_loss + anchor_w * sft_loss) / max(1, cfg.grad_accum)
             scaler.scale(loss).backward()
             running += float(loss.detach().cpu()) * max(1, cfg.grad_accum)
             n_batches += 1
