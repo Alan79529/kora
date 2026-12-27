@@ -9,6 +9,10 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::db::with_immediate_tx;
 use crate::embedder::{encode_f32_le, Embedder, PendingEmbedder};
+use crate::gate::{
+    lazy_auto_gate, GateDecision, GateLabel, KoraGate, NoopKoraGate, RelationDecision,
+    SafetyDecision,
+};
 use crate::glossary::{export_domain_glossary, export_domain_glossary_for_context, DomainGlossary};
 use crate::graph::{
     get_backlinks, graph_neighbors, graph_snapshot_with_options as snapshot_with_options,
@@ -85,8 +89,26 @@ pub struct KoraStatus {
     pub edge_count: i64,
     pub spaces: Vec<SpaceSummary>,
     pub embedder_model: String,
+    /// Present when a local Kora-Gate pack is active.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate_model: Option<String>,
     /// Cheap change token: row counts + `MAX(updated_at)` + `SUM(access_count)`.
     pub state_fingerprint: String,
+}
+
+/// One existing memory scored against a proposal by Kora-Gate.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MemoryProposalRelation {
+    pub existing_id: String,
+    pub existing_text: String,
+    pub decision: RelationDecision,
+}
+
+/// Safety + relation analysis for an inbox proposal when Kora-Gate is active.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MemoryProposalAnalysis {
+    pub safety: SafetyDecision,
+    pub relations: Vec<MemoryProposalRelation>,
 }
 
 /// Shared engine for the desktop app and `kora-mcp`.
@@ -96,6 +118,7 @@ pub struct KoraStatus {
 pub struct KoraEngine {
     paths: KoraPaths,
     embedder: Box<dyn Embedder>,
+    gate: Box<dyn KoraGate>,
     conn: Mutex<Connection>,
     reindex_progress: Arc<Mutex<ReindexProgress>>,
     reindex_running: Arc<AtomicBool>,
@@ -123,6 +146,7 @@ impl KoraEngine {
         Ok(Self {
             paths,
             embedder,
+            gate: Box::new(NoopKoraGate),
             conn: Mutex::new(conn),
             reindex_progress: Arc::new(Mutex::new(ReindexProgress {
                 active: false,
@@ -135,6 +159,14 @@ impl KoraEngine {
         })
     }
 
+    /// Replace the System-1 gate. Used by tests and by [`Self::open_auto`] /
+    /// [`Self::open_auto_lazy`].
+    #[must_use]
+    pub fn with_gate(mut self, gate: Box<dyn KoraGate>) -> Self {
+        self.gate = gate;
+        self
+    }
+
     /// Open the vault and auto-select a local ONNX embedder when model files exist.
     ///
     /// Falls back to [`crate::LocalBilingualEmbedder`] when
@@ -142,14 +174,16 @@ impl KoraEngine {
     pub fn open_auto(home: Option<&Path>) -> KoraResult<Self> {
         let paths = KoraPaths::resolve(home)?;
         let embedder = auto_embedder(&paths);
-        Self::open_with_embedder(Some(paths.root.as_path()), embedder)
+        let gate = lazy_auto_gate(&paths);
+        Ok(Self::open_with_embedder(Some(paths.root.as_path()), embedder)?.with_gate(gate))
     }
 
     /// Open the vault without loading ONNX until the first embed call.
     pub fn open_auto_lazy(home: Option<&Path>) -> KoraResult<Self> {
         let paths = KoraPaths::resolve(home)?;
         let embedder = lazy_auto_embedder(&paths);
-        Self::open_with_embedder(Some(paths.root.as_path()), embedder)
+        let gate = lazy_auto_gate(&paths);
+        Ok(Self::open_with_embedder(Some(paths.root.as_path()), embedder)?.with_gate(gate))
     }
 
     /// Recursively import Markdown / text / PDF files from an Obsidian vault or folder.
@@ -341,6 +375,10 @@ impl KoraEngine {
             edge_count: scalar(&conn, "SELECT COUNT(*) FROM edges")?,
             spaces: list_spaces(&conn)?,
             embedder_model: self.embedder.model_name().to_string(),
+            gate_model: self
+                .gate
+                .is_active()
+                .then(|| self.gate.model_name().to_string()),
             state_fingerprint: state_fingerprint(&conn)?,
         })
     }
@@ -602,6 +640,44 @@ impl KoraEngine {
         find_conflict_candidates_from_vector(&conn, &vector, space, threshold, limit)
     }
 
+    /// Run Kora-Gate safety + relation analysis for a proposed memory.
+    ///
+    /// Returns `Ok(None)` when the gate is inactive so v3 inbox behavior stays
+    /// unchanged. Safety, candidate lookup, and relation classification never
+    /// hold the SQLite mutex across ONNX inference.
+    pub fn analyze_memory_proposal(
+        &self,
+        text: &str,
+        space: Option<&str>,
+        provenance: &str,
+    ) -> KoraResult<Option<MemoryProposalAnalysis>> {
+        if !self.gate.is_active() {
+            return Ok(None);
+        }
+        let safety = self.gate.check_safety(text, provenance)?;
+        let threshold = if self.embedder.is_neural() {
+            0.25
+        } else {
+            0.05
+        };
+        let candidates = self.find_conflict_candidates(text, space, threshold, 3)?;
+        let mut relations = Vec::with_capacity(candidates.len());
+        for candidate in candidates {
+            let decision = self.gate.classify_relation(
+                &candidate.memory.text,
+                text,
+                &candidate.memory.created_at,
+                "",
+            )?;
+            relations.push(MemoryProposalRelation {
+                existing_id: candidate.memory.id,
+                existing_text: candidate.memory.text,
+                decision,
+            });
+        }
+        Ok(Some(MemoryProposalAnalysis { safety, relations }))
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn approve_inbox_item(
         &self,
@@ -711,75 +787,150 @@ impl KoraEngine {
             .as_deref()
             .map(str::trim)
             .filter(|value| !value.is_empty());
+        let related_to = query
+            .related_to
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let mut gate_decision: Option<GateDecision> = None;
+        if self.gate.is_active() && raw_query.is_some() && related_to.is_none() {
+            let text = raw_query.unwrap_or("");
+            let space_str = query.space.as_deref().unwrap_or("general");
+            let decision = self.gate.decide_gate(text, space_str, "")?;
+            if decision.label == GateLabel::Abstain && decision.p_abstain >= 0.70 {
+                return Ok(UnifiedFindResult {
+                    notes: Vec::new(),
+                    recent_notes: Vec::new(),
+                    memories: Vec::new(),
+                    related_entities: Vec::new(),
+                    gate_decision: Some(decision),
+                    gate_abstained: true,
+                });
+            }
+            gate_decision = Some(decision);
+        }
         let query_vector = match raw_query {
             Some(value) => self.embedder.embed(value),
             None => Vec::new(),
         };
         let model = self.embedder.model_name().to_string();
-        let conn = self.lock()?;
-        let mut result = UnifiedFindResult {
-            notes: Vec::new(),
-            recent_notes: Vec::new(),
-            memories: Vec::new(),
-            related_entities: Vec::new(),
+        let mut result = {
+            let conn = self.lock()?;
+            let mut result = UnifiedFindResult {
+                notes: Vec::new(),
+                recent_notes: Vec::new(),
+                memories: Vec::new(),
+                related_entities: Vec::new(),
+                gate_decision: None,
+                gate_abstained: false,
+            };
+            match raw_query {
+                None => {
+                    if matches!(query.scope, FindScope::All | FindScope::Notes) {
+                        result.recent_notes = list_notes(
+                            &conn,
+                            query.space.as_deref(),
+                            i64::try_from(limit).unwrap_or(i64::MAX),
+                            0,
+                        )?;
+                    }
+                    if matches!(query.scope, FindScope::All | FindScope::Memories) {
+                        result.memories = list_memories(
+                            &conn,
+                            Some("active"),
+                            query.space.as_deref(),
+                            false,
+                            limit,
+                        )?
+                        .into_iter()
+                        .map(|memory| MemoryHit {
+                            score: memory.effective_strength,
+                            memory,
+                        })
+                        .collect();
+                    }
+                }
+                Some(text) => {
+                    if matches!(query.scope, FindScope::All | FindScope::Notes) {
+                        let mut search = SearchQuery::new(text);
+                        search.space = query.space.clone();
+                        search.limit = limit;
+                        search.dedup_by_doc = true;
+                        result.notes =
+                            hybrid_search_with_vector(&conn, &search, &query_vector, &model)?;
+                    }
+                    if matches!(query.scope, FindScope::All | FindScope::Memories) {
+                        result.memories = recall_memories_from_vector(
+                            &conn,
+                            text,
+                            &query_vector,
+                            query.space.as_deref(),
+                            false,
+                            limit,
+                        )?;
+                    }
+                }
+            }
+            if let Some(related) = related_to {
+                match graph_neighbors(&conn, related, 1, limit) {
+                    Ok(neighborhood) => {
+                        result.related_entities = neighborhood_nodes(neighborhood);
+                    }
+                    Err(KoraError::NotFound { .. } | KoraError::Invalid { .. }) => {}
+                    Err(err) => return Err(err),
+                }
+            }
+            result
         };
-        match raw_query {
-            None => {
-                if matches!(query.scope, FindScope::All | FindScope::Notes) {
-                    result.recent_notes = list_notes(
-                        &conn,
-                        query.space.as_deref(),
-                        i64::try_from(limit).unwrap_or(i64::MAX),
-                        0,
-                    )?;
-                }
-                if matches!(query.scope, FindScope::All | FindScope::Memories) {
-                    result.memories =
-                        list_memories(&conn, Some("active"), query.space.as_deref(), false, limit)?
-                            .into_iter()
-                            .map(|memory| MemoryHit {
-                                score: memory.effective_strength,
-                                memory,
-                            })
-                            .collect();
-                }
-            }
-            Some(text) => {
-                if matches!(query.scope, FindScope::All | FindScope::Notes) {
-                    let mut search = SearchQuery::new(text);
-                    search.space = query.space.clone();
-                    search.limit = limit;
-                    search.dedup_by_doc = true;
-                    result.notes =
-                        hybrid_search_with_vector(&conn, &search, &query_vector, &model)?;
-                }
-                if matches!(query.scope, FindScope::All | FindScope::Memories) {
-                    result.memories = recall_memories_from_vector(
-                        &conn,
-                        text,
-                        &query_vector,
-                        query.space.as_deref(),
-                        false,
-                        limit,
-                    )?;
-                }
-            }
-        }
-        if let Some(related) = query
-            .related_to
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
-            match graph_neighbors(&conn, related, 1, limit) {
-                Ok(neighborhood) => {
-                    result.related_entities = neighborhood_nodes(neighborhood);
-                }
-                Err(KoraError::NotFound { .. } | KoraError::Invalid { .. }) => {}
-                Err(err) => return Err(err),
-            }
+        if let (Some(decision), Some(text)) = (gate_decision, raw_query) {
+            self.rerank_unified_find_with_gate(&mut result, text)?;
+            result.gate_decision = Some(decision);
         }
         Ok(result)
+    }
+
+    fn rerank_unified_find_with_gate(
+        &self,
+        result: &mut UnifiedFindResult,
+        query: &str,
+    ) -> KoraResult<()> {
+        let note_n = result.notes.len().min(6);
+        for hit in result.notes.iter_mut().take(note_n) {
+            let candidate = if hit.snippet.trim().is_empty() {
+                hit.title.as_str()
+            } else {
+                hit.snippet.as_str()
+            };
+            let scored = self
+                .gate
+                .score_candidate(query, candidate, "", "", "note")?;
+            hit.score = f64::from(scored.p_relevant);
+        }
+        result.notes[..note_n].sort_by(|left, right| {
+            right
+                .score
+                .partial_cmp(&left.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+
+        let memory_n = result.memories.len().min(6);
+        for hit in result.memories.iter_mut().take(memory_n) {
+            let scored = self.gate.score_candidate(
+                query,
+                &hit.memory.text,
+                "",
+                &hit.memory.updated_at,
+                "memory",
+            )?;
+            hit.score = f64::from(scored.p_relevant);
+        }
+        result.memories[..memory_n].sort_by(|left, right| {
+            right
+                .score
+                .partial_cmp(&left.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        Ok(())
     }
 
     pub fn graph_snapshot(

@@ -5,6 +5,7 @@ pub mod db;
 pub mod embedder;
 pub mod engine;
 pub mod error;
+pub mod gate;
 pub mod glossary;
 pub mod graph;
 pub mod ingest;
@@ -19,8 +20,18 @@ pub use db::{configure_connection, init_schema, open_db};
 pub use embedder::{
     cosine_similarity, decode_f32_le, encode_f32_le, Embedder, LocalBilingualEmbedder,
 };
-pub use engine::{EmbeddingReindexReport, KoraEngine, KoraStatus, ReindexProgress};
+pub use engine::{
+    EmbeddingReindexReport, KoraEngine, KoraStatus, MemoryProposalAnalysis, MemoryProposalRelation,
+    ReindexProgress,
+};
 pub use error::{KoraError, KoraResult};
+#[cfg(feature = "onnx")]
+pub use gate::OnnxKoraGate;
+pub use gate::{
+    format_gate_prompt, format_relation_prompt, format_safety_prompt, format_score_prompt,
+    lazy_auto_gate, GateDecision, GateLabel, GateTemperatures, KoraGate, KoraGateConfig,
+    NoopKoraGate, RelationDecision, RelationLabel, SafetyDecision, SafetyLabel, ScoreDecision,
+};
 pub use glossary::{
     export_domain_glossary, export_domain_glossary_for_context, DomainGlossary, GlossaryEntry,
     DEFAULT_GLOSSARY_TOKENS,

@@ -4,8 +4,8 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use kora_core::{
-    FindScope, KoraEngine, LocalBilingualEmbedder, NoteInput, ProposeMemoryInput, UnifiedFindQuery,
-    DEFAULT_CONTEXT_TOKENS, DEFAULT_GLOSSARY_TOKENS, HASH_CONFLICT_THRESHOLD,
+    FindScope, KoraEngine, LocalBilingualEmbedder, NoteInput, ProposeMemoryInput, SafetyLabel,
+    UnifiedFindQuery, DEFAULT_CONTEXT_TOKENS, DEFAULT_GLOSSARY_TOKENS, HASH_CONFLICT_THRESHOLD,
     NEURAL_CONFLICT_THRESHOLD,
 };
 use serde_json::{json, Map, Value};
@@ -464,6 +464,17 @@ fn kora_remember(engine: &KoraEngine, args: &Value) -> Result<Value, String> {
         source_doc_ids: optional_string_array(args, "sources")?.unwrap_or_default(),
         supersedes_hint: optional_owned(args, "replaces")?,
     };
+    let analysis = engine
+        .analyze_memory_proposal(&input.text, input.space.as_deref(), "agent_proposal")
+        .map_err(|err| err.to_string())?;
+    if let Some(analysis) = analysis.as_ref() {
+        if analysis.safety.label == SafetyLabel::Unsafe && analysis.safety.p_unsafe >= 0.75 {
+            return Err(
+                "Kora-Gate flagged potential prompt injection / unsafe content; the proposal was not written to the inbox."
+                    .to_string(),
+            );
+        }
+    }
     let record = engine
         .propose_memory(&input)
         .map_err(|err| err.to_string())?;
@@ -471,13 +482,17 @@ fn kora_remember(engine: &KoraEngine, args: &Value) -> Result<Value, String> {
     let candidates = engine
         .find_conflict_candidates(&record.text, Some(&record.space), threshold, 3)
         .map_err(|err| err.to_string())?;
-    Ok(json!({
+    let mut payload = json!({
         "id": record.id,
         "status": "inbox",
         "space": record.space,
         "category": record.kind.as_str(),
         "conflict_candidates_count": candidates.len(),
-    }))
+    });
+    if let Some(analysis) = analysis {
+        payload["gate_analysis"] = serde_json::to_value(analysis).map_err(|err| err.to_string())?;
+    }
+    Ok(payload)
 }
 
 fn conflict_threshold(engine: &KoraEngine) -> Result<f32, String> {
