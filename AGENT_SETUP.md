@@ -43,13 +43,18 @@ Do **not** put binaries or vault data inside a git worktree, and do **not** hard
 
 Detect the **current** host and its config file. If the current host is unclear, merge into **every config file that already exists** from the table. Do not invent configs for products that are not installed.
 
-| Host (examples) | Config file |
-| :--- | :--- |
-| Cursor | `~/.cursor/mcp.json` (Windows: `%USERPROFILE%\.cursor\mcp.json`) |
-| Claude Desktop | macOS: `~/Library/Application Support/Claude/claude_desktop_config.json` · Windows: `%APPDATA%\Claude\claude_desktop_config.json` |
-| Claude Code | `~/.claude.json` (Windows: `%USERPROFILE%\.claude.json`) |
-| Windsurf | `~/.codeium/windsurf/mcp_config.json` |
-| Antigravity | `~/.gemini/antigravity/mcp_config.json` |
+| Host (examples) | Config file | Format |
+| :--- | :--- | :--- |
+| Cursor | `~/.cursor/mcp.json` (Windows: `%USERPROFILE%\.cursor\mcp.json`) | Standard JSON (`mcpServers`) |
+| Claude Code | `~/.claude.json` (Windows: `%USERPROFILE%\.claude.json`) | Standard JSON (`mcpServers`) |
+| Claude Desktop | macOS: `~/Library/Application Support/Claude/claude_desktop_config.json` · Windows: `%APPDATA%\Claude\claude_desktop_config.json` | Standard JSON (`mcpServers`) |
+| Codex | `~/.codex/config.toml` (Windows: `%USERPROFILE%\.codex\config.toml`) | TOML (`[mcp_servers.kora]`) |
+| WorkBuddy | `~/.workbuddy/mcp.json` (Windows: `%USERPROFILE%\.workbuddy\mcp.json`) | Standard JSON (`mcpServers` + `"type": "stdio"`) |
+| OpenCode | `~/.config/opencode/opencode.json` (Windows: `%USERPROFILE%\.config\opencode\opencode.json`) | OpenCode JSON (`mcp.kora` local array) |
+| Antigravity | `~/.gemini/antigravity/mcp_config.json` | Standard JSON (`mcpServers`) |
+| Windsurf | `~/.codeium/windsurf/mcp_config.json` | Standard JSON (`mcpServers`) |
+| Qoder | `~/.qoder/settings.json` | Standard JSON (`mcpServers`) |
+| Trae | `~/.trae/mcp.json` | Standard JSON (`mcpServers`) |
 
 **Merge rules (mandatory):**
 
@@ -58,7 +63,7 @@ Detect the **current** host and its config file. If the current host is unclear,
 3. Ensure `mcpServers` is an object. Set **only** the `kora` key. **Do not delete or rewrite any other key.**
 4. Write pretty JSON with a trailing newline.
 
-Entry to write:
+Entry to write (Standard JSON — Cursor, Claude, Antigravity, Windsurf, Qoder, Trae; add `"type": "stdio"` for WorkBuddy):
 
 ```json
 {
@@ -67,6 +72,33 @@ Entry to write:
       "command": "kora-mcp",
       "args": [],
       "env": {
+        "KORA_HOME": "<default_vault>"
+      }
+    }
+  }
+}
+```
+
+Entry to write for **Codex** (`~/.codex/config.toml` — preserve comments & sibling tables):
+
+```toml
+[mcp_servers.kora]
+command = "kora-mcp"
+args = []
+
+[mcp_servers.kora.env]
+KORA_HOME = "<default_vault>"
+```
+
+Entry to write for **OpenCode** (`~/.config/opencode/opencode.json` — write under `mcp.servers.kora` if `mcp.servers` already exists, else `mcp.kora`):
+
+```json
+{
+  "mcp": {
+    "kora": {
+      "type": "local",
+      "command": ["kora-mcp"],
+      "environment": {
         "KORA_HOME": "<default_vault>"
       }
     }
@@ -163,7 +195,12 @@ Counts may be nonzero on an existing vault. If `"ok"` is missing or the process 
    | :--- | :--- |
    | Cursor | `~/.cursor/skills/kora/SKILL.md` (or project `.cursor/skills/kora/SKILL.md`) |
    | Claude Code | `~/.claude/skills/kora/SKILL.md` |
+   | Codex | `~/.codex/skills/kora/SKILL.md` and `~/.agents/skills/kora/SKILL.md` |
+   | WorkBuddy | `~/.workbuddy/skills/kora/SKILL.md` |
+   | OpenCode | `~/.config/opencode/skills/kora/SKILL.md` |
    | Antigravity | `~/.gemini/config/skills/kora/SKILL.md` |
+   | Qoder | `~/.qoder/skills/kora/SKILL.md` |
+   | Trae | `~/.trae/skills/kora/SKILL.md` |
    | Other | skip if no skill directory exists |
 
 2. Tell the human (one short sentence): **toggle/reload the Kora MCP server once** (or restart the agent window) so it picks up PATH + `mcp.json`.

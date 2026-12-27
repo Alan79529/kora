@@ -657,3 +657,63 @@ fn invalid_json_and_missing_note_are_reported() {
     );
     assert_eq!(legacy["error"]["code"], -32601, "{legacy}");
 }
+
+#[test]
+fn protocol_negotiation_and_strict_tool_schemas() {
+    fn assert_strict_schema(schema: &Value, path: &str) {
+        assert!(
+            schema.get("oneOf").is_none() && schema.get("anyOf").is_none(),
+            "ambiguous union at {path}: {schema}"
+        );
+        let ty = schema["type"]
+            .as_str()
+            .unwrap_or_else(|| panic!("missing type at {path}: {schema}"));
+        if ty == "object" {
+            assert_eq!(
+                schema["additionalProperties"],
+                json!(false),
+                "missing additionalProperties=false at {path}: {schema}"
+            );
+            if let Some(props) = schema.get("properties").and_then(Value::as_object) {
+                for (key, prop) in props {
+                    assert_strict_schema(prop, &format!("{path}.{key}"));
+                }
+            }
+        } else if ty == "array" {
+            let items = schema
+                .get("items")
+                .unwrap_or_else(|| panic!("array missing items at {path}: {schema}"));
+            assert_strict_schema(items, &format!("{path}[]"));
+        }
+    }
+
+    let home = tempfile::tempdir().expect("tempdir");
+    let mut session = Session::spawn(home.path());
+
+    for (req_ver, expected) in [
+        ("2024-11-05", "2024-11-05"),
+        ("2025-03-26", "2025-03-26"),
+        ("2025-06-18", "2025-06-18"),
+        ("2099-01-01", "2024-11-05"),
+    ] {
+        let init = session.call(
+            "initialize",
+            json!({
+                "protocolVersion": req_ver,
+                "capabilities": {},
+                "clientInfo": {"name": "compat-test", "version": "1.0"}
+            }),
+        );
+        assert_eq!(init["protocolVersion"], expected, "for {req_ver}: {init}");
+    }
+
+    let tools = session.call("tools/list", json!({}))["tools"]
+        .as_array()
+        .expect("tools")
+        .clone();
+    assert_eq!(tools.len(), 6);
+    for tool in &tools {
+        let name = tool["name"].as_str().expect("tool name");
+        assert_strict_schema(&tool["inputSchema"], name);
+    }
+}

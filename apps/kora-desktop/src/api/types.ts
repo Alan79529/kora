@@ -37,6 +37,8 @@ export interface HealthResponse {
 }
 
 export type AgentClientStatus = "connected" | "available" | "not_found";
+export type AgentSkillStatus = "synced" | "outdated" | "missing" | "unsupported";
+export type AgentConfigFormat = "json" | "toml" | "opencode_json";
 
 export interface AgentClientInfo {
   id: string;
@@ -45,6 +47,15 @@ export interface AgentClientInfo {
   status: AgentClientStatus;
   command_in_use: string | null;
   has_space_warning: boolean;
+  config_format?: AgentConfigFormat;
+  skill_status?: AgentSkillStatus;
+  skill_path?: string | null;
+  post_connect_hint?: string | null;
+}
+
+export interface SkillSyncReport {
+  updated_clients: string[];
+  paths_written: string[];
 }
 
 export interface AgentConnectResult {

@@ -1858,6 +1858,7 @@ fn write_l0_http_fixtures(root: &std::path::Path) -> L0IngestConfig {
         cursor_projects_dir: Some(root.join("projects")),
         whisperflow_history_json: Some(history),
         whisperflow_feedback_jsonl: Some(records),
+        ..L0IngestConfig::default()
     }
 }
 
@@ -1869,10 +1870,13 @@ async fn v4_ingest_relations_and_whisper_pairs_routes() {
     let (status, ingest) = get_json(app, "/v1/ingest/status").await;
     assert_eq!(status, StatusCode::OK, "{ingest}");
     let sources = ingest["sources"].as_array().expect("sources");
-    assert_eq!(sources.len(), 3, "{ingest}");
+    assert_eq!(sources.len(), 6, "{ingest}");
     assert_eq!(sources[0]["source"], "antigravity");
     assert_eq!(sources[1]["source"], "cursor");
     assert_eq!(sources[2]["source"], "whisperflow");
+    assert_eq!(sources[3]["source"], "codex");
+    assert_eq!(sources[4]["source"], "claude_code");
+    assert_eq!(sources[5]["source"], "workbuddy");
     assert!(ingest.get("total_events").is_some(), "{ingest}");
     assert!(ingest.get("pending_dream_events").is_some(), "{ingest}");
     assert!(ingest.get("gate_active").is_some(), "{ingest}");

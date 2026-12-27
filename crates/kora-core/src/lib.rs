@@ -49,9 +49,10 @@ pub use graph::{
 };
 pub use ingest::{
     collect_l0_events, commit_raw_events, count_raw_events, ingest_status,
-    list_unconsolidated_events, mark_events_consolidated, parse_antigravity_dir, parse_cursor_dir,
-    parse_whisperflow_sources, redact_secrets, IngestReport, IngestSourceStatus, L0IngestConfig,
-    L0IngestStatus, NewRawEvent, RawEvent,
+    list_unconsolidated_events, mark_events_consolidated, parse_antigravity_dir, parse_claude_dir,
+    parse_codex_dir, parse_cursor_dir, parse_whisperflow_sources, parse_workbuddy_dir,
+    redact_secrets, IngestReport, IngestSourceStatus, L0IngestConfig, L0IngestStatus, NewRawEvent,
+    RawEvent,
 };
 pub use memory::{
     add_memory_relation, approve_inbox_item, compile_briefing, create_memory,

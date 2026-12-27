@@ -3,8 +3,9 @@ use std::path::Path;
 
 use kora_core::{
     add_memory_relation, compile_briefing, configure_connection, count_raw_events, create_memory,
-    init_schema, list_memory_relations, list_unconsolidated_events, mark_events_consolidated,
-    open_db, parse_antigravity_dir, parse_cursor_dir, parse_whisperflow_sources, recall_memories,
+    ingest_status, init_schema, list_memory_relations, list_unconsolidated_events,
+    mark_events_consolidated, open_db, parse_antigravity_dir, parse_claude_dir, parse_codex_dir,
+    parse_cursor_dir, parse_whisperflow_sources, parse_workbuddy_dir, recall_memories,
     redact_secrets, Connection, CreateMemoryInput, KoraEngine, KoraPaths, L0IngestConfig,
     LocalBilingualEmbedder, MemoryView,
 };
@@ -214,6 +215,7 @@ fn write_l0_fixtures(root: &Path) -> L0IngestConfig {
         cursor_projects_dir: Some(projects),
         whisperflow_history_json: Some(history),
         whisperflow_feedback_jsonl: Some(records),
+        ..L0IngestConfig::default()
     }
 }
 
@@ -422,6 +424,7 @@ fn real_machine_l0_ingest_smoke() {
         whisperflow_feedback_jsonl: Some(PathBuf::from(
             r"D:\hf_cache\personal_feedback\records.jsonl",
         )),
+        ..L0IngestConfig::default()
     };
 
     let tmp = TempDir::new().unwrap();
@@ -438,4 +441,116 @@ fn real_machine_l0_ingest_smoke() {
     assert!(first.scanned > 0);
     assert_eq!(second.inserted, 0);
     assert_eq!(total, unconsolidated);
+}
+
+#[test]
+fn l0_codex_claude_workbuddy_parsers_redact_and_dedup_across_six_sources() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let openai_secret = "sk-proj-fakekey1234567890abcdef123456";
+    let gh_secret = "ghp_1234567890abcdefghijklmnopqrstuvwx";
+
+    // 1. Codex session JSONL (event_msg user/agent + ignored reasoning)
+    let codex_dir = root.join(".codex").join("sessions");
+    write_file(
+        &codex_dir
+            .join("2026")
+            .join("12")
+            .join("27")
+            .join("rollout-demo.jsonl"),
+        &format!(
+            concat!(
+                "{{\"type\":\"session_meta\",\"timestamp\":\"2026-12-27T01:00:00Z\",\"payload\":{{\"id\":\"codex-sess-1\"}}}}\n",
+                "{{\"type\":\"event_msg\",\"timestamp\":\"2026-12-27T01:00:01Z\",\"payload\":{{\"type\":\"user_message\",\"message\":\"Always run clippy with {openai_secret}\"}}}}\n",
+                "{{\"type\":\"response_item\",\"timestamp\":\"2026-12-27T01:00:02Z\",\"payload\":{{\"type\":\"reasoning\",\"summary\":\"secret chain\"}}}}\n",
+                "{{\"type\":\"event_msg\",\"timestamp\":\"2026-12-27T01:00:03Z\",\"payload\":{{\"type\":\"agent_message\",\"message\":\"Understood, clippy warnings are denied.\"}}}}\n"
+            ),
+            openai_secret = openai_secret
+        ),
+    );
+
+    // 2. Claude Code projects JSONL (user string, assistant text blocks, ignored api-request)
+    let claude_dir = root.join(".claude").join("projects");
+    write_file(
+        &claude_dir.join("kora").join("claude-sess-1.jsonl"),
+        &format!(
+            concat!(
+                "{{\"type\":\"api-request\",\"sessionId\":\"claude-1\",\"timestamp\":\"2026-12-27T02:00:00Z\"}}\n",
+                "{{\"type\":\"user\",\"sessionId\":\"claude-1\",\"timestamp\":\"2026-12-27T02:00:01Z\",\"message\":{{\"role\":\"user\",\"content\":\"Prefer SQLite WAL with {gh_secret}\"}}}}\n",
+                "{{\"type\":\"assistant\",\"sessionId\":\"claude-1\",\"timestamp\":\"2026-12-27T02:00:02Z\",\"message\":{{\"role\":\"assistant\",\"content\":[{{\"type\":\"thinking\",\"thinking\":\"hidden\"}},{{\"type\":\"text\",\"text\":\"Enabled WAL mode.\"}}]}}}}\n"
+            ),
+            gh_secret = gh_secret
+        ),
+    );
+
+    // 3. WorkBuddy projects JSONL (message user/assistant, ignored function_call & tool-results)
+    let wb_dir = root.join(".workbuddy").join("projects");
+    write_file(
+        &wb_dir.join("proj-a").join("wb-sess-1.jsonl"),
+        concat!(
+            "{\"type\":\"session-meta\",\"sessionId\":\"wb-1\",\"timestamp\":\"2026-12-27T03:00:00Z\"}\n",
+            "{\"type\":\"function_call\",\"sessionId\":\"wb-1\",\"timestamp\":\"2026-12-27T03:00:01Z\",\"name\":\"shell\"}\n",
+            "{\"type\":\"message\",\"role\":\"user\",\"sessionId\":\"wb-1\",\"timestamp\":\"2026-12-27T03:00:02Z\",\"content\":\"Keep desktop boot under 200ms.\"}\n",
+            "{\"type\":\"message\",\"role\":\"assistant\",\"sessionId\":\"wb-1\",\"timestamp\":\"2026-12-27T03:00:03Z\",\"content\":[{\"type\":\"output_text\",\"text\":\"Binding loopback asynchronously.\"}]}\n"
+        ),
+    );
+    write_file(
+        &wb_dir
+            .join("proj-a")
+            .join("tool-results")
+            .join("ignored.jsonl"),
+        "{\"type\":\"message\",\"role\":\"user\",\"content\":\"must be skipped\"}\n",
+    );
+
+    let codex_events = parse_codex_dir(&codex_dir).unwrap();
+    assert_eq!(codex_events.len(), 2);
+    assert_eq!(codex_events[0].source, "codex");
+    assert!(codex_events[0].content.contains("[REDACTED]"));
+    assert!(!codex_events[0].content.contains(openai_secret));
+
+    let claude_events = parse_claude_dir(&claude_dir).unwrap();
+    assert_eq!(claude_events.len(), 2);
+    assert_eq!(claude_events[0].source, "claude_code");
+    assert!(claude_events[0].content.contains("[REDACTED]"));
+    assert!(!claude_events[0].content.contains(gh_secret));
+    assert_eq!(claude_events[1].content, "Enabled WAL mode.");
+
+    let wb_events = parse_workbuddy_dir(&wb_dir).unwrap();
+    assert_eq!(wb_events.len(), 2);
+    assert_eq!(wb_events[0].source, "workbuddy");
+    assert!(wb_events
+        .iter()
+        .all(|ev| !ev.content.contains("must be skipped")));
+
+    // End-to-end engine ingest + idempotency + 6-source ingest_status
+    let vault = TempDir::new().unwrap();
+    let engine = KoraEngine::open(Some(vault.path()), Box::new(LocalBilingualEmbedder)).unwrap();
+    let cfg = L0IngestConfig {
+        codex_sessions_dir: Some(codex_dir),
+        claude_projects_dir: Some(claude_dir),
+        workbuddy_projects_dir: Some(wb_dir),
+        ..L0IngestConfig::default()
+    };
+    let first = engine.ingest_l0(&cfg).unwrap();
+    assert_eq!(first.inserted, 6);
+    assert!(first.secrets_redacted >= 2);
+    let second = engine.ingest_l0(&cfg).unwrap();
+    assert_eq!(second.inserted, 0);
+
+    let conn = open_db(&KoraPaths::from_root(vault.path())).unwrap();
+    let status = ingest_status(&conn, &cfg).unwrap();
+    assert_eq!(status.sources.len(), 6);
+    assert_eq!(status.total_events, 6);
+    assert!(status
+        .sources
+        .iter()
+        .any(|s| s.source == "codex" && s.detected && s.event_count == 2));
+    assert!(status
+        .sources
+        .iter()
+        .any(|s| s.source == "claude_code" && s.detected && s.event_count == 2));
+    assert!(status
+        .sources
+        .iter()
+        .any(|s| s.source == "workbuddy" && s.detected && s.event_count == 2));
 }

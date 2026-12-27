@@ -2,7 +2,9 @@ import { ChevronDown, Copy, Download, RefreshCw, ShieldCheck } from "lucide-reac
 import { useEffect, useMemo, useRef, useState } from "react";
 import { copyToClipboard, type KoraClient } from "../api/client";
 import {
+  buildCodexTomlSnippet,
   buildMcpConfigSnippet,
+  buildOpenCodeSnippet,
   connectAgentClient,
   disconnectAgentClient,
   discoverVoiceEngine,
@@ -14,6 +16,7 @@ import {
   registerKoraInUserPath,
   startVoiceEngine,
   stopVoiceEngine,
+  syncAllConnectedSkills,
 } from "../api/desktop";
 import type {
   AgentClientInfo,
@@ -34,6 +37,7 @@ import {
 } from "../i18n";
 
 type VoiceMode = "local" | "external";
+type ManualConfigFormat = "standard" | "codex" | "opencode";
 
 const VOICE_MODE_KEY = "kora-voice-engine-mode";
 
@@ -68,6 +72,8 @@ export function SettingsView({
   const [engine, setEngine] = useState<VoiceEngineStatus | null>(null);
   const [logsOpen, setLogsOpen] = useState(false);
   const [manualOpen, setManualOpen] = useState(false);
+  const [manualFormat, setManualFormat] = useState<ManualConfigFormat>("standard");
+  const [syncingSkills, setSyncingSkills] = useState(false);
   const [externalUrl, setExternalUrl] = useState(
     health?.asr_server_url ?? "http://127.0.0.1:18000",
   );
@@ -148,13 +154,30 @@ export function SettingsView({
     };
   }, [voiceMode, engine?.running]);
 
-  const mcpSnippet = useMemo(
+  const mcpSnippet = useMemo(() => {
+    const snippetInfo = {
+      kora_home: desktop?.kora_home || health?.kora_home || "D:\\kora_data",
+      mcp_exe_path: desktop?.mcp_exe_path || "kora-mcp",
+    };
+    if (manualFormat === "codex") return buildCodexTomlSnippet(snippetInfo);
+    if (manualFormat === "opencode") return buildOpenCodeSnippet(snippetInfo);
+    return buildMcpConfigSnippet(snippetInfo);
+  }, [desktop, health, manualFormat]);
+
+  const sortedAgentClients = useMemo(() => {
+    const rank = (status: AgentClientInfo["status"]) =>
+      status === "connected" ? 0 : status === "available" ? 1 : 2;
+    return [...agentClients].sort((a, b) => rank(a.status) - rank(b.status));
+  }, [agentClients]);
+
+  const hasOutdatedConnectedSkills = useMemo(
     () =>
-      buildMcpConfigSnippet({
-        kora_home: desktop?.kora_home || health?.kora_home || "D:\\kora_data",
-        mcp_exe_path: desktop?.mcp_exe_path || "kora-mcp",
-      }),
-    [desktop, health],
+      agentClients.some(
+        (agent) =>
+          agent.status === "connected" &&
+          (agent.skill_status === "outdated" || agent.skill_status === "missing"),
+      ),
+    [agentClients],
   );
 
   function persistMode(next: VoiceMode) {
@@ -256,7 +279,13 @@ export function SettingsView({
       setAgentClients((current) =>
         current.map((item) => (item.id === result.client.id ? result.client : item)),
       );
-      setNotice(t("settings.connectOk", { name: result.client.name }));
+      const hintKey = result.client.post_connect_hint;
+      const hintMsg = hintKey ? t(`settings.postConnectHints.${hintKey}`) : "";
+      setNotice(
+        hintMsg && !hintMsg.startsWith("settings.postConnectHints.")
+          ? `${t("settings.connectOk", { name: result.client.name })} ${hintMsg}`
+          : t("settings.connectOk", { name: result.client.name }),
+      );
     } catch (caught) {
       setError(friendlyError(caught, t));
     } finally {
@@ -281,6 +310,26 @@ export function SettingsView({
     } finally {
       agentBusyRef.current = false;
       setAgentBusyId(null);
+    }
+  }
+
+  async function syncConnectedSkills() {
+    if (busy || syncingSkills || agentBusyRef.current) return;
+    setSyncingSkills(true);
+    setError(null);
+    try {
+      const report = await syncAllConnectedSkills();
+      const refreshed = await listAgentClients();
+      setAgentClients(refreshed);
+      setNotice(
+        report.updated_clients.length > 0
+          ? t("settings.agentSyncSkillsDone", { count: report.updated_clients.length })
+          : t("settings.agentSyncSkillsCurrent"),
+      );
+    } catch (caught) {
+      setError(friendlyError(caught, t));
+    } finally {
+      setSyncingSkills(false);
     }
   }
 
@@ -486,9 +535,9 @@ export function SettingsView({
             {!desktopRuntime && (
               <p className="mb-3 text-[12.5px] text-muted">{t("settings.desktopOnly")}</p>
             )}
-            {agentClients.length > 0 && (
+            {sortedAgentClients.length > 0 && (
               <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-surface">
-                {agentClients.map((agent) => (
+                {sortedAgentClients.map((agent) => (
                   <li
                     key={agent.id}
                     className="flex flex-wrap items-center gap-2.5 px-3.5 py-2.5"
@@ -497,6 +546,10 @@ export function SettingsView({
                     <span className={`pill ${agentStatusClass(agent.status)}`}>
                       {agentStatusLabel(agent.status, t)}
                     </span>
+                    {agent.status === "connected" &&
+                      (agent.skill_status === "outdated" || agent.skill_status === "missing") && (
+                        <span className="pill text-amber">{t("settings.agentSkillOutdated")}</span>
+                      )}
                     {agent.has_space_warning && (
                       <span className="pill text-amber">{t("settings.agentSpaceWarning")}</span>
                     )}
@@ -537,6 +590,22 @@ export function SettingsView({
             )}
 
             <div className="mt-3 flex flex-wrap items-center gap-2">
+              {desktopRuntime && hasOutdatedConnectedSkills && (
+                <button
+                  type="button"
+                  className="btn-quiet"
+                  disabled={busy || syncingSkills || Boolean(agentBusyId)}
+                  onClick={() => void syncConnectedSkills()}
+                >
+                  <RefreshCw
+                    size={12.5}
+                    strokeWidth={1.7}
+                    className={syncingSkills ? "animate-spin" : ""}
+                    aria-hidden
+                  />
+                  {t("settings.agentSyncSkills")}
+                </button>
+              )}
               {desktopRuntime && (
                 <button
                   type="button"
@@ -564,11 +633,27 @@ export function SettingsView({
             </div>
 
             {manualOpen && (
-              <div className="mt-3">
-                <pre className="max-h-[160px] overflow-auto rounded-xl border border-line bg-surface px-3.5 py-3 text-[11.5px] leading-5">
+              <div className="mt-3 flex flex-col gap-2.5">
+                <div className="seg-control self-start">
+                  {(["standard", "codex", "opencode"] as const).map((fmt) => (
+                    <button
+                      key={fmt}
+                      type="button"
+                      aria-pressed={manualFormat === fmt}
+                      onClick={() => setManualFormat(fmt)}
+                      className="seg-item"
+                    >
+                      {t(`settings.manualFormats.${fmt}`)}
+                    </button>
+                  ))}
+                </div>
+                <pre
+                  data-testid="manual-mcp-snippet"
+                  className="max-h-[250px] overflow-auto rounded-xl border border-line bg-surface px-3.5 py-3 text-[11.5px] leading-5"
+                >
                   {mcpSnippet}
                 </pre>
-                <button type="button" className="btn-quiet mt-2" onClick={() => void copyConfig()}>
+                <button type="button" className="btn-quiet self-start" onClick={() => void copyConfig()}>
                   <Copy size={12.5} strokeWidth={1.65} aria-hidden />
                   {copied ? t("common.copied") : t("settings.copyConfig")}
                 </button>
@@ -968,6 +1053,9 @@ function formatCaptureSourceName(source: string): string {
   if (norm === "antigravity") return "Antigravity";
   if (norm === "cursor") return "Cursor";
   if (norm === "whisperflow") return "WhisperFlow";
+  if (norm === "codex") return "Codex";
+  if (norm === "claude_code") return "Claude Code";
+  if (norm === "workbuddy") return "WorkBuddy";
   return source;
 }
 

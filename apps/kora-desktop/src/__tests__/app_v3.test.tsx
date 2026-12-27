@@ -395,6 +395,9 @@ describe("Kora v3 Desktop Experience", () => {
         { source: "antigravity", detected: true, event_count: 3100, pending_count: 5, last_event_at: null },
         { source: "cursor", detected: true, event_count: 4822, pending_count: 7, last_event_at: null },
         { source: "whisperflow", detected: true, event_count: 422, pending_count: 0, last_event_at: null },
+        { source: "codex", detected: true, event_count: 274, pending_count: 4, last_event_at: null },
+        { source: "claude_code", detected: true, event_count: 11, pending_count: 2, last_event_at: null },
+        { source: "workbuddy", detected: true, event_count: 9, pending_count: 1, last_event_at: null },
       ],
     };
     const syncLocalIngest = vi.fn(async () => ({
@@ -472,7 +475,19 @@ describe("Kora v3 Desktop Experience", () => {
     expect(screen.getByText("Antigravity")).toBeInTheDocument();
     expect(screen.getByText("Cursor")).toBeInTheDocument();
     expect(screen.getByText("WhisperFlow")).toBeInTheDocument();
+    expect(screen.getByText("Codex")).toBeInTheDocument();
+    expect(screen.getByText("Claude Code")).toBeInTheDocument();
+    expect(screen.getByText("WorkBuddy")).toBeInTheDocument();
     expect(screen.getByText(/累计自动隐藏 90 处敏感密钥/)).toBeInTheDocument();
+
+    // Expand manual configuration and verify Standard JSON / Codex TOML / OpenCode JSON tabs
+    fireEvent.click(screen.getByRole("button", { name: "查看手动配置" }));
+    const snippet = await screen.findByTestId("manual-mcp-snippet");
+    expect(snippet.textContent).toContain('"mcpServers"');
+    fireEvent.click(screen.getByRole("button", { name: "Codex (TOML)" }));
+    expect(snippet.textContent).toContain("[mcp_servers.kora]");
+    fireEvent.click(screen.getByRole("button", { name: "OpenCode" }));
+    expect(snippet.textContent).toContain('"type": "local"');
 
     const text = document.body.textContent ?? "";
     expect(text).not.toContain("raw_events");

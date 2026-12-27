@@ -25,6 +25,7 @@ const DREAM_MAX_EVENTS: usize = 200;
 const DREAM_DEFAULT_BUDGET_TOKENS: usize = 3_000;
 const DREAM_MAX_BUDGET_TOKENS: usize = 12_000;
 const DREAM_DEFAULT_AGENT: &str = "kora-dream";
+const SUPPORTED_PROTOCOL_VERSIONS: [&str; 3] = ["2024-11-05", "2025-03-26", "2025-06-18"];
 
 struct ProtocolError {
     code: i64,
@@ -89,7 +90,7 @@ impl McpServer {
 
 fn dispatch(engine: &KoraEngine, id: Value, method: &str, params: Value) -> String {
     let result = match method {
-        "initialize" => Ok(initialize_result()),
+        "initialize" => Ok(initialize_result(&params)),
         "ping" => Ok(json!({})),
         "resources/list" => Ok(resources_list()),
         "resources/read" => read_resource(engine, &params),
@@ -107,9 +108,9 @@ fn dispatch(engine: &KoraEngine, id: Value, method: &str, params: Value) -> Stri
     }
 }
 
-fn initialize_result() -> Value {
+fn initialize_result(params: &Value) -> Value {
     json!({
-        "protocolVersion": PROTOCOL_VERSION,
+        "protocolVersion": negotiated_protocol_version(params),
         "capabilities": {
             "tools": {},
             "resources": {},
@@ -120,6 +121,18 @@ fn initialize_result() -> Value {
             "version": SERVER_VERSION
         }
     })
+}
+
+fn negotiated_protocol_version(params: &Value) -> &'static str {
+    let requested = params
+        .get("protocolVersion")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    SUPPORTED_PROTOCOL_VERSIONS
+        .iter()
+        .copied()
+        .find(|version| *version == requested)
+        .unwrap_or(PROTOCOL_VERSION)
 }
 
 fn resources_list() -> Value {
@@ -289,7 +302,7 @@ fn tools_list() -> Value {
                         ("max_events", int_prop("Maximum high-signal events to pull. Default 60, max 200.")),
                         ("budget_tokens", int_prop("Token budget for pulled event text. Default 3000, max 12000.")),
                         ("event_ids", json!({"type": "array", "items": {"type": "string"}, "description": "All event IDs returned by pull (including skipped_noise_ids) to mark processed on commit."})),
-                        ("proposals", json!({"type": "array", "items": {"type": "object", "properties": {"text": {"type": "string", "description": "1-2 concise standalone sentences (<= 220 chars), no code blocks or raw pastes."}, "kind": {"type": "string", "enum": ["profile", "preference", "principle", "conclusion", "fact"]}, "space": {"type": "string"}, "replaces_hint": {"type": "string"}, "rationale": {"type": "string"}}, "required": ["text"]}, "description": "Distilled durable memory proposals for commit. Omit or pass [] when a batch contains no lasting memories."})),
+                        ("proposals", json!({"type": "array", "items": {"type": "object", "additionalProperties": false, "properties": {"text": {"type": "string", "description": "1-2 concise standalone sentences (<= 220 chars), no code blocks or raw pastes."}, "kind": {"type": "string", "enum": ["profile", "preference", "principle", "conclusion", "fact"]}, "space": {"type": "string"}, "replaces_hint": {"type": "string"}, "rationale": {"type": "string"}}, "required": ["text"]}, "description": "Distilled durable memory proposals for commit. Omit or pass [] when a batch contains no lasting memories."})),
                         ("agent", string_prop("Originating agent label. Default kora-dream.")),
                     ],
                     &["action"],
