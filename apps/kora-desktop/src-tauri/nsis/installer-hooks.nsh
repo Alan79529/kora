@@ -1,0 +1,11 @@
+; Kora commercial NSIS MUI2 visual styling (HiDPI-aware)
+!define MUI_HEADERIMAGE_RIGHT
+!define MUI_HEADERIMAGE_BITMAP_STRETCH AspectFitHeight
+!define MUI_HEADERIMAGE_UNBITMAP_STRETCH AspectFitHeight
+!define MUI_WELCOMEFINISHPAGE_BITMAP_STRETCH FitControl
+!define MUI_UNWELCOMEFINISHPAGE_BITMAP "${TAURIDIR}\icons\nsis-sidebar.bmp"
+!define MUI_UNWELCOMEFINISHPAGE_BITMAP_STRETCH FitControl
+!define MUI_BGCOLOR "FFFFFF"
+!define MUI_HEADER_TRANSPARENT_TEXT
+!define MUI_WELCOMEPAGE_TITLE "$(koraWelcomeTitle)"
+!define MUI_WELCOMEPAGE_TEXT "$(koraWelcomeText)"
