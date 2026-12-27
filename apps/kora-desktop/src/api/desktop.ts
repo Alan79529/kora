@@ -3,6 +3,7 @@ import type {
   AgentConnectResult,
   DesktopInfo,
   PathRegisterResult,
+  SkillSyncReport,
   VoiceEngineDiscovery,
   VoiceEngineStatus,
 } from "./types";
@@ -108,6 +109,13 @@ export async function registerKoraInUserPath(): Promise<PathRegisterResult> {
   return invokeCommand<PathRegisterResult>("register_kora_in_user_path");
 }
 
+export async function syncAllConnectedSkills(): Promise<SkillSyncReport> {
+  if (!isTauriRuntime()) {
+    throw new Error("Syncing skills requires the Kora desktop app.");
+  }
+  return invokeCommand<SkillSyncReport>("sync_all_connected_skills");
+}
+
 export function buildMcpConfigSnippet(info: {
   kora_home: string;
   mcp_exe_path: string;
@@ -119,6 +127,42 @@ export function buildMcpConfigSnippet(info: {
           command: info.mcp_exe_path,
           args: [],
           env: {
+            KORA_HOME: info.kora_home,
+          },
+        },
+      },
+    },
+    null,
+    2,
+  );
+}
+
+export function buildCodexTomlSnippet(info: {
+  kora_home: string;
+  mcp_exe_path: string;
+}): string {
+  const esc = (v: string) => v.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+  return [
+    "[mcp_servers.kora]",
+    `command = "${esc(info.mcp_exe_path)}"`,
+    "args = []",
+    "",
+    "[mcp_servers.kora.env]",
+    `KORA_HOME = "${esc(info.kora_home)}"`,
+  ].join("\n");
+}
+
+export function buildOpenCodeSnippet(info: {
+  kora_home: string;
+  mcp_exe_path: string;
+}): string {
+  return JSON.stringify(
+    {
+      mcp: {
+        kora: {
+          type: "local",
+          command: [info.mcp_exe_path],
+          environment: {
             KORA_HOME: info.kora_home,
           },
         },

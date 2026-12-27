@@ -368,7 +368,7 @@ export function NotesView({
           setDragging(false);
           void importFiles(event.dataTransfer.files);
         }}
-        className={`flex h-full w-[268px] shrink-0 flex-col border-r border-line bg-surface ${
+        className={`flex h-full w-[280px] shrink-0 flex-col border-r border-line bg-surface ${
           dragging ? "ring-2 ring-inset ring-accent" : ""
         }`}
       >
@@ -391,21 +391,21 @@ export function NotesView({
               <Plus size={15} strokeWidth={2} aria-hidden />
             </button>
           </div>
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1.5">
             <button
               type="button"
               onClick={() => fileRef.current?.click()}
-              className="flex flex-1 items-center justify-center gap-1 rounded-lg border border-line bg-card px-2 py-1 text-[11.5px] font-medium text-muted hover:text-ink"
+              className="flex h-[28px] flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-lg border border-line bg-card px-1.5 text-[11.5px] font-medium text-muted hover:text-ink"
             >
-              <Upload size={12} strokeWidth={1.6} aria-hidden />
+              <Upload size={12} strokeWidth={1.6} className="shrink-0" aria-hidden />
               {t("notes.importFile")}
             </button>
             <button
               type="button"
               onClick={() => setImportOpen(true)}
-              className="flex flex-1 items-center justify-center gap-1 rounded-lg border border-line bg-card px-2 py-1 text-[11.5px] font-medium text-muted hover:text-ink"
+              className="flex h-[28px] flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-lg border border-line bg-card px-1.5 text-[11.5px] font-medium text-muted hover:text-ink"
             >
-              <FolderInput size={12} strokeWidth={1.6} aria-hidden />
+              <FolderInput size={12} strokeWidth={1.6} className="shrink-0" aria-hidden />
               {t("notes.importFolder")}
             </button>
             <button
@@ -413,7 +413,7 @@ export function NotesView({
               onClick={() => setClipOpen(true)}
               title={t("notes.clipUrl")}
               aria-label={t("notes.clipUrl")}
-              className="btn-icon h-[26px] w-[26px] border border-line bg-card"
+              className="btn-icon h-[28px] w-[28px] shrink-0 border border-line bg-card"
             >
               <Globe size={12.5} strokeWidth={1.6} aria-hidden />
             </button>
@@ -556,9 +556,10 @@ export function NotesView({
                 <input
                   aria-label={t("notes.noteSpace")}
                   list="kora-note-spaces"
-                  value={draft.space}
-                  onChange={(event) => update({ space: event.target.value })}
-                  className="w-[128px] rounded-full border border-line bg-surface px-2.5 py-0.5 text-[11.5px] text-muted outline-none focus:border-accent/50"
+                  value={draft.space === "general" ? "" : draft.space}
+                  placeholder={formatSpaceName("general", t)}
+                  onChange={(event) => update({ space: event.target.value.trim() || "general" })}
+                  className="w-[128px] rounded-full border border-line bg-surface px-2.5 py-0.5 text-[11.5px] text-muted outline-none placeholder:text-muted focus:border-accent/50"
                 />
                 <datalist id="kora-note-spaces">
                   {spaces.map((item) => (

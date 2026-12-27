@@ -16,13 +16,13 @@ use kora_server::ServerConfig;
 use serde::Serialize;
 use tauri::Manager;
 
-use agent_connect::{AgentClientInfo, AgentConnectResult, PathRegisterResult};
+use agent_connect::{AgentClientInfo, AgentConnectResult, PathRegisterResult, SkillSyncReport};
 use voice_engine::{
     StartVoiceEngineRequest, VoiceEngineDiscovery, VoiceEngineManager, VoiceEngineStatus,
 };
 
 /// Desktop app version reported to the webview.
-pub const DESKTOP_VERSION: &str = "4.0.0";
+pub const DESKTOP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Addresses the webview uses to reach the embedded API and the open vault.
 pub struct AppState {
@@ -244,6 +244,13 @@ fn disconnect_agent_client(
 }
 
 #[tauri::command]
+fn sync_all_connected_skills(
+    state: tauri::State<'_, AppState>,
+) -> Result<SkillSyncReport, String> {
+    agent_connect::sync_all_connected_skills(&state.mcp_exe_path)
+}
+
+#[tauri::command]
 fn register_kora_in_user_path(
     state: tauri::State<'_, AppState>,
 ) -> Result<PathRegisterResult, String> {
@@ -277,6 +284,7 @@ pub fn run() {
             list_agent_clients,
             connect_agent_client,
             disconnect_agent_client,
+            sync_all_connected_skills,
             register_kora_in_user_path,
         ])
         .build(tauri::generate_context!())

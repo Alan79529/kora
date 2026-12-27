@@ -66,6 +66,9 @@ pub struct L0IngestConfig {
     pub cursor_projects_dir: Option<PathBuf>,
     pub whisperflow_history_json: Option<PathBuf>,
     pub whisperflow_feedback_jsonl: Option<PathBuf>,
+    pub codex_sessions_dir: Option<PathBuf>,
+    pub claude_projects_dir: Option<PathBuf>,
+    pub workbuddy_projects_dir: Option<PathBuf>,
 }
 
 impl L0IngestConfig {
@@ -102,12 +105,27 @@ impl L0IngestConfig {
                     .then(|| PathBuf::from(r"D:\hf_cache\personal_feedback\records.jsonl"))
                     .filter(|path| path.is_file())
             });
+        let codex_sessions_dir = home.as_ref().and_then(|root| {
+            let path = root.join(".codex").join("sessions");
+            path.is_dir().then_some(path)
+        });
+        let claude_projects_dir = home.as_ref().and_then(|root| {
+            let path = root.join(".claude").join("projects");
+            path.is_dir().then_some(path)
+        });
+        let workbuddy_projects_dir = home.as_ref().and_then(|root| {
+            let path = root.join(".workbuddy").join("projects");
+            path.is_dir().then_some(path)
+        });
 
         Self {
             antigravity_brain_dir,
             cursor_projects_dir,
             whisperflow_history_json,
             whisperflow_feedback_jsonl,
+            codex_sessions_dir,
+            claude_projects_dir,
+            workbuddy_projects_dir,
         }
     }
 }
@@ -122,7 +140,7 @@ pub struct IngestSourceStatus {
     pub last_event_at: Option<String>,
 }
 
-/// Aggregate L0 ingest status across the three canonical sources.
+/// Aggregate L0 ingest status across the six canonical sources.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct L0IngestStatus {
     pub total_events: usize,
@@ -217,6 +235,64 @@ pub fn parse_cursor_dir(projects_dir: &Path) -> KoraResult<Vec<NewRawEvent>> {
                 parse_cursor_file(&path, &session_id, &space, &mut events)?;
             }
         }
+    }
+    Ok(events)
+}
+
+/// Recursively walk Codex `sessions_dir` for `*.jsonl` transcripts.
+pub fn parse_codex_dir(sessions_dir: &Path) -> KoraResult<Vec<NewRawEvent>> {
+    if !sessions_dir.exists() {
+        return Ok(Vec::new());
+    }
+    if !sessions_dir.is_dir() {
+        return Err(KoraError::invalid(format!(
+            "codex sessions path is not a directory: {}",
+            sessions_dir.display()
+        )));
+    }
+    let mut events = Vec::new();
+    for path in walk_jsonl_files(sessions_dir, 5, &[]) {
+        parse_codex_file(&path, &mut events);
+    }
+    Ok(events)
+}
+
+/// Recursively walk Claude Code `projects_dir` for `*.jsonl` transcripts.
+pub fn parse_claude_dir(projects_dir: &Path) -> KoraResult<Vec<NewRawEvent>> {
+    if !projects_dir.exists() {
+        return Ok(Vec::new());
+    }
+    if !projects_dir.is_dir() {
+        return Err(KoraError::invalid(format!(
+            "claude projects path is not a directory: {}",
+            projects_dir.display()
+        )));
+    }
+    let mut events = Vec::new();
+    for path in walk_jsonl_files(projects_dir, 4, &["subagents", "tool-results"]) {
+        parse_claude_file(&path, &mut events);
+    }
+    Ok(events)
+}
+
+/// Recursively walk WorkBuddy `projects_dir` for `*.jsonl` transcripts.
+pub fn parse_workbuddy_dir(projects_dir: &Path) -> KoraResult<Vec<NewRawEvent>> {
+    if !projects_dir.exists() {
+        return Ok(Vec::new());
+    }
+    if !projects_dir.is_dir() {
+        return Err(KoraError::invalid(format!(
+            "workbuddy projects path is not a directory: {}",
+            projects_dir.display()
+        )));
+    }
+    let mut events = Vec::new();
+    for path in walk_jsonl_files(
+        projects_dir,
+        3,
+        &["tool-results", "connectors-marketplace-sources", "blobs"],
+    ) {
+        parse_workbuddy_file(&path, &mut events);
     }
     Ok(events)
 }
@@ -358,6 +434,9 @@ pub fn ingest_status(conn: &Connection, discovered: &L0IngestConfig) -> KoraResu
             discovered.whisperflow_history_json.is_some()
                 || discovered.whisperflow_feedback_jsonl.is_some(),
         ),
+        ("codex", discovered.codex_sessions_dir.is_some()),
+        ("claude_code", discovered.claude_projects_dir.is_some()),
+        ("workbuddy", discovered.workbuddy_projects_dir.is_some()),
     ]
     .into_iter()
     .map(|(source, detected)| source_status(conn, source, detected))
@@ -383,6 +462,15 @@ pub fn collect_l0_events(config: &L0IngestConfig) -> KoraResult<Vec<NewRawEvent>
         config.whisperflow_history_json.as_deref(),
         config.whisperflow_feedback_jsonl.as_deref(),
     )?);
+    if let Some(dir) = config.codex_sessions_dir.as_deref() {
+        events.extend(parse_codex_dir(dir)?);
+    }
+    if let Some(dir) = config.claude_projects_dir.as_deref() {
+        events.extend(parse_claude_dir(dir)?);
+    }
+    if let Some(dir) = config.workbuddy_projects_dir.as_deref() {
+        events.extend(parse_workbuddy_dir(dir)?);
+    }
     Ok(events)
 }
 
@@ -595,6 +683,422 @@ fn parse_whisperflow_records(path: &Path, events: &mut Vec<NewRawEvent>) -> Kora
         }
     }
     Ok(())
+}
+
+fn parse_codex_file(path: &Path, events: &mut Vec<NewRawEvent>) {
+    let Ok(text) = fs::read_to_string(path) else {
+        return;
+    };
+    let fallback_time = file_mtime_rfc3339(path);
+    let mut session_id = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("session")
+        .to_string();
+    let mut has_event_msg_turns = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        if value.get("type").and_then(serde_json::Value::as_str) == Some("session_meta") {
+            if let Some(id) = value
+                .get("payload")
+                .and_then(|payload| payload.get("id"))
+                .and_then(json_id)
+            {
+                session_id = id;
+            }
+        }
+        if is_codex_event_msg_turn(&value) {
+            has_event_msg_turns = true;
+        }
+    }
+
+    for (line_no, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        let event_type = value
+            .get("type")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        if matches!(
+            event_type,
+            "reasoning" | "token_count" | "turn_context" | "world_state" | "task_started"
+                | "task_complete" | "thread_settings_applied"
+        ) {
+            continue;
+        }
+        let Some(payload) = value.get("payload") else {
+            continue;
+        };
+        let payload_type = payload
+            .get("type")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        if matches!(
+            payload_type,
+            "reasoning"
+                | "token_count"
+                | "turn_context"
+                | "world_state"
+                | "task_started"
+                | "task_complete"
+                | "thread_settings_applied"
+        ) {
+            continue;
+        }
+        let (role, content) = if has_event_msg_turns {
+            if event_type != "event_msg" {
+                continue;
+            }
+            match payload_type {
+                "user_message" => {
+                    let Some(content) = payload.get("message").and_then(extract_codex_message) else {
+                        continue;
+                    };
+                    ("user", content)
+                }
+                "agent_message" => {
+                    let Some(content) = payload.get("message").and_then(extract_codex_message) else {
+                        continue;
+                    };
+                    ("assistant", content)
+                }
+                _ => continue,
+            }
+        } else {
+            if event_type != "response_item" || payload_type != "message" {
+                continue;
+            }
+            let role = payload
+                .get("role")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
+            if role != "user" && role != "assistant" {
+                continue;
+            }
+            let Some(content) = payload.get("content").and_then(extract_codex_message) else {
+                continue;
+            };
+            (role, content)
+        };
+        let seq = i64::try_from(line_no).unwrap_or(i64::MAX);
+        let event_time = json_timestamp(value.get("timestamp")).unwrap_or_else(|| fallback_time.clone());
+        let metadata = serde_json::json!({
+            "type": event_type,
+            "payload_type": payload_type,
+            "path": path.display().to_string(),
+        });
+        if let Some(event) = finish_event(
+            "codex",
+            &session_id,
+            seq,
+            role,
+            "general",
+            &content,
+            metadata,
+            event_time,
+        ) {
+            events.push(event);
+        }
+    }
+}
+
+fn parse_claude_file(path: &Path, events: &mut Vec<NewRawEvent>) {
+    let Ok(text) = fs::read_to_string(path) else {
+        return;
+    };
+    let fallback_session = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("session")
+        .to_string();
+    let fallback_time = file_mtime_rfc3339(path);
+    for (line_no, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        let event_type = value
+            .get("type")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        if matches!(
+            event_type,
+            "api-request"
+                | "api-request-blob"
+                | "api-request-route"
+                | "api-request-shape"
+                | "cost-state"
+                | "queue-operation"
+                | "attachment"
+                | "atis-latch"
+                | "last-prompt"
+        ) {
+            continue;
+        }
+        if event_type != "user" && event_type != "assistant" {
+            continue;
+        }
+        let Some(message) = value.get("message") else {
+            continue;
+        };
+        let role = message
+            .get("role")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        if role != "user" && role != "assistant" {
+            continue;
+        }
+        let Some(content) = message.get("content").and_then(|content| {
+            extract_typed_blocks(content, &["text"])
+        }) else {
+            continue;
+        };
+        let session_id = value
+            .get("sessionId")
+            .and_then(json_id)
+            .unwrap_or_else(|| fallback_session.clone());
+        let seq = i64::try_from(line_no).unwrap_or(i64::MAX);
+        let event_time =
+            json_timestamp(value.get("timestamp")).unwrap_or_else(|| fallback_time.clone());
+        let metadata = serde_json::json!({
+            "type": event_type,
+            "path": path.display().to_string(),
+        });
+        if let Some(event) = finish_event(
+            "claude_code",
+            &session_id,
+            seq,
+            role,
+            "general",
+            &content,
+            metadata,
+            event_time,
+        ) {
+            events.push(event);
+        }
+    }
+}
+
+fn parse_workbuddy_file(path: &Path, events: &mut Vec<NewRawEvent>) {
+    let Ok(text) = fs::read_to_string(path) else {
+        return;
+    };
+    let fallback_session = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("session")
+        .to_string();
+    let fallback_time = file_mtime_rfc3339(path);
+    for (line_no, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        let event_type = value
+            .get("type")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        if matches!(
+            event_type,
+            "session-meta"
+                | "file-history-snapshot"
+                | "ai-title"
+                | "reasoning"
+                | "function_call"
+                | "function_call_result"
+        ) {
+            continue;
+        }
+        if event_type != "message" {
+            continue;
+        }
+        let message = value.get("message");
+        let role = value
+            .get("role")
+            .and_then(serde_json::Value::as_str)
+            .or_else(|| {
+                message.and_then(|item| item.get("role").and_then(serde_json::Value::as_str))
+            })
+            .unwrap_or("");
+        if role != "user" && role != "assistant" {
+            continue;
+        }
+        let content_value = value
+            .get("content")
+            .or_else(|| message.and_then(|item| item.get("content")));
+        let Some(content) = content_value
+            .and_then(|content| extract_typed_blocks(content, &["text", "output_text", "input_text"]))
+        else {
+            continue;
+        };
+        let session_id = value
+            .get("sessionId")
+            .and_then(json_id)
+            .unwrap_or_else(|| fallback_session.clone());
+        let seq = i64::try_from(line_no).unwrap_or(i64::MAX);
+        let event_time =
+            json_timestamp(value.get("timestamp")).unwrap_or_else(|| fallback_time.clone());
+        let metadata = serde_json::json!({
+            "type": event_type,
+            "path": path.display().to_string(),
+        });
+        if let Some(event) = finish_event(
+            "workbuddy",
+            &session_id,
+            seq,
+            role,
+            "general",
+            &content,
+            metadata,
+            event_time,
+        ) {
+            events.push(event);
+        }
+    }
+}
+
+fn is_codex_event_msg_turn(value: &serde_json::Value) -> bool {
+    if value.get("type").and_then(serde_json::Value::as_str) != Some("event_msg") {
+        return false;
+    }
+    matches!(
+        value
+            .get("payload")
+            .and_then(|payload| payload.get("type"))
+            .and_then(serde_json::Value::as_str),
+        Some("user_message" | "agent_message")
+    )
+}
+
+fn extract_codex_message(value: &serde_json::Value) -> Option<String> {
+    extract_typed_blocks(value, &["text", "input_text", "output_text"])
+}
+
+fn extract_typed_blocks(content: &serde_json::Value, allowed: &[&str]) -> Option<String> {
+    if let Some(text) = content.as_str() {
+        let trimmed = text.trim();
+        return if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        };
+    }
+    let items = content.as_array()?;
+    let mut parts = Vec::new();
+    for item in items {
+        if let Some(text) = item.as_str() {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                parts.push(trimmed.to_string());
+            }
+            continue;
+        }
+        let kind = item.get("type").and_then(serde_json::Value::as_str);
+        if kind.is_some_and(|value| !allowed.contains(&value)) {
+            continue;
+        }
+        if kind.is_none() && item.get("text").is_none() {
+            continue;
+        }
+        if let Some(text) = item.get("text").and_then(serde_json::Value::as_str) {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                parts.push(trimmed.to_string());
+            }
+        }
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("\n"))
+    }
+}
+
+fn walk_jsonl_files(root: &Path, max_depth: usize, skip_dirs: &[&str]) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    walk_jsonl_files_inner(root, 0, max_depth, skip_dirs, &mut files);
+    files.sort();
+    files
+}
+
+fn walk_jsonl_files_inner(
+    dir: &Path,
+    depth: usize,
+    max_depth: usize,
+    skip_dirs: &[&str],
+    files: &mut Vec<PathBuf>,
+) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut entries: Vec<_> = entries.filter_map(Result::ok).collect();
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let path = entry.path();
+        let name = file_name(&path);
+        if path.is_dir() {
+            if skip_dirs
+                .iter()
+                .any(|skip| name.eq_ignore_ascii_case(skip))
+            {
+                continue;
+            }
+            if depth < max_depth {
+                walk_jsonl_files_inner(&path, depth + 1, max_depth, skip_dirs, files);
+            }
+            continue;
+        }
+        if path.extension().and_then(|ext| ext.to_str()) == Some("jsonl") && path.is_file() {
+            files.push(path);
+        }
+    }
+}
+
+fn json_timestamp(value: Option<&serde_json::Value>) -> Option<String> {
+    let value = value?;
+    if let Some(text) = value.as_str() {
+        let trimmed = text.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    let millis = value
+        .as_i64()
+        .or_else(|| value.as_u64().and_then(|n| i64::try_from(n).ok()))?;
+    epoch_millis_to_rfc3339(millis)
+}
+
+fn epoch_millis_to_rfc3339(millis: i64) -> Option<String> {
+    chrono::DateTime::from_timestamp_millis(millis)
+        .map(|stamp| stamp.to_rfc3339_opts(SecondsFormat::Millis, true))
+}
+
+fn file_mtime_rfc3339(path: &Path) -> String {
+    fs::metadata(path)
+        .and_then(|meta| meta.modified())
+        .ok()
+        .map(|modified| {
+            let stamp: chrono::DateTime<chrono::Utc> = modified.into();
+            stamp.to_rfc3339_opts(SecondsFormat::Millis, true)
+        })
+        .unwrap_or_else(utc_now)
 }
 
 #[allow(clippy::too_many_arguments)]

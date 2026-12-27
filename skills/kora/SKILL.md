@@ -64,7 +64,7 @@ Call `kora_remember(content, category?, space?, replaces?, sources?, agent?)` on
 
 ## 5. High-Signal Offline Dreaming (`kora_dream`)
 
-When the user asks to organize or distill local sessions (Antigravity, Cursor, WhisperFlow):
+When the user asks to organize or distill local sessions (Antigravity, Cursor, Codex, Claude Code, WorkBuddy, WhisperFlow):
 
 1. Call `kora_dream(action="pull", source?, space?, max_events?, budget_tokens?)`. Kora automatically prioritizes human utterances, collapses fenced code blocks, and surfaces `skipped_noise_ids` for bulk dumps.
 2. Compare against `existing_memories_preview` to avoid duplicates and spot updates (`replaces_hint`).
