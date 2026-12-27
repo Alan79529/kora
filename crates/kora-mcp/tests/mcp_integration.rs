@@ -12,12 +12,13 @@ use serde_json::{json, Value};
 const SECRET: &str = "INBOX_SHOULD_NOT_LEAK_7f3a";
 const SUPERSEDED: &str = "SUPERSEDED_SHOULD_NOT_LEAK_7f3a";
 
-const TOOLS: [&str; 5] = [
+const TOOLS: [&str; 6] = [
     "kora_context",
     "kora_find",
     "kora_read",
     "kora_write",
     "kora_remember",
+    "kora_dream",
 ];
 
 struct Session {

@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub mod db;
+pub mod dream;
 pub mod embedder;
 pub mod engine;
 pub mod error;
@@ -17,6 +18,11 @@ pub mod tokenizer;
 pub mod vault;
 
 pub use db::{configure_connection, init_schema, open_db};
+pub use dream::{
+    blocked_text_preview, dream_pull, export_whisper_correction_pairs, mark_events_processed,
+    relation_label_name, DreamBlockedProposal, DreamCommitInput, DreamCommitReport, DreamEpisode,
+    DreamEventItem, DreamProposalInput, DreamPullBatch, DreamPullOptions, WhisperCorrectionPair,
+};
 pub use embedder::{
     cosine_similarity, decode_f32_le, encode_f32_le, Embedder, LocalBilingualEmbedder,
 };
