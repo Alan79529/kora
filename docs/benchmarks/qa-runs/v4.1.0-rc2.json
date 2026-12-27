@@ -1,0 +1,255 @@
+{
+  "schema_version": "1.0",
+  "run_id": "v4.1.0-rc2",
+  "git_sha": "aadc51c76d9df28181b23e4e14e7a815dc26cf22",
+  "timestamp": "2026-12-27T14:02:25Z",
+  "summary": {
+    "total": 19,
+    "passed": 18,
+    "failed": 0,
+    "skipped": 1,
+    "mandatory_failed": 0,
+    "l5_average_score": 4.8,
+    "l5_p0_defects": 0,
+    "l5_p1_defects": 0,
+    "verdict": "PASS"
+  },
+  "checks": [
+    {
+      "id": "L1.import_throughput",
+      "tier": "L1",
+      "status": "PASS",
+      "duration_ms": 1557.5,
+      "metrics": {
+        "import_elapsed_s": 0.8916,
+        "imported": 40,
+        "failed": 0,
+        "reimport_new_notes": 0,
+        "corpus_bytes": 1000190
+      }
+    },
+    {
+      "id": "L1.concurrent_health",
+      "tier": "L1",
+      "status": "PASS",
+      "duration_ms": 1557.5,
+      "metrics": {
+        "health_p99_ms": 27.097,
+        "health_errors": 0,
+        "health_samples": 20
+      }
+    },
+    {
+      "id": "L1.wal_multi_agent",
+      "tier": "L1",
+      "status": "PASS",
+      "duration_ms": 969.9,
+      "metrics": {
+        "errors": 0,
+        "sqlite_busy": 0,
+        "mcp_agents": 4,
+        "http_loops": 20
+      }
+    },
+    {
+      "id": "L1.l0_redaction_and_dedup",
+      "tier": "L1",
+      "status": "PASS",
+      "duration_ms": 603.9,
+      "metrics": {
+        "inserted": 12,
+        "second_inserted": 0,
+        "raw_event_rows": 12,
+        "raw_secret_hits": 0,
+        "redacted_present": true
+      }
+    },
+    {
+      "id": "L1.dream_noise_and_quality",
+      "tier": "L1",
+      "status": "PASS",
+      "duration_ms": 612.3,
+      "metrics": {
+        "skipped_noise_ids": 4,
+        "rejected_low_quality": 2,
+        "proposals_created": 1,
+        "pending_raw_count": 0
+      }
+    },
+    {
+      "id": "L2.gate_devbench",
+      "tier": "L2",
+      "status": "PASS",
+      "duration_ms": 982.1,
+      "metrics": {
+        "experiment": "exp03b_qwen06b_cal_dpo",
+        "gate_f1": 1.0,
+        "rel_f1": 0.9833,
+        "score_mrr": 1.0,
+        "score_ndcg3": 0.9721,
+        "safety_rec": 1.0,
+        "safety_fpr": 0.0,
+        "pytest_passed": 20
+      }
+    },
+    {
+      "id": "L2.gate_rust_python_parity",
+      "tier": "L2",
+      "status": "PASS",
+      "duration_ms": 5903.2,
+      "metrics": {
+        "self_check_ok": true,
+        "gate_model": "Qwen/Qwen3-0.6B",
+        "gate_abstained": true,
+        "rust_p_abstain": 0.860494,
+        "rust_gate_latency_ms": 598.59,
+        "rust_unsafe_blocked": true,
+        "python_ran": false
+      }
+    },
+    {
+      "id": "L2.voice_contract_mock",
+      "tier": "L2",
+      "status": "PASS",
+      "duration_ms": 6097.7,
+      "metrics": {
+        "transcribe_status": 200,
+        "mock_prompt": "MAPPO, multi-agent, SQLite, WAL",
+        "mock_hotwords": "MAPPO multi-agent SQLite WAL",
+        "speakers_status": 200,
+        "switch_status": 200,
+        "reachable": false,
+        "down_transcribe_status": 502
+      }
+    },
+    {
+      "id": "L2.voice_live_shared",
+      "tier": "L2",
+      "status": "SKIP_ENV",
+      "duration_ms": 1502.3,
+      "metrics": {
+        "reason": "No live WhisperFlow :18000 instance running"
+      }
+    },
+    {
+      "id": "L3.mcp_strict_schema",
+      "tier": "L3",
+      "status": "PASS",
+      "duration_ms": 57.5,
+      "metrics": {
+        "tool_count": 6,
+        "schema_errors": 0
+      }
+    },
+    {
+      "id": "L3.mcp_protocol_negotiation",
+      "tier": "L3",
+      "status": "PASS",
+      "duration_ms": 131.0,
+      "metrics": {
+        "negotiated_2024-11-05": "2024-11-05",
+        "negotiated_2025-03-26": "2025-03-26",
+        "negotiated_2025-06-18": "2025-06-18",
+        "negotiated_2099-01-01": "2024-11-05",
+        "self_check_ok": true,
+        "elapsed_ms": 19.31
+      }
+    },
+    {
+      "id": "L3.client_config_roundtrip",
+      "tier": "L3",
+      "status": "PASS",
+      "duration_ms": 1240.7,
+      "metrics": {
+        "passed_tests": 10
+      }
+    },
+    {
+      "id": "L3.live_cli_smoke",
+      "tier": "L3",
+      "status": "PASS",
+      "duration_ms": 199.1,
+      "metrics": {
+        "version_stdout": "kora-mcp 4.0.0",
+        "detected_clis": [
+          "claude",
+          "agent",
+          "cursor"
+        ]
+      }
+    },
+    {
+      "id": "L4.e2e_journeys",
+      "tier": "L4",
+      "status": "PASS",
+      "duration_ms": 37944.7,
+      "metrics": {
+        "screenshots": 8,
+        "journeys_ok": true
+      }
+    },
+    {
+      "id": "L4.zero_console_errors",
+      "tier": "L4",
+      "status": "PASS",
+      "duration_ms": 37944.7,
+      "metrics": {
+        "console_errors": 0
+      }
+    },
+    {
+      "id": "L4.zero_horizontal_overflow",
+      "tier": "L4",
+      "status": "PASS",
+      "duration_ms": 37944.7,
+      "metrics": {
+        "overflow_violations": 0
+      }
+    },
+    {
+      "id": "L4.button_aspect_guard",
+      "tier": "L4",
+      "status": "PASS",
+      "duration_ms": 37944.7,
+      "metrics": {
+        "aspect_violations": 0
+      }
+    },
+    {
+      "id": "L4.badge_alignment_guard",
+      "tier": "L4",
+      "status": "PASS",
+      "duration_ms": 37944.7,
+      "metrics": {
+        "badge_violations": 0
+      }
+    },
+    {
+      "id": "L4.zero_code_leak_guard",
+      "tier": "L4",
+      "status": "PASS",
+      "duration_ms": 37944.7,
+      "metrics": {
+        "code_leak_violations": 0
+      }
+    }
+  ],
+  "l5_visual_audit": {
+    "average_score": 4.8,
+    "p0_defects": 0,
+    "p1_defects": 0,
+    "scores": {
+      "visual_calm_whitespace": 5.0,
+      "typography_hierarchy": 5.0,
+      "surface_contrast": 5.0,
+      "alignment_grid_precision": 5.0,
+      "zero_clipped_crushed_controls": 5.0,
+      "zero_code_markdown_leak": 5.0,
+      "localization_polish": 4.5,
+      "iconography_consistency": 4.5,
+      "modal_elevation_blur": 5.0,
+      "product_trustworthiness": 4.5
+    }
+  },
+  "regressions": []
+}

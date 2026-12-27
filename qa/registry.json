@@ -1,0 +1,208 @@
+{
+  "schema_version": "1.0",
+  "checks": [
+    {
+      "id": "L1.import_throughput",
+      "tier": "L1",
+      "title": "40-file (~1 MB) bilingual Markdown import completes quickly and is idempotent",
+      "mandatory": true,
+      "thresholds": {
+        "import_elapsed_s": 1.5,
+        "import_errors": 0,
+        "reimport_new_notes": 0
+      }
+    },
+    {
+      "id": "L1.concurrent_health",
+      "tier": "L1",
+      "title": "GET /health stays responsive during bulk import and background embedding",
+      "mandatory": true,
+      "thresholds": {
+        "health_p99_ms": 100.0,
+        "health_errors": 0
+      }
+    },
+    {
+      "id": "L1.wal_multi_agent",
+      "tier": "L1",
+      "title": "Four concurrent kora-mcp sessions plus kora-server share one WAL vault without SQLITE_BUSY",
+      "mandatory": true,
+      "thresholds": {
+        "errors": 0,
+        "sqlite_busy": 0
+      }
+    },
+    {
+      "id": "L1.l0_redaction_and_dedup",
+      "tier": "L1",
+      "title": "L0 ingest redacts synthetic secrets across all 6 collectors and inserts 0 duplicates on re-scan",
+      "mandatory": true,
+      "thresholds": {
+        "inserted_min": 6,
+        "raw_secret_hits": 0,
+        "second_inserted": 0
+      }
+    },
+    {
+      "id": "L1.dream_noise_and_quality",
+      "tier": "L1",
+      "title": "Dreaming skips noise, rejects low-quality proposals, and drains pending raw events",
+      "mandatory": true,
+      "thresholds": {
+        "skipped_noise_ids_min": 4,
+        "rejected_low_quality": 2,
+        "proposals_created": 1,
+        "pending_raw_count": 0
+      }
+    },
+    {
+      "id": "L2.gate_devbench",
+      "tier": "L2",
+      "title": "Frozen Kora-Gate devbench and NLI guard meet F1, calibration, and safety gates",
+      "mandatory": true,
+      "thresholds": {
+        "gate_f1": 0.98,
+        "abstention_precision": 0.95,
+        "relation_macro_f1": 0.95,
+        "score_mrr": 0.98,
+        "ndcg_at_3": 0.95,
+        "safety_recall": 1.0,
+        "safety_fpr": 0.0,
+        "ece": 0.05
+      }
+    },
+    {
+      "id": "L2.gate_rust_python_parity",
+      "tier": "L2",
+      "title": "Rust ort and Python ONNX Kora-Gate probabilities match on the local pack",
+      "mandatory": true,
+      "thresholds": {
+        "max_abs_diff": 0.001,
+        "cpu_p50_ms": 300.0
+      }
+    },
+    {
+      "id": "L2.voice_contract_mock",
+      "tier": "L2",
+      "title": "kora-server ASR proxy honors glossary, switch, speakers, feedback, and friendly 502/503 errors",
+      "mandatory": true,
+      "thresholds": {
+        "raw_stack_traces": 0
+      }
+    },
+    {
+      "id": "L2.voice_live_shared",
+      "tier": "L2",
+      "title": "Live WhisperFlow :18000 shared instance health, speakers, and glossary packing",
+      "mandatory": false,
+      "thresholds": {
+        "health_starvation": 0
+      }
+    },
+    {
+      "id": "L3.mcp_strict_schema",
+      "tier": "L3",
+      "title": "kora-mcp tools/list satisfies strict cross-vendor JSON Schema rules",
+      "mandatory": true,
+      "thresholds": {
+        "schema_violations": 0
+      }
+    },
+    {
+      "id": "L3.mcp_protocol_negotiation",
+      "tier": "L3",
+      "title": "MCP initialize negotiates supported protocol versions with JSON-RPC-only stdout",
+      "mandatory": true,
+      "thresholds": {
+        "self_check_ms": 300.0,
+        "non_json_stdout_lines": 0
+      }
+    },
+    {
+      "id": "L3.client_config_roundtrip",
+      "tier": "L3",
+      "title": "Non-destructive MCP connect, backup, disconnect, and Skill sync across JSON, TOML, and OpenCode",
+      "mandatory": true,
+      "thresholds": {
+        "config_failures": 0
+      }
+    },
+    {
+      "id": "L3.live_cli_smoke",
+      "tier": "L3",
+      "title": "Installed host CLIs spawn kora-mcp without path or encoding crashes",
+      "mandatory": false,
+      "thresholds": {
+        "cli_crashes": 0
+      }
+    },
+    {
+      "id": "L4.e2e_journeys",
+      "tier": "L4",
+      "title": "Playwright user journeys across Notes, Memory, Graph, Voice, and Settings in 4 quadrants",
+      "mandatory": true,
+      "thresholds": {
+        "journey_failures": 0
+      }
+    },
+    {
+      "id": "L4.zero_console_errors",
+      "tier": "L4",
+      "title": "Zero console.error, uncaught pageerror, and unexpected 5xx API responses",
+      "mandatory": true,
+      "thresholds": {
+        "console_errors": 0,
+        "page_errors": 0,
+        "http_5xx": 0
+      }
+    },
+    {
+      "id": "L4.zero_horizontal_overflow",
+      "tier": "L4",
+      "title": "No horizontal overflow on any view or viewport",
+      "mandatory": true,
+      "thresholds": {
+        "overflow_px": 1
+      }
+    },
+    {
+      "id": "L4.button_aspect_guard",
+      "tier": "L4",
+      "title": "Visible text buttons and badge pills stay compact and never wrap vertically",
+      "mandatory": true,
+      "thresholds": {
+        "max_button_height_px": 48,
+        "max_height_to_width": 1.15
+      }
+    },
+    {
+      "id": "L4.badge_alignment_guard",
+      "tier": "L4",
+      "title": "PendingCard relation pills stay in one right-aligned group",
+      "mandatory": true,
+      "thresholds": {
+        "max_adjacent_gap_px": 16
+      }
+    },
+    {
+      "id": "L4.zero_code_leak_guard",
+      "tier": "L4",
+      "title": "User-facing UI never leaks raw Markdown headings, MCP tool names, or relation enum codes",
+      "mandatory": true,
+      "thresholds": {
+        "code_leaks": 0
+      }
+    },
+    {
+      "id": "L5.apple_hig_visual_audit",
+      "tier": "L5",
+      "title": "Agent multimodal Apple HIG audit of every L4 screenshot against the 10-point rubric",
+      "mandatory": true,
+      "thresholds": {
+        "average_score": 4.3,
+        "min_criterion_score": 4.0,
+        "p0_defects": 0
+      }
+    }
+  ]
+}

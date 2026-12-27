@@ -18,6 +18,9 @@ ml/.venv/
 ml/artifacts/
 ml/data/raw/
 ml/data/processed/
+qa/artifacts/
+qa/e2e/test-results/
+qa/e2e/playwright-report/
 **/__pycache__/
 *.pyc
 .pytest_cache/
