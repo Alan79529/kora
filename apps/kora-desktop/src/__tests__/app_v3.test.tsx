@@ -39,7 +39,7 @@ function sampleHealth(overrides: Partial<HealthResponse> = {}): HealthResponse {
     embedder_model: "bge-small-zh-v1.5-onnx",
     asr_server_url: "http://127.0.0.1:18000",
     asr_ws_url: "ws://127.0.0.1:18000/v1/audio/stream",
-    version: "4.0.0",
+    version: "4.1.0",
     state_fingerprint: "fp-1",
     ...overrides,
   };

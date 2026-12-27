@@ -969,7 +969,7 @@ export function SettingsView({
           </SettingsRow>
           <SettingsRow label={t("settings.version")}>
             <span className="text-[12.5px] text-muted">
-              v{desktop?.version || health?.version || "4.0.0"}
+              v{desktop?.version || health?.version || "4.1.0"}
             </span>
           </SettingsRow>
         </SettingsGroup>

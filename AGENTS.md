@@ -1,4 +1,4 @@
-# AGENTS.md — Kora (`v4.0.0` on `main`)
+# AGENTS.md — Kora (`v4.1.0` on `main`)
 
 Kora is a **Local-First Personal Context OS & Cross-Agent MCP Memory Hub** (Rust + SQLite WAL Schema v4 + C++ ONNX Runtime + Tauri 2 Apple-inspired desktop app, zero cloud LLM API keys in runtime). In v4, Kora evolves toward a **Local-SLM-Governed Personal Context Engine** (`L0` passive transcript capture + `Kora-Gate` local System-1 decision model + 4-view multi-relational memory + offline Dreaming consolidation).
 

@@ -1,6 +1,6 @@
 [package]
 name = "kora-desktop"
-version = "4.0.0"
+version = "4.1.0"
 description = "Kora v2 native desktop shell. Embeds kora-core and a local kora-server."
 edition = "2021"
 license = "MIT"
