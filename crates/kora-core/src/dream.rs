@@ -472,14 +472,10 @@ fn is_low_signal_dream_noise(role: &str, raw: &str, sanitized: &str) -> bool {
         return true;
     }
     // Assistant replies that are mostly code dumps have minimal memory signal.
-    if role.eq_ignore_ascii_case("assistant")
+    role.eq_ignore_ascii_case("assistant")
         && raw_trimmed.contains("```")
         && raw_trimmed.len() > 500
         && non_ws_chars * 3 < raw_trimmed.chars().count()
-    {
-        return true;
-    }
-    false
 }
 
 fn count_tree_glyphs(text: &str) -> usize {

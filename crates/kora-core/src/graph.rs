@@ -1320,10 +1320,7 @@ fn is_noisy_term(token: &str, lower: &str) -> bool {
     if token.contains('_') {
         return true;
     }
-    if token.chars().filter(|ch| *ch == '-').count() >= 2 {
-        return true;
-    }
-    false
+    token.chars().filter(|ch| *ch == '-').count() >= 2
 }
 
 /// Drop YAML, fenced/inline code, URLs, file paths, and markdown-link URLs.

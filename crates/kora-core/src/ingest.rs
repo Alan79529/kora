@@ -1052,10 +1052,7 @@ fn is_secret_value(value: &str) -> bool {
         return false;
     }
     let lower = trimmed.to_ascii_lowercase();
-    if lower.starts_with("your_") || trimmed.starts_with('<') {
-        return false;
-    }
-    true
+    !(lower.starts_with("your_") || trimmed.starts_with('<'))
 }
 
 fn truncate_chars(input: &str, max_chars: usize) -> String {
