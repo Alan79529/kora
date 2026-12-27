@@ -916,7 +916,7 @@ dependencies = [
 
 [[package]]
 name = "kora-core"
-version = "3.0.0"
+version = "4.0.0"
 dependencies = [
  "chrono",
  "flate2",
@@ -935,7 +935,7 @@ dependencies = [
 
 [[package]]
 name = "kora-mcp"
-version = "3.0.0"
+version = "4.0.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -950,7 +950,7 @@ dependencies = [
 
 [[package]]
 name = "kora-server"
-version = "3.0.0"
+version = "4.0.0"
 dependencies = [
  "anyhow",
  "axum",

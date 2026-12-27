@@ -1,4 +1,4 @@
-# AGENTS.md — Kora (`v3` stable on `main` · `v4` R&D on `feat/kora-v4-architecture`)
+# AGENTS.md — Kora (`v4.0.0` on `main`)
 
 Kora is a **Local-First Personal Context OS & Cross-Agent MCP Memory Hub** (Rust + SQLite WAL Schema v4 + C++ ONNX Runtime + Tauri 2 Apple-inspired desktop app, zero cloud LLM API keys in runtime). In v4, Kora evolves toward a **Local-SLM-Governed Personal Context Engine** (`L0` passive transcript capture + `Kora-Gate` local System-1 decision model + 4-view multi-relational memory + offline Dreaming consolidation).
 
@@ -11,7 +11,7 @@ Kora is a **Local-First Personal Context OS & Cross-Agent MCP Memory Hub** (Rust
 
 ## Repository Map
 - `crates/kora-core/` — Storage, SQLite WAL (**Schema v4**: `raw_events`, `ingest_cursors`, `memory_relations`, `trust_tier`), L0 read-only passive transcript collectors (`ingest.rs`: Antigravity, Cursor, WhisperFlow + deterministic secret redactor), prefix-stable `compile_briefing()`, hierarchical heading chunking, FTS5 + C++ ONNX Runtime (`ort`) hybrid RRF + unified single-embed `find`, backlinks, offline wikilink suggestions, dual-channel glossary, evolving memory (`#![forbid(unsafe_code)]`)
-- `crates/kora-mcp/` — Standalone stdio MCP server (`5` v3 tools: `kora_context`, `kora_find`, `kora_read`, `kora_write`, `kora_remember`; `--version`, `--self-check`)
+- `crates/kora-mcp/` — Standalone stdio MCP server (`6` v4 tools: `kora_context`, `kora_find`, `kora_read`, `kora_write`, `kora_remember`, `kora_dream`; `--version`, `--self-check`)
 - `crates/kora-server/` — Local Axum HTTP API, URL web clipper, and shared-instance `:18000` `whisper-cs-asr` v6 proxy (switch, speakers, dual-channel hotwords, feedback)
 - `apps/kora-desktop/` — Tauri 2 + React 19 + Tailwind v4 Apple HIG desktop app (seamless titlebar, 4+2 navigation, unified Memory + inline pending review, one-click multi-agent MCP + Skill installer, shared WhisperFlow voice integration)
 - `ml/` — Isolated Python `uv` package (`kora-gate`) for offline `Kora-Eval`, frozen benchmarks (`ml/benchmarks/`), Colab Pro training (`exp01–exp08`), probability calibration (`ECE` / Temperature Scaling), and ONNX export (never required by desktop runtime)

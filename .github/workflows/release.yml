@@ -117,8 +117,8 @@ jobs:
       - name: Upload GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('v3.0.0-build-{0}', github.run_id) }}
-          name: ${{ github.ref_type == 'tag' && github.ref_name || format('Kora 3.0.0 (draft build {0})', github.run_id) }}
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('v4.0.0-build-{0}', github.run_id) }}
+          name: ${{ github.ref_type == 'tag' && github.ref_name || format('Kora 4.0.0 (draft build {0})', github.run_id) }}
           draft: ${{ github.ref_type != 'tag' }}
           generate_release_notes: true
           fail_on_unmatched_files: true
