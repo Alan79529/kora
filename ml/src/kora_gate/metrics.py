@@ -80,19 +80,34 @@ def fit_temperature(
     *,
     bounds: tuple[float, float] = (0.05, 10.0),
 ) -> float:
-    """Fit post-hoc scalar temperature T minimizing validation NLL."""
+    """Fit post-hoc scalar temperature T minimizing validation NLL (pure NumPy)."""
     logits_arr = np.asarray(logits, dtype=np.float64)
     idx = np.asarray(y_true_idx, dtype=np.int64)
     if len(idx) == 0:
         return 1.0
 
-    from scipy.optimize import minimize_scalar
-
     def obj(temp: float) -> float:
         return negative_log_likelihood(softmax_logits(logits_arr, temperature=temp), idx)
 
-    res = minimize_scalar(obj, bounds=bounds, method="bounded")
-    return float(res.x)
+    # Golden-section search on log(T) for scale-invariant 1D convex optimization.
+    lo = math.log(bounds[0])
+    hi = math.log(bounds[1])
+    inv_phi = (math.sqrt(5.0) - 1.0) / 2.0
+    inv_phi2 = (3.0 - math.sqrt(5.0)) / 2.0
+    c = lo + inv_phi2 * (hi - lo)
+    d = lo + inv_phi * (hi - lo)
+    fc = obj(math.exp(c))
+    fd = obj(math.exp(d))
+    for _ in range(64):
+        if fc < fd:
+            hi, d, fd = d, c, fc
+            c = lo + inv_phi2 * (hi - lo)
+            fc = obj(math.exp(c))
+        else:
+            lo, c, fc = c, d, fd
+            d = lo + inv_phi * (hi - lo)
+            fd = obj(math.exp(d))
+    return float(math.exp(0.5 * (lo + hi)))
 
 
 def multiclass_classification_metrics(

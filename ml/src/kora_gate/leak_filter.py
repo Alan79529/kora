@@ -78,8 +78,10 @@ class FrozenLeakFilter:
             # Only pay SequenceMatcher cost when length ratio makes >= max_edit_sim possible.
             len_ratio = min(len(norm), len(ref_norm)) / max(len(norm), len(ref_norm))
             if len_ratio >= self.max_edit_sim * 0.75:
-                e = SequenceMatcher(None, norm, ref_norm).ratio()
-                worst_e = max(worst_e, e)
-                if e >= self.max_edit_sim:
-                    return True, worst_j, worst_e
+                sm = SequenceMatcher(None, norm, ref_norm)
+                if sm.quick_ratio() >= self.max_edit_sim:
+                    e = sm.ratio()
+                    worst_e = max(worst_e, e)
+                    if e >= self.max_edit_sim:
+                        return True, worst_j, worst_e
         return False, worst_j, worst_e
