@@ -11,8 +11,8 @@ use crate::db::with_immediate_tx;
 use crate::dream::{
     blocked_text_preview, dream_pull as pull_dream_batch,
     export_whisper_correction_pairs as export_whisper_pairs, mark_events_processed,
-    relation_label_name, DreamBlockedProposal, DreamCommitInput, DreamCommitReport, DreamPullBatch,
-    DreamPullOptions, WhisperCorrectionPair,
+    reject_low_quality_proposal, relation_label_name, DreamBlockedProposal, DreamCommitInput,
+    DreamCommitReport, DreamPullBatch, DreamPullOptions, WhisperCorrectionPair,
 };
 use crate::embedder::{encode_f32_le, Embedder, PendingEmbedder};
 use crate::gate::{
@@ -376,6 +376,7 @@ impl KoraEngine {
             }
         };
         let mut blocked_unsafe = Vec::new();
+        let mut rejected_low_quality = Vec::new();
         let mut proposals_created = Vec::new();
         let mut relations_recorded = 0usize;
 
@@ -383,6 +384,14 @@ impl KoraEngine {
             let (clean_text, _) = redact_secrets(&proposal.text);
             let clean_text = clean_text.trim().to_string();
             if clean_text.is_empty() {
+                continue;
+            }
+            if let Some(reason) = reject_low_quality_proposal(&clean_text) {
+                rejected_low_quality.push(DreamBlockedProposal {
+                    text_preview: blocked_text_preview(&clean_text),
+                    reason: reason.to_string(),
+                    p_unsafe: 0.0,
+                });
                 continue;
             }
 
@@ -460,6 +469,7 @@ impl KoraEngine {
             proposals_created,
             relations_recorded,
             blocked_unsafe,
+            rejected_low_quality,
         })
     }
 

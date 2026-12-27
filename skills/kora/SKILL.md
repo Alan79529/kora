@@ -1,6 +1,6 @@
 ---
 name: kora
-description: Local-first personal context OS via kora-mcp (v4). Load approved context, search with local Kora-Gate routing, read/write vault notes, propose Inbox memories, and run zero-key offline Dreaming consolidation.
+description: Local-first personal context OS via kora-mcp (v4). Load approved context, search with local Kora-Gate routing, read/write vault notes, propose Inbox memories, and run high-signal offline Dreaming consolidation.
 ---
 
 # Kora — cross-agent personal context (v4)
@@ -44,26 +44,35 @@ Call `kora_write(body, title?, id?, mode?, space?, tags?, source?)`.
 
 ## 4. Propose durable memory (Inbox — never silent writes)
 
-Call `kora_remember(content, category?, space?, replaces?, sources?, agent?)` only for **durable, cross-project** preferences, principles, habits, or conclusions.
+Call `kora_remember(content, category?, space?, replaces?, sources?, agent?)` only for **durable, cross-project** takeaways. When `Kora-Gate` is active locally, unsafe injections are blocked and overlapping memories receive 5-class relation labels (`CONTRADICT`, `SUPERSEDE`, `DUPLICATE`, `COMPLEMENT`, `UNRELATED`).
 
-Proposals stage into the **Memory Inbox** for human review in Kora. When `Kora-Gate` is active locally, unsafe prompt injections are automatically blocked and overlapping memories receive 5-class relation analysis (`CONTRADICT`, `SUPERSEDE`, `DUPLICATE`, `COMPLEMENT`, `UNRELATED`).
+### Strict 5-Category Taxonomy (1–2 standalone sentences, ≤ 220 chars)
 
-**Never** store in Kora:
+| Category | What belongs here |
+| :--- | :--- |
+| `profile` | Enduring personal background, research domain, role, core tech stack |
+| `preference` | Stable communication, formatting, code-review, or workflow preferences |
+| `principle` | Cross-project engineering, writing, or research standards |
+| `conclusion` | Verified cross-session architectural, experimental, or product lessons |
+| `fact` | Durable non-secret personal environment or setup facts |
 
-- repo-local lint rules, formatter settings, or build commands
-- one-off task status, secrets, or credentials
-- editor-native rules that belong in `AGENTS.md` / project rules
+### Strictly Reject (NEVER propose as memory)
 
-## 5. Offline Dreaming (`kora_dream`)
+- Code snippets, fenced code blocks, diffs, LaTeX/paper/article raw text dumps
+- Terminal output, stack traces, directory trees, file listings, or tool logs
+- One-off task status, exam/quiz answers, single-repo lint/build commands, secrets, or casual off-topic voice chatter
 
-When the user asks to organize or distill recent local sessions (Antigravity, Cursor, WhisperFlow):
+## 5. High-Signal Offline Dreaming (`kora_dream`)
 
-1. Call `kora_dream(action="pull", source?, space?, max_events?, budget_tokens?)` to fetch redacted, session-grouped L0 records plus a preview of active memories.
-2. Distill only lasting, high-signal preferences, principles, or cross-project conclusions (skip ephemeral debugging chatter).
-3. Call `kora_dream(action="commit", event_ids=[...], proposals=[...], agent?)`. All proposals stage strictly in **Memory Inbox** (never auto-approved), with automatic secret redaction, `Kora-Gate` safety filtering, and `memory_relations` edge recording.
+When the user asks to organize or distill local sessions (Antigravity, Cursor, WhisperFlow):
+
+1. Call `kora_dream(action="pull", source?, space?, max_events?, budget_tokens?)`. Kora automatically prioritizes human utterances, collapses fenced code blocks, and surfaces `skipped_noise_ids` for bulk dumps.
+2. Compare against `existing_memories_preview` to avoid duplicates and spot updates (`replaces_hint`).
+3. Distill **only** durable takeaways matching the 5-category rubric above (1–2 concise sentences each; zero code/article pastes).
+4. Call `kora_dream(action="commit", event_ids=[...all pulled + skipped_noise_ids...], proposals=[...], agent?)`. Always commit `event_ids` (even when `proposals` is empty) so noise drains cleanly instead of re-appearing. All proposals stage strictly in **Memory Inbox** for human approval.
 
 ## Anti-patterns
 
 - Do not treat Kora as a substitute for git, issue trackers, or project rules.
 - Do not re-propose the same memory every session; load context and find first.
-- Do not put absolute developer checkout paths or secrets into notes or memories.
+- Do not copy raw paragraphs from papers, `.tex` files, or code blocks into memories.

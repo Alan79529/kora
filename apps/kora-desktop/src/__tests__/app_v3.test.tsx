@@ -406,18 +406,19 @@ describe("Kora v3 Desktop Experience", () => {
     const client = {
       listInbox: vi.fn(async () => [pending]),
       listMemories: vi.fn(async () => []),
-      getBriefing: vi.fn(async () => ({
-        markdown: "",
-        token_estimate: 0,
-        pinned_count: 0,
-        active_included: 0,
-        inbox_pending: 1,
-      })),
       getIngestStatus: vi.fn(async () => ingestStatus),
       syncLocalIngest,
       listMemoryRelations: vi.fn(async () => [
         { src_id: "mem-v4-pending", dst_id: "mem-old", view: "semantic", relation: "SUPERSEDE" },
+        { src_id: "mem-v4-pending", dst_id: "mem-old-2", view: "semantic", relation: "CONTRADICT" },
       ]),
+      getBriefing: vi.fn(async () => ({
+        markdown: "## Core Profile & Preferences\n- 偏好先用表格对比方案。\n",
+        token_estimate: 16,
+        pinned_count: 1,
+        active_included: 0,
+        inbox_pending: 1,
+      })),
       getAsrConfig: vi.fn(async () => ({ asr_server_url: "http://127.0.0.1:18000", asr_ws_url: "" })),
       exportWhisperPairs: vi.fn(async () => ({ count: 0, pairs: [] })),
     } as unknown as KoraClient;
@@ -438,6 +439,15 @@ describe("Kora v3 Desktop Experience", () => {
     expect(await screen.findByTestId("memory-activity-bar")).toBeInTheDocument();
     expect(screen.getByText(/已收录 8344 条本地记录 · 12 条待整理/)).toBeInTheDocument();
     expect(await screen.findByTestId("relation-pill-supersede")).toHaveTextContent("替代旧记忆");
+    expect(await screen.findByTestId("relation-pill-contradict")).toHaveTextContent("存在冲突");
+
+    // Open AI Preview modal and verify zero raw Markdown (`##`) leaks onto screen
+    fireEvent.click(screen.getByRole("button", { name: "预览 AI 视角" }));
+    const previewList = await screen.findByTestId("briefing-preview-list");
+    expect(previewList).toHaveTextContent("核心画像与偏好");
+    expect(previewList).toHaveTextContent("偏好先用表格对比方案。");
+    expect(previewList.textContent).not.toContain("##");
+    fireEvent.click(screen.getByRole("button", { name: "完成" }));
 
     fireEvent.click(screen.getByRole("button", { name: "同步会话" }));
     expect(await screen.findByText(/本次新增 6 条记录，已自动隐藏 2 处密钥/)).toBeInTheDocument();

@@ -17,6 +17,10 @@ const DEFAULT_BUDGET_TOKENS: usize = 3_000;
 const MEMORY_PREVIEW_LIMIT: usize = 20;
 const MEMORY_SNIPPET_CHARS: usize = 160;
 const BLOCKED_PREVIEW_CHARS: usize = 80;
+const MAX_DREAM_EVENT_CHARS: usize = 900;
+const MAX_PROPOSAL_CHARS: usize = 420;
+const MIN_SIGNAL_CHARS: usize = 6;
+const DREAM_PULL_GUIDANCE: &str = "Distill ONLY durable personal takeaways (1-2 concise standalone sentences, <= 220 chars) classified into profile, preference, principle, conclusion, or fact. Skip code snippets, LaTeX/article pastes, tool logs, one-off tasks, and casual chat. Always pass all returned event_ids (including auto-skipped noise) to commit so backlog drains cleanly.";
 
 /// Options for [`dream_pull`].
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -62,9 +66,13 @@ pub struct DreamEpisode {
 pub struct DreamPullBatch {
     pub episodes: Vec<DreamEpisode>,
     pub event_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped_noise_ids: Vec<String>,
     pub pending_raw_count: i64,
     pub token_estimate: usize,
     pub existing_memories_preview: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub guidance: String,
 }
 
 /// One structured memory candidate produced by a System-2 agent.
@@ -100,6 +108,8 @@ pub struct DreamCommitReport {
     pub proposals_created: Vec<String>,
     pub relations_recorded: usize,
     pub blocked_unsafe: Vec<DreamBlockedProposal>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rejected_low_quality: Vec<DreamBlockedProposal>,
 }
 
 /// Human-corrected WhisperFlow pair for ASR flywheel export.
@@ -141,16 +151,18 @@ pub fn dream_pull(conn: &Connection, opts: &DreamPullOptions) -> KoraResult<Drea
         |row| row.get(0),
     )?;
 
-    let limit = i64::try_from(max_events).unwrap_or(i64::MAX);
+    let scan_limit = i64::try_from(max_events.saturating_mul(4).max(max_events)).unwrap_or(i64::MAX);
     let mut stmt = conn.prepare(
         "SELECT id, source, session_id, role, content, event_time
          FROM raw_events
          WHERE consolidated = 0
            AND (?1 IS NULL OR source = ?1)
-         ORDER BY event_time ASC, id ASC
+         ORDER BY CASE WHEN role IN ('user', 'correction', 'voice') THEN 0 ELSE 1 END ASC,
+                  event_time ASC,
+                  id ASC
          LIMIT ?2",
     )?;
-    let rows = stmt.query_map(params![source, limit], |row| {
+    let rows = stmt.query_map(params![source, scan_limit], |row| {
         Ok((
             row.get::<_, String>(0)?,
             row.get::<_, String>(1)?,
@@ -162,11 +174,20 @@ pub fn dream_pull(conn: &Connection, opts: &DreamPullOptions) -> KoraResult<Drea
     })?;
 
     let mut selected = Vec::new();
+    let mut skipped_noise_ids = Vec::new();
     let mut token_estimate = 0usize;
     for row in rows {
+        if selected.len() >= max_events {
+            break;
+        }
         let (id, event_source, session_id, role, content, event_time) = row?;
-        let (text, _) = redact_secrets(&content);
-        let tokens = estimate_tokens(&text);
+        let (redacted, _) = redact_secrets(&content);
+        let sanitized = sanitize_dream_event_text(&redacted);
+        if is_low_signal_dream_noise(&role, &redacted, &sanitized) {
+            skipped_noise_ids.push(id);
+            continue;
+        }
+        let tokens = estimate_tokens(&sanitized);
         if !selected.is_empty() && token_estimate.saturating_add(tokens) > budget_tokens {
             break;
         }
@@ -177,20 +198,23 @@ pub fn dream_pull(conn: &Connection, opts: &DreamPullOptions) -> KoraResult<Drea
             session_id,
             occurred_at: event_time,
             role,
-            text,
+            text: sanitized,
         });
     }
 
-    let event_ids: Vec<String> = selected.iter().map(|event| event.id.clone()).collect();
+    let mut event_ids: Vec<String> = selected.iter().map(|event| event.id.clone()).collect();
+    event_ids.extend(skipped_noise_ids.iter().cloned());
     let episodes = group_episodes(selected);
     let existing_memories_preview = active_memory_preview(conn, space)?;
 
     Ok(DreamPullBatch {
         episodes,
         event_ids,
+        skipped_noise_ids,
         pending_raw_count,
         token_estimate,
         existing_memories_preview,
+        guidance: DREAM_PULL_GUIDANCE.to_string(),
     })
 }
 
@@ -267,6 +291,207 @@ pub fn relation_label_name(label: crate::RelationLabel) -> &'static str {
 #[must_use]
 pub fn blocked_text_preview(text: &str) -> String {
     truncate_chars(text.trim(), BLOCKED_PREVIEW_CHARS)
+}
+
+/// Reject raw code dumps, terminal logs, LaTeX preambles, or un-distilled pastes
+/// before they can pollute the user's Memory Inbox.
+#[must_use]
+pub fn reject_low_quality_proposal(text: &str) -> Option<&'static str> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.chars().filter(|c| !c.is_whitespace()).count() < MIN_SIGNAL_CHARS {
+        return Some("low_quality_too_short");
+    }
+    if trimmed.chars().count() > MAX_PROPOSAL_CHARS {
+        return Some("low_quality_too_long");
+    }
+    if trimmed.contains("```")
+        || trimmed.contains("diff --git ")
+        || trimmed.contains("Traceback (most recent call last):")
+        || trimmed.contains("Command exited with code")
+        || trimmed.contains("\\documentclass")
+        || trimmed.contains("\\begin{document}")
+        || trimmed.contains("\\usepackage")
+        || count_tree_glyphs(trimmed) >= 3
+    {
+        return Some("low_quality_code_or_dump");
+    }
+    None
+}
+
+fn sanitize_dream_event_text(raw: &str) -> String {
+    let unwrapped = strip_agent_envelope_markup(raw);
+    let collapsed = collapse_fenced_code_blocks(&unwrapped);
+    let trimmed = collapsed.trim();
+    if trimmed.chars().count() <= MAX_DREAM_EVENT_CHARS {
+        return trimmed.to_string();
+    }
+    let mut out: String = trimmed.chars().take(MAX_DREAM_EVENT_CHARS).collect();
+    out.push_str(" ... [truncated]");
+    out
+}
+
+/// Strip agent host envelope blocks such as `<ADDITIONAL_METADATA>...</ADDITIONAL_METADATA>`
+/// and unwrap `<USER_REQUEST>...</USER_REQUEST>` so Dreaming sees only clean human/agent prose.
+fn strip_agent_envelope_markup(input: &str) -> String {
+    let mut text = strip_xml_section(input, "<ADDITIONAL_METADATA>", "</ADDITIONAL_METADATA>");
+    text = strip_xml_section(&text, "<SYSTEM_MESSAGE>", "</SYSTEM_MESSAGE>");
+    text = strip_xml_section(&text, "<CONTEXT_SUMMARY>", "</CONTEXT_SUMMARY>");
+    text = text
+        .replace("<USER_REQUEST>", "")
+        .replace("</USER_REQUEST>", "");
+    text
+}
+
+fn strip_xml_section(input: &str, open_tag: &str, close_tag: &str) -> String {
+    if !input.contains(open_tag) {
+        return input.to_string();
+    }
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(start) = rest.find(open_tag) {
+        out.push_str(&rest[..start]);
+        let after_open = &rest[start + open_tag.len()..];
+        if let Some(end) = after_open.find(close_tag) {
+            rest = &after_open[end + close_tag.len()..];
+        } else {
+            // Unclosed trailing metadata block — drop the tail.
+            rest = "";
+            break;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn is_trivial_ack(prose: &str) -> bool {
+    let compact: String = prose
+        .chars()
+        .filter(|c| {
+            !c.is_whitespace()
+                && !matches!(
+                    c,
+                    '。' | '，' | '！' | '？' | '、' | '.' | ',' | '!' | '?' | '~' | '…'
+                )
+        })
+        .collect::<String>()
+        .to_ascii_lowercase();
+    if compact.chars().count() > 12 {
+        return false;
+    }
+    matches!(
+        compact.as_str(),
+        "可以"
+            | "可以你可以改"
+            | "可以改"
+            | "好的"
+            | "好吧"
+            | "好呀"
+            | "行"
+            | "行吧"
+            | "嗯"
+            | "嗯嗯"
+            | "没问题"
+            | "这次没问题了"
+            | "开始吧"
+            | "继续"
+            | "继续吧"
+            | "可以开干"
+            | "编译吧"
+            | "谢谢"
+            | "感谢"
+            | "ok"
+            | "okay"
+            | "yes"
+            | "yep"
+            | "sure"
+            | "goahead"
+            | "continue"
+            | "proceed"
+            | "done"
+            | "thanks"
+            | "thankyou"
+            | "lgtm"
+    )
+}
+
+fn collapse_fenced_code_blocks(input: &str) -> String {
+    if !input.contains("```") {
+        return input.to_string();
+    }
+    let mut out = String::with_capacity(input.len().min(MAX_DREAM_EVENT_CHARS + 64));
+    let mut in_fence = false;
+    for line in input.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") {
+            if !in_fence {
+                in_fence = true;
+                if !out.is_empty() && !out.ends_with('\n') {
+                    out.push('\n');
+                }
+                out.push_str("[code block omitted]\n");
+            } else {
+                in_fence = false;
+            }
+            continue;
+        }
+        if !in_fence {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+fn is_low_signal_dream_noise(role: &str, raw: &str, sanitized: &str) -> bool {
+    let prose = sanitized
+        .replace("[code block omitted]", "")
+        .replace("... [truncated]", "");
+    let non_ws_chars = prose.chars().filter(|c| !c.is_whitespace()).count();
+    if non_ws_chars < MIN_SIGNAL_CHARS || is_trivial_ack(&prose) {
+        return true;
+    }
+    let raw_trimmed = raw.trim();
+    // Skip raw JSON/array payloads or terminal/diff/directory dumps.
+    if raw_trimmed.len() > 300
+        && ((raw_trimmed.starts_with('{') && raw_trimmed.ends_with('}'))
+            || (raw_trimmed.starts_with('[') && raw_trimmed.ends_with(']')))
+    {
+        return true;
+    }
+    if count_tree_glyphs(raw_trimmed) >= 5 {
+        return true;
+    }
+    if raw_trimmed.contains("Command exited with code")
+        || raw_trimmed.contains("Traceback (most recent call last):")
+        || raw_trimmed.contains("diff --git ")
+    {
+        return true;
+    }
+    let latex_macros = count_latex_macros(raw_trimmed);
+    if latex_macros >= 4 && !role.eq_ignore_ascii_case("correction") && non_ws_chars > 250 {
+        return true;
+    }
+    // Assistant replies that are mostly code dumps have minimal memory signal.
+    if role.eq_ignore_ascii_case("assistant")
+        && raw_trimmed.contains("```")
+        && raw_trimmed.len() > 500
+        && non_ws_chars * 3 < raw_trimmed.chars().count()
+    {
+        return true;
+    }
+    false
+}
+
+fn count_tree_glyphs(text: &str) -> usize {
+    text.matches("├──").count() + text.matches("└──").count()
+}
+
+fn count_latex_macros(text: &str) -> usize {
+    text.matches("\\begin{").count()
+        + text.matches("\\section{").count()
+        + text.matches("\\subsection{").count()
+        + text.matches("\\usepackage").count()
+        + text.matches("\\documentclass").count()
 }
 
 fn group_episodes(events: Vec<DreamEventItem>) -> Vec<DreamEpisode> {

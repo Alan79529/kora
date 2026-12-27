@@ -164,6 +164,11 @@ const en = {
     previewAiTitle: "What Connected AI Assistants See",
     previewAiHint: "Your pinned profile and key preferences stay concise and private on this device.",
     previewAiEmpty: "Pin a few preferences or principles to build your personal AI profile.",
+    previewSections: {
+      core: "Core Profile & Preferences",
+      relevant: "Active Experience",
+      general: "Personal Summary",
+    },
     showHistory: "History",
     newMemory: "Memory content",
     newMemoryPlaceholder: "Write a preference, principle, or conclusion you want AI assistants to remember…",
@@ -214,7 +219,7 @@ const en = {
     askAiOrganize: "Ask AI to Organize",
     organizeCopied: "Prompt copied — paste into your AI assistant",
     organizePrompt:
-      "Please organize my recent local sessions in Kora using kora_dream (pull then commit). Distill only durable preferences, principles, or conclusions into Kora's Memory Inbox for my review.",
+      "Please organize my recent local sessions in Kora using kora_dream (pull then commit). Strictly classify into profile / preference / principle / conclusion / fact with 1-2 concise standalone sentences each. Skip code snippets, LaTeX/article pastes, tool logs, one-off tasks, and casual chat; mark processed events cleanly and stage only durable takeaways into Memory Inbox for my confirmation.",
     relations: {
       SUPERSEDE: "Updates earlier memory",
       CONTRADICT: "Conflicts with existing",
@@ -591,6 +596,11 @@ const zhCN: Dict = {
     previewAiTitle: "AI 助手会看到的个人摘要",
     previewAiHint: "这里是你钉选的核心画像与关键习惯，精炼保存在本机，随时供接入的 AI 助手读取。",
     previewAiEmpty: "钉选几条常用习惯或背景信息，AI 助手就会第一时间懂你。",
+    previewSections: {
+      core: "核心画像与偏好",
+      relevant: "近期活跃经验",
+      general: "个人摘要",
+    },
     showHistory: "历史记录",
     newMemory: "记忆内容",
     newMemoryPlaceholder: "写下一条希望所有 AI 助手记住的偏好、规则或经验结论…",
@@ -641,7 +651,7 @@ const zhCN: Dict = {
     askAiOrganize: "让 AI 整理",
     organizeCopied: "已复制整理指令，发给你的 AI 助手即可",
     organizePrompt:
-      "请调用 Kora 的 kora_dream 工具（先 pull 再 commit）整理我最近的本地会话记录，只提炼值得长期保留的偏好、原则或经验结论放入记忆收件箱待我确认。",
+      "请调用 Kora 的 kora_dream 工具（先 pull 再 commit）整理我最近的本地会话记录。严格按「个人画像 / 偏好习惯 / 核心原则 / 经验结论 / 关键事实」分类提炼，每条压缩为 1–2 句精炼结论放入记忆收件箱待我确认；务必跳过代码片段、论文/文章大段原文、报错日志、一次性任务和闲聊，并把已扫描的事件标记为已处理。",
     relations: {
       SUPERSEDE: "替代旧记忆",
       CONTRADICT: "存在冲突",

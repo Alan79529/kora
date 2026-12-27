@@ -280,16 +280,16 @@ fn tools_list() -> Value {
             ),
             tool_def(
                 "kora_dream",
-                "Pull unconsolidated L0 transcript events for offline dreaming, or commit structured memory proposals into the Inbox. Proposals stay unapproved until a human reviews them.",
+                "Offline memory dreaming over local L0 session records. Call action='pull' to get noise-filtered, human-first episodes (code blocks collapsed; bulk dumps listed in skipped_noise_ids), then call action='commit' with ALL returned event_ids and ONLY concise (1-2 sentence, <= 220 char) durable memories strictly classified into profile/preference/principle/conclusion/fact. Never commit code snippets, LaTeX/article pastes, logs, or one-off tasks. Proposals always stage in Inbox for human review.",
                 schema(
                     &[
-                        ("action", json!({"type": "string", "enum": ["pull", "commit"], "description": "pull returns unconsolidated events; commit writes Inbox proposals."})),
+                        ("action", json!({"type": "string", "enum": ["pull", "commit"], "description": "pull returns noise-filtered episodes + event_ids; commit marks event_ids processed and stages concise Inbox proposals."})),
                         ("source", string_prop("Optional L0 source filter for pull, such as antigravity, cursor, or whisperflow.")),
                         ("space", string_prop("Optional domain space filter for pull memory preview.")),
-                        ("max_events", int_prop("Maximum events to pull. Default 60, max 200.")),
+                        ("max_events", int_prop("Maximum high-signal events to pull. Default 60, max 200.")),
                         ("budget_tokens", int_prop("Token budget for pulled event text. Default 3000, max 12000.")),
-                        ("event_ids", json!({"type": "array", "items": {"type": "string"}, "description": "Event IDs to mark processed on commit."})),
-                        ("proposals", json!({"type": "array", "items": {"type": "object", "properties": {"text": {"type": "string"}, "kind": {"type": "string"}, "space": {"type": "string"}, "replaces_hint": {"type": "string"}, "rationale": {"type": "string"}}, "required": ["text"]}, "description": "Structured memory proposals for commit."})),
+                        ("event_ids", json!({"type": "array", "items": {"type": "string"}, "description": "All event IDs returned by pull (including skipped_noise_ids) to mark processed on commit."})),
+                        ("proposals", json!({"type": "array", "items": {"type": "object", "properties": {"text": {"type": "string", "description": "1-2 concise standalone sentences (<= 220 chars), no code blocks or raw pastes."}, "kind": {"type": "string", "enum": ["profile", "preference", "principle", "conclusion", "fact"]}, "space": {"type": "string"}, "replaces_hint": {"type": "string"}, "rationale": {"type": "string"}}, "required": ["text"]}, "description": "Distilled durable memory proposals for commit. Omit or pass [] when a batch contains no lasting memories."})),
                         ("agent", string_prop("Originating agent label. Default kora-dream.")),
                     ],
                     &["action"],

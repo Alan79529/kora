@@ -404,3 +404,112 @@ fn export_whisper_correction_pairs_extracts_redacted_dpo_pairs() {
         vec!["MAPPO".to_string(), "SQLite WAL".to_string()]
     );
 }
+
+#[test]
+fn dream_pull_filters_code_and_latex_dumps_and_commit_rejects_low_quality() {
+    let dir = TempDir::new().unwrap();
+    let engine = open_engine(&dir);
+
+    let mut noise_code = raw_event(
+        "evt_noise_code",
+        "antigravity",
+        "sess-noise",
+        0,
+        &format!("Here is the file:\n```rust\n{}\n```", "fn a() {}\n".repeat(80)),
+        "2026-12-05T00:00:00.000Z",
+    );
+    noise_code.role = "assistant".to_string();
+
+    let noise_log = raw_event(
+        "evt_noise_log",
+        "cursor",
+        "sess-noise",
+        1,
+        "Command exited with code 1\nTraceback (most recent call last):\n  File x.py",
+        "2026-12-05T00:00:01.000Z",
+    );
+    let noise_short = raw_event(
+        "evt_noise_short",
+        "cursor",
+        "sess-noise",
+        2,
+        "好",
+        "2026-12-05T00:00:02.000Z",
+    );
+    let noise_ack_envelope = raw_event(
+        "evt_noise_ack_env",
+        "antigravity",
+        "sess-noise",
+        3,
+        "<USER_REQUEST> 可以，你可以改 </USER_REQUEST> <ADDITIONAL_METADATA> The current local time is: 2026-12-04T15:30:30+08:00. </ADDITIONAL_METADATA>",
+        "2026-12-05T00:00:03.000Z",
+    );
+    let signal_user = raw_event(
+        "evt_signal_user",
+        "antigravity",
+        "sess-signal",
+        0,
+        "<USER_REQUEST> 以后写论文段落都先发我审核再写下一段，不要写防御性套话。 </USER_REQUEST> <ADDITIONAL_METADATA> local time 2026-12-05 </ADDITIONAL_METADATA>",
+        "2026-12-05T00:01:00.000Z",
+    );
+
+    insert_events(
+        &dir,
+        &[
+            noise_code,
+            noise_log,
+            noise_short,
+            noise_ack_envelope,
+            signal_user,
+        ],
+    );
+
+    let pulled = engine.dream_pull(&DreamPullOptions::default()).unwrap();
+    assert_eq!(pulled.episodes.len(), 1);
+    assert_eq!(pulled.episodes[0].events.len(), 1);
+    assert_eq!(pulled.episodes[0].events[0].id, "evt_signal_user");
+    assert!(!pulled.episodes[0].events[0].text.contains("ADDITIONAL_METADATA"));
+    assert!(!pulled.episodes[0].events[0].text.contains("USER_REQUEST"));
+    assert_eq!(pulled.skipped_noise_ids.len(), 4);
+    assert_eq!(pulled.event_ids.len(), 5);
+    assert!(!pulled.guidance.is_empty());
+
+    // Commit with 1 code-block junk proposal + 1 overlong dump + 1 clean preference
+    let report = engine
+        .dream_commit(&DreamCommitInput {
+            event_ids: pulled.event_ids,
+            proposals: vec![
+                DreamProposalInput {
+                    text: "```rust\nfn main() { println!(\"junk\"); }\n```".to_string(),
+                    kind: "fact".to_string(),
+                    space: "general".to_string(),
+                    replaces_hint: None,
+                    rationale: None,
+                },
+                DreamProposalInput {
+                    text: "这是一段没有提炼的长文章原文。".repeat(40),
+                    kind: "conclusion".to_string(),
+                    space: "general".to_string(),
+                    replaces_hint: None,
+                    rationale: None,
+                },
+                DreamProposalInput {
+                    text: "写论文每段先发给我审核通过后再写下一段，避免防御性套话。".to_string(),
+                    kind: "preference".to_string(),
+                    space: "uav-mec-rl".to_string(),
+                    replaces_hint: None,
+                    rationale: Some("user explicit rule".to_string()),
+                },
+            ],
+            agent: "kora-dream".to_string(),
+        })
+        .unwrap();
+
+    assert_eq!(report.events_marked_processed, 5);
+    assert_eq!(report.rejected_low_quality.len(), 2);
+    assert_eq!(report.proposals_created.len(), 1);
+
+    // All 4 events (including the 3 auto-skipped noise rows) are drained cleanly!
+    let next_pull = engine.dream_pull(&DreamPullOptions::default()).unwrap();
+    assert_eq!(next_pull.pending_raw_count, 0);
+}
