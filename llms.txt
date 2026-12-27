@@ -1,19 +1,22 @@
-# Kora v3
+# Kora v4
 
-> Local-first Personal Context OS for every AI agent. Zero cloud LLM API keys.
+> Local-first Personal Context OS that dreams while you work. Powered by a local 0.6B `Kora-Gate` System-1 ONNX controller, passive L0 session capture, and a 6-tool MCP hub. Zero cloud LLM API keys.
 
-Kora is a personal Markdown vault, human-approved evolving memory, and knowledge graph on the user's machine. External MCP clients do the reasoning. The desktop app never calls a cloud LLM.
+Kora is a personal Markdown/PDF vault, human-approved evolving memory with 4-view relations, knowledge graph, and passive L0 session consolidator on the user's machine. External MCP clients do the reasoning. The desktop app never calls a cloud LLM.
 
 ## Start here (agents)
 
 - [AGENT_SETUP.md](AGENT_SETUP.md): deterministic install, non-destructive MCP merge, `kora-mcp --self-check`, skill install. Execute it; do not ask redundant questions.
-- [skills/kora/SKILL.md](skills/kora/SKILL.md): operating contract for the 5 MCP v3 tools (`kora_context`, `kora_find`, `kora_read`, `kora_write`, `kora_remember`).
+- [skills/kora/SKILL.md](skills/kora/SKILL.md): operating contract for the 6 MCP v4 tools (`kora_context`, `kora_find`, `kora_read`, `kora_write`, `kora_remember`, `kora_dream`).
 
-## Product & Architecture
+## Product, Architecture & Research
 
-- [README.md](README.md): positioning, 3-step zero-compile onboarding, v3 highlights, architecture, benchmarks.
-- [docs/plans/kora-v3-architecture-and-design.md](docs/plans/kora-v3-architecture-and-design.md): v3 product design, Apple HIG UI, 5-tool MCP protocol, and WhisperFlow shared ASR topology.
-- [docs/rules.md](docs/rules.md): engineering guardrails — Inbox isolation, non-blocking lock granularity, no cloud LLM keys, copy neutrality, real-dataset release gate.
+- [README.md](README.md): positioning, 30-second zero-compile onboarding, v4 highlights, architecture diagram, `Kora-Gate` benchmarks.
+- [docs/plans/kora-v4-research-and-architecture.md](docs/plans/kora-v4-research-and-architecture.md): v4 architecture RFC, L0 capture, `Kora-Gate` System-1 design, and offline Dreaming.
+- [docs/report/kora-gate-system1-paper.md](docs/report/kora-gate-system1-paper.md): research paper on single-step 0.6B `Kora-Gate` & Symmetric Log-Odds Cal-DPO (`98.3%` 5-class relation Macro-F1 on CPU).
+- [docs/report/kora-v4-technical-report.md](docs/report/kora-v4-technical-report.md): comprehensive v4 engineering & ablation technical report (`exp00–exp06`).
+- [docs/plans/kora-v3-architecture-and-design.md](docs/plans/kora-v3-architecture-and-design.md): Apple HIG desktop UI, vault/graph core, and WhisperFlow shared ASR topology.
+- [docs/rules.md](docs/rules.md): engineering guardrails — Inbox isolation, non-blocking lock granularity, no cloud LLM keys, copy neutrality, L0 privacy, real-dataset release gate.
 
 ## Optional
 

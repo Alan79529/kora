@@ -262,6 +262,10 @@ pub struct UnifiedFindResult {
     pub recent_notes: Vec<crate::vault::NoteRecord>,
     pub memories: Vec<crate::memory::MemoryHit>,
     pub related_entities: Vec<crate::graph::GraphNode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate_decision: Option<crate::gate::GateDecision>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gate_abstained: bool,
 }
 
 fn rrf_score(

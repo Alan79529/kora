@@ -12,12 +12,13 @@ use serde_json::{json, Value};
 const SECRET: &str = "INBOX_SHOULD_NOT_LEAK_7f3a";
 const SUPERSEDED: &str = "SUPERSEDED_SHOULD_NOT_LEAK_7f3a";
 
-const TOOLS: [&str; 5] = [
+const TOOLS: [&str; 6] = [
     "kora_context",
     "kora_find",
     "kora_read",
     "kora_write",
     "kora_remember",
+    "kora_dream",
 ];
 
 struct Session {
@@ -232,7 +233,7 @@ fn handshake_lists_tools_resources_and_prompts() {
     assert_eq!(initialized["capabilities"]["resources"], json!({}));
     assert_eq!(initialized["capabilities"]["prompts"], json!({}));
     assert_eq!(initialized["serverInfo"]["name"], "kora-mcp");
-    assert_eq!(initialized["serverInfo"]["version"], "3.0.0");
+    assert_eq!(initialized["serverInfo"]["version"], "4.0.0");
 
     session.notify("notifications/initialized");
     assert_eq!(session.call("ping", json!({})), json!({}));

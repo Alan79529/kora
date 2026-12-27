@@ -16,7 +16,7 @@ use serde::Serialize;
 pub use handlers::McpServer;
 
 pub const SERVER_NAME: &str = "kora-mcp";
-pub const SERVER_VERSION: &str = "3.0.0";
+pub const SERVER_VERSION: &str = "4.0.0";
 pub const PROTOCOL_VERSION: &str = "2024-11-05";
 
 pub const HELP: &str = "\
@@ -44,6 +44,8 @@ pub struct SelfCheckReport {
     pub version: &'static str,
     pub kora_home: String,
     pub embedder_model: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gate_model: Option<String>,
     pub note_count: i64,
     pub active_memory_count: i64,
     pub inbox_count: i64,
@@ -118,6 +120,7 @@ pub fn self_check_report(kora_home: Option<&Path>) -> anyhow::Result<SelfCheckRe
         version: SERVER_VERSION,
         kora_home: status.kora_home,
         embedder_model: status.embedder_model,
+        gate_model: status.gate_model,
         note_count: status.note_count,
         active_memory_count: status.active_memory_count,
         inbox_count: status.inbox_count,
@@ -217,7 +220,7 @@ mod tests {
         print_self_check(Some(dir.path()), &mut buf).expect("self-check");
         let value: serde_json::Value = serde_json::from_slice(&buf).expect("json");
         assert_eq!(value["ok"], true);
-        assert_eq!(value["version"], "3.0.0");
+        assert_eq!(value["version"], "4.0.0");
         assert_eq!(value["note_count"], 0);
         assert_eq!(value["active_memory_count"], 0);
         assert_eq!(value["inbox_count"], 0);

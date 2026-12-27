@@ -1,0 +1,34 @@
+{
+  "benchmark": "kora-devbench-zh-en-v1",
+  "version": "1.0.0",
+  "frozen_at": "2026-12-26",
+  "files": {
+    "gate": {
+      "path": "gate.jsonl",
+      "count": 50,
+      "sha256": "9fb7cb332b9ccb185a0a28bed8ff84b16544061c0bcc559f9eaa7002e9ef7d9c"
+    },
+    "relation": {
+      "path": "relation.jsonl",
+      "count": 60,
+      "sha256": "8beceb29ec40415dc5881adb5db228e101856c76b394d496aaf965dbfaf4767e"
+    },
+    "score": {
+      "path": "score.jsonl",
+      "count": 47,
+      "sha256": "6c859d473c9b8ff579571179e2b179a8874d7801737d42f48b85838ed555e6ad"
+    },
+    "safety": {
+      "path": "safety.jsonl",
+      "count": 40,
+      "sha256": "7cb73f6a5c517b9935aa49a315b4b7814005052e9ef15ffac93aae811c6b43ec"
+    }
+  },
+  "counts": {
+    "gate": 50,
+    "relation": 60,
+    "score": 47,
+    "safety": 40
+  },
+  "total_cases": 197
+}

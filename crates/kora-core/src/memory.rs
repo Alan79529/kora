@@ -6,6 +6,8 @@ use chrono::SecondsFormat;
 use rusqlite::{params, Connection, OptionalExtension};
 use uuid::Uuid;
 
+use sha2::{Digest, Sha256};
+
 use crate::db::with_immediate_tx;
 use crate::embedder::{cosine_similarity, decode_f32_le, encode_f32_le, Embedder};
 use crate::tokenizer::{estimate_tokens, tokenize_for_fts};
@@ -209,6 +211,51 @@ pub struct MemoryBriefing {
     pub inbox_pending: usize,
     #[serde(default)]
     pub memory_ids: Vec<String>,
+    /// SHA-256 hex of [`Self::markdown`] for prefix-stability checks.
+    #[serde(default)]
+    pub prefix_hash: String,
+}
+
+/// One of the four memory-relation views.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MemoryView {
+    Semantic,
+    Temporal,
+    Causal,
+    Entity,
+}
+
+impl MemoryView {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Semantic => "semantic",
+            Self::Temporal => "temporal",
+            Self::Causal => "causal",
+            Self::Entity => "entity",
+        }
+    }
+
+    pub fn parse(value: &str) -> KoraResult<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "semantic" => Ok(Self::Semantic),
+            "temporal" => Ok(Self::Temporal),
+            "causal" => Ok(Self::Causal),
+            "entity" => Ok(Self::Entity),
+            other => Err(KoraError::invalid(format!("unknown memory view: {other}"))),
+        }
+    }
+}
+
+/// Directed typed edge between two memories.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MemoryRelationEdge {
+    pub src_id: String,
+    pub dst_id: String,
+    pub view: MemoryView,
+    pub relation: String,
+    pub confidence: f64,
+    pub created_at: String,
 }
 
 /// Token-budgeted agent context: briefing plus topic-relevant active memories.
@@ -634,12 +681,71 @@ pub fn compile_briefing(
     let markdown = render_briefing(&profile_lines, &other_lines);
     Ok(MemoryBriefing {
         token_estimate: estimate_tokens(&markdown),
+        prefix_hash: sha256_hex(markdown.as_bytes()),
         markdown,
         pinned_count,
         active_included,
         inbox_pending: count_inbox(conn, space)?,
         memory_ids,
     })
+}
+
+/// Insert a 4-view memory relation. Duplicate primary keys are ignored.
+pub fn add_memory_relation(
+    conn: &Connection,
+    src_id: &str,
+    dst_id: &str,
+    view: MemoryView,
+    relation: &str,
+    confidence: f64,
+) -> KoraResult<MemoryRelationEdge> {
+    let relation = relation.trim();
+    if relation.is_empty() {
+        return Err(KoraError::invalid("memory relation is empty"));
+    }
+    if src_id == dst_id {
+        return Err(KoraError::invalid(
+            "a memory relation cannot point at itself",
+        ));
+    }
+    if !confidence.is_finite() {
+        return Err(KoraError::invalid("confidence must be a finite number"));
+    }
+    if fetch_memory(conn, src_id)?.is_none() {
+        return Err(not_found(src_id));
+    }
+    if fetch_memory(conn, dst_id)?.is_none() {
+        return Err(not_found(dst_id));
+    }
+    let confidence = confidence.clamp(0.0, 1.0);
+    with_immediate_tx(conn, |tx| {
+        let now = utc_now();
+        tx.execute(
+            "INSERT OR IGNORE INTO memory_relations
+                (src_id, dst_id, view, relation, confidence, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![src_id, dst_id, view.as_str(), relation, confidence, now],
+        )?;
+        fetch_relation(tx, src_id, dst_id, view, relation)
+    })
+}
+
+/// Relations touching `memory_id`, optionally filtered by view.
+pub fn list_memory_relations(
+    conn: &Connection,
+    memory_id: &str,
+    view_filter: Option<MemoryView>,
+) -> KoraResult<Vec<MemoryRelationEdge>> {
+    let view = view_filter.map(MemoryView::as_str);
+    let mut stmt = conn.prepare(
+        "SELECT src_id, dst_id, view, relation, confidence, created_at
+         FROM memory_relations
+         WHERE (src_id = ?1 OR dst_id = ?1)
+           AND (?2 IS NULL OR view = ?2)
+         ORDER BY view ASC, relation ASC, src_id ASC, dst_id ASC",
+    )?;
+    let rows = stmt.query_map(params![memory_id, view], map_relation)?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(KoraError::from)
 }
 
 /// Compile briefing plus optional topic recall. Inbox/superseded text never leaks.
@@ -1132,17 +1238,69 @@ fn token_overlap(query_tokens: &HashSet<&str>, memory_tokens: &str) -> f64 {
 }
 
 fn briefing_order(left: &MemoryRecord, right: &MemoryRecord) -> std::cmp::Ordering {
-    right
-        .pinned
-        .cmp(&left.pinned)
-        .then(profile_rank(&right.kind).cmp(&profile_rank(&left.kind)))
-        .then(right.effective_strength.total_cmp(&left.effective_strength))
-        .then(right.updated_at.cmp(&left.updated_at))
-        .then(left.id.cmp(&right.id))
+    right.pinned.cmp(&left.pinned).then_with(|| {
+        if left.pinned && right.pinned {
+            kind_rank(left.kind)
+                .cmp(&kind_rank(right.kind))
+                .then(left.id.cmp(&right.id))
+        } else {
+            profile_rank(&right.kind)
+                .cmp(&profile_rank(&left.kind))
+                .then(right.effective_strength.total_cmp(&left.effective_strength))
+                .then(right.updated_at.cmp(&left.updated_at))
+                .then(left.id.cmp(&right.id))
+        }
+    })
+}
+
+fn kind_rank(kind: MemoryKind) -> u8 {
+    match kind {
+        MemoryKind::Profile => 0,
+        MemoryKind::Preference => 1,
+        MemoryKind::Principle => 2,
+        MemoryKind::Conclusion => 3,
+        MemoryKind::Fact => 4,
+    }
 }
 
 fn profile_rank(kind: &MemoryKind) -> u8 {
     u8::from(*kind == MemoryKind::Profile)
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
+}
+
+fn fetch_relation(
+    conn: &Connection,
+    src_id: &str,
+    dst_id: &str,
+    view: MemoryView,
+    relation: &str,
+) -> KoraResult<MemoryRelationEdge> {
+    conn.query_row(
+        "SELECT src_id, dst_id, view, relation, confidence, created_at
+         FROM memory_relations
+         WHERE src_id = ?1 AND dst_id = ?2 AND view = ?3 AND relation = ?4",
+        params![src_id, dst_id, view.as_str(), relation],
+        map_relation,
+    )
+    .map_err(KoraError::from)
+}
+
+fn map_relation(row: &rusqlite::Row<'_>) -> rusqlite::Result<MemoryRelationEdge> {
+    let view_raw: String = row.get(2)?;
+    let view = MemoryView::parse(&view_raw).map_err(|err| {
+        rusqlite::Error::FromSqlConversionFailure(2, rusqlite::types::Type::Text, Box::new(err))
+    })?;
+    Ok(MemoryRelationEdge {
+        src_id: row.get(0)?,
+        dst_id: row.get(1)?,
+        view,
+        relation: row.get(3)?,
+        confidence: row.get(4)?,
+        created_at: row.get(5)?,
+    })
 }
 
 fn render_briefing(profile_lines: &[String], other_lines: &[String]) -> String {

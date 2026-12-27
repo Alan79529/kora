@@ -88,6 +88,12 @@ impl KoraPaths {
     pub fn embedder_dir(&self) -> PathBuf {
         self.root.join("models").join("embedder")
     }
+
+    /// `$KORA_HOME/models/gate` — optional local Kora-Gate System-1 ONNX controller.
+    #[must_use]
+    pub fn gate_dir(&self) -> PathBuf {
+        self.root.join("models").join("gate")
+    }
 }
 
 fn env_path(key: &str) -> Option<PathBuf> {
@@ -197,5 +203,7 @@ mod tests {
         assert_eq!(paths.originals_dir, root.join("originals"));
         assert_eq!(paths.index_dir, root.join("index"));
         assert_eq!(paths.db_path, root.join("index").join("kora.sqlite"));
+        assert_eq!(paths.embedder_dir(), root.join("models").join("embedder"));
+        assert_eq!(paths.gate_dir(), root.join("models").join("gate"));
     }
 }

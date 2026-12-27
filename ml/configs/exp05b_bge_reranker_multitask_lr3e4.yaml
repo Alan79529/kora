@@ -1,0 +1,32 @@
+exp_name: exp05b_bge_reranker_multitask_lr3e4
+track: cross_encoder
+base_model: BAAI/bge-reranker-v2-m3
+init_adapter_path: null
+train_jsonl: data/processed/kora_gate_v1/train.jsonl
+cal_val_jsonl: data/processed/kora_gate_v1/cal_val.jsonl
+dpo_jsonl: data/processed/kora_gate_v1/dpo_pairs.jsonl
+bench_dir: benchmarks/kora_devbench_v1
+guard_path: benchmarks/general_nli_guard_v1.jsonl
+output_dir: artifacts/exp05b_bge_reranker_multitask_lr3e4
+seed: 20261227
+epochs: 5
+batch_size: 8
+grad_accum: 2
+lr: 0.0003
+warmup_ratio: 0.06
+weight_decay: 0.01
+max_length: 512
+lora_r: 16
+lora_alpha: 32
+lora_dropout: 0.05
+lora_targets:
+  - query
+  - key
+  - value
+  - dense
+label_smoothing: 0.05
+brier_weight: 0.1
+dpo_beta: 0.1
+dpo_margin: 0.0
+hf_repo_id: xiaoli1234/kora-gate-rd
+gradient_checkpointing: true

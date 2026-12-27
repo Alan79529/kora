@@ -6,7 +6,10 @@ use axum::http::{header, HeaderMap, Request, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use http_body_util::BodyExt;
-use kora_core::{open_db, KoraEngine, KoraPaths, LocalBilingualEmbedder};
+use kora_core::{
+    add_memory_relation, open_db, KoraEngine, KoraPaths, L0IngestConfig, LocalBilingualEmbedder,
+    MemoryView,
+};
 use kora_server::{build_router, ServerConfig};
 use serde_json::{json, Value};
 use tempfile::TempDir;
@@ -372,7 +375,7 @@ async fn health_notes_search_and_import() {
 
     let (status, health) = get_json(app, "/health").await;
     assert_eq!(status, StatusCode::OK, "{health}");
-    assert_eq!(health["version"], "3.0.0");
+    assert_eq!(health["version"], "4.0.0");
     assert!(
         health["state_fingerprint"]
             .as_str()
@@ -1151,7 +1154,7 @@ async fn asr_config_rebuild_graph_and_note_snapshot() {
     assert_eq!(status, StatusCode::OK, "{health}");
     assert_eq!(health["asr_server_url"], "http://127.0.0.1:9001");
     assert_eq!(health["asr_ws_url"], "ws://127.0.0.1:9001/v1/audio/stream");
-    assert_eq!(health["version"], "3.0.0");
+    assert_eq!(health["version"], "4.0.0");
 
     let persisted = std::fs::read_to_string(home.path().join("asr_config.json")).expect("asr json");
     assert!(persisted.contains("http://127.0.0.1:9001"), "{persisted}");
@@ -1798,4 +1801,201 @@ async fn asr_switch_unsupported_when_upstream_missing() {
     .await;
     assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{failed}");
     assert_eq!(failed["code"], "switch_unsupported");
+}
+
+fn write_l0_http_fixtures(root: &std::path::Path) -> L0IngestConfig {
+    let brain = root.join("brain");
+    let transcript = brain
+        .join("sess-anti-http")
+        .join(".system_generated")
+        .join("logs")
+        .join("transcript.jsonl");
+    std::fs::create_dir_all(transcript.parent().expect("transcript parent")).expect("brain dirs");
+    std::fs::write(
+        &transcript,
+        concat!(
+            "{\"step_index\":0,\"source\":\"USER\",\"type\":\"USER_INPUT\",\"created_at\":\"2026-12-01T00:00:00Z\",\"content\":\"Plan the vault migration\"}\n",
+            "{\"step_index\":1,\"source\":\"MODEL\",\"type\":\"GENERIC\",\"created_at\":\"2026-12-01T00:00:03Z\",\"content\":\"Migration uses Schema v4\"}\n",
+        ),
+    )
+    .expect("antigravity transcript");
+
+    let cursor_file = root
+        .join("projects")
+        .join("d-workspace-oss-kora")
+        .join("agent-transcripts")
+        .join("sess-cursor-http")
+        .join("sess-cursor-http.jsonl");
+    std::fs::create_dir_all(cursor_file.parent().expect("cursor parent")).expect("cursor dirs");
+    std::fs::write(
+        &cursor_file,
+        concat!(
+            "{\"role\":\"user\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Search MAPPO notes\"}]}}\n",
+            "{\"role\":\"assistant\",\"message\":{\"content\":\"Found the MAPPO note\"}}\n",
+        ),
+    )
+    .expect("cursor transcript");
+
+    let history = root.join("history.json");
+    std::fs::write(
+        &history,
+        r#"[{"id":"utt-http-1","created_at":"2026-12-02T00:00:00Z","text":"raw mappo","edited_text":"MAPPO trajectory","duration_ms":1200,"model":"v6"}]"#,
+    )
+    .expect("whisper history");
+
+    let secret = "sk-abcdefghijklmnopqrstuvwxyz123456";
+    let records = root.join("records.jsonl");
+    std::fs::write(
+        &records,
+        format!(
+            "{{\"record_id\":\"rec-http-1\",\"created_at\":\"2026-12-02T00:01:00Z\",\"asr_raw\":\"use mapo with {secret}\",\"user_corrected\":\"use MAPPO with {secret}\",\"diff_terms\":[\"MAPPO\"]}}\n"
+        ),
+    )
+    .expect("whisper records");
+
+    L0IngestConfig {
+        antigravity_brain_dir: Some(brain),
+        cursor_projects_dir: Some(root.join("projects")),
+        whisperflow_history_json: Some(history),
+        whisperflow_feedback_jsonl: Some(records),
+    }
+}
+
+#[tokio::test]
+async fn v4_ingest_relations_and_whisper_pairs_routes() {
+    let harness = harness("http://127.0.0.1:9");
+    let app = &harness.app;
+
+    let (status, ingest) = get_json(app, "/v1/ingest/status").await;
+    assert_eq!(status, StatusCode::OK, "{ingest}");
+    let sources = ingest["sources"].as_array().expect("sources");
+    assert_eq!(sources.len(), 3, "{ingest}");
+    assert_eq!(sources[0]["source"], "antigravity");
+    assert_eq!(sources[1]["source"], "cursor");
+    assert_eq!(sources[2]["source"], "whisperflow");
+    assert!(ingest.get("total_events").is_some(), "{ingest}");
+    assert!(ingest.get("pending_dream_events").is_some(), "{ingest}");
+    assert!(ingest.get("gate_active").is_some(), "{ingest}");
+    assert_eq!(ingest["total_events"], 0, "{ingest}");
+    assert_eq!(ingest["pending_dream_events"], 0, "{ingest}");
+
+    let fixtures = TempDir::new().expect("l0 fixtures");
+    let config = write_l0_http_fixtures(fixtures.path());
+    let body = serde_json::to_value(&config).expect("config json");
+    let (status, first) = send_json(app, "POST", "/v1/ingest/sync", body.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert!(first["inserted"].as_u64().unwrap() >= 6, "{first}");
+    assert_eq!(first["skipped_duplicates"], 0, "{first}");
+
+    let (status, second) = send_json(app, "POST", "/v1/ingest/sync", body).await;
+    assert_eq!(status, StatusCode::OK, "{second}");
+    assert_eq!(second["inserted"], 0, "{second}");
+    assert!(second["skipped_duplicates"].as_u64().unwrap() >= 6, "{second}");
+
+    let (status, after) = get_json(app, "/v1/ingest/status").await;
+    assert_eq!(status, StatusCode::OK, "{after}");
+    assert_eq!(after["total_events"], first["inserted"], "{after}");
+    assert_eq!(after["pending_dream_events"], first["inserted"], "{after}");
+    let after_sources = after["sources"].as_array().expect("sources after");
+    assert!(
+        after_sources
+            .iter()
+            .any(|item| item["source"] == "antigravity" && item["event_count"].as_u64().unwrap() >= 2),
+        "{after}"
+    );
+    assert!(
+        after_sources
+            .iter()
+            .any(|item| item["source"] == "cursor" && item["event_count"].as_u64().unwrap() >= 2),
+        "{after}"
+    );
+    assert!(
+        after_sources.iter().any(|item| {
+            item["source"] == "whisperflow" && item["event_count"].as_u64().unwrap() >= 2
+        }),
+        "{after}"
+    );
+
+    let (status, left) = send_json(
+        app,
+        "POST",
+        "/v1/memories",
+        json!({
+            "text": "MAPPO remains the preferred trainer",
+            "kind": "conclusion",
+            "space": "uav-mec-rl"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{left}");
+    let (status, right) = send_json(
+        app,
+        "POST",
+        "/v1/memories",
+        json!({
+            "text": "MATD3 is the continuous-control baseline",
+            "kind": "fact",
+            "space": "uav-mec-rl"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{right}");
+    let left_id = left["id"].as_str().expect("left id").to_string();
+    let right_id = right["id"].as_str().expect("right id").to_string();
+    let conn = open_db(&KoraPaths::from_root(harness.home.path())).expect("db");
+    add_memory_relation(
+        &conn,
+        &left_id,
+        &right_id,
+        MemoryView::Semantic,
+        "COMPLEMENT",
+        0.91,
+    )
+    .expect("relation");
+    drop(conn);
+
+    let (status, relations) = get_json(app, &format!("/v1/memories/{left_id}/relations")).await;
+    assert_eq!(status, StatusCode::OK, "{relations}");
+    let edges = relations.as_array().expect("relations");
+    assert_eq!(edges.len(), 1, "{relations}");
+    assert_eq!(edges[0]["src_id"], left_id);
+    assert_eq!(edges[0]["dst_id"], right_id);
+    assert_eq!(edges[0]["relation"], "COMPLEMENT");
+    assert_eq!(edges[0]["peer_id"], right_id);
+    assert!(
+        edges[0]["peer_text"]
+            .as_str()
+            .is_some_and(|text| text.contains("MATD3")),
+        "{relations}"
+    );
+
+    let (status, pairs) = get_json(app, "/v1/dream/whisper-pairs?limit=200").await;
+    assert_eq!(status, StatusCode::OK, "{pairs}");
+    assert!(pairs["count"].as_u64().unwrap() >= 1, "{pairs}");
+    let pair_rows = pairs["pairs"].as_array().expect("pairs");
+    assert_eq!(pair_rows.len() as u64, pairs["count"].as_u64().unwrap());
+    let pair = pair_rows
+        .iter()
+        .find(|item| {
+            item["raw_asr"]
+                .as_str()
+                .is_some_and(|text| text.contains("mapo"))
+        })
+        .expect("correction pair");
+    assert!(
+        pair["raw_asr"]
+            .as_str()
+            .is_some_and(|text| text.contains("[REDACTED]")),
+        "{pair}"
+    );
+    assert!(
+        pair["corrected"]
+            .as_str()
+            .is_some_and(|text| text.contains("[REDACTED]") && text.contains("MAPPO")),
+        "{pair}"
+    );
+    assert!(
+        !pair.to_string().contains("sk-abcdefghijklmnopqrstuvwxyz123456"),
+        "{pair}"
+    );
 }

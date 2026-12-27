@@ -67,7 +67,7 @@ fn wal_pragmas_and_schema_version() {
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(version, "3");
+    assert_eq!(version, "4");
     let voice_table: i64 = env
         .conn
         .query_row(
@@ -86,7 +86,7 @@ fn wal_pragmas_and_schema_version() {
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(version_again, "3");
+    assert_eq!(version_again, "4");
     assert!(env.paths.notes_dir.is_dir());
     assert!(env.paths.originals_dir.is_dir());
     assert!(env.paths.index_dir.is_dir());

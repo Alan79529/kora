@@ -398,6 +398,12 @@ pub fn find_onnxruntime_dll(model_dir: &Path) -> Option<PathBuf> {
         candidates.push(PathBuf::from(path));
     }
     candidates.push(model_dir.join("onnxruntime.dll"));
+    candidates.push(
+        model_dir
+            .join("..")
+            .join("embedder")
+            .join("onnxruntime.dll"),
+    );
     if let Some(exe_dir) = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(Path::to_path_buf))
@@ -414,7 +420,7 @@ pub fn find_onnxruntime_dll(model_dir: &Path) -> Option<PathBuf> {
 }
 
 #[cfg(feature = "onnx")]
-fn ensure_ort_loaded(dll_path: &Path) -> Result<(), String> {
+pub(crate) fn ensure_ort_loaded(dll_path: &Path) -> Result<(), String> {
     static ORT_INIT: OnceLock<Result<(), String>> = OnceLock::new();
     let result = ORT_INIT.get_or_init(|| {
         ort::init_from(dll_path.to_string_lossy().as_ref())
@@ -429,7 +435,7 @@ fn ensure_ort_loaded(dll_path: &Path) -> Result<(), String> {
 }
 
 #[cfg(feature = "onnx")]
-fn ort_err(err: impl std::fmt::Display) -> crate::KoraError {
+pub(crate) fn ort_err(err: impl std::fmt::Display) -> crate::KoraError {
     crate::KoraError::invalid(format!("onnx: {err}"))
 }
 

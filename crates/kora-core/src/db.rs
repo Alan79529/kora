@@ -69,7 +69,8 @@ CREATE TABLE IF NOT EXISTS memories (
     search_tokens TEXT NOT NULL DEFAULT '',
     vector BLOB,
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    trust_tier TEXT NOT NULL DEFAULT 'human'
 );
 
 CREATE TABLE IF NOT EXISTS entities (
@@ -118,7 +119,46 @@ CREATE TABLE IF NOT EXISTS note_voice_meta (
     created_at TEXT NOT NULL
 );
 
-INSERT INTO schema_meta (key, value) VALUES ('schema_version', '3')
+CREATE TABLE IF NOT EXISTS raw_events (
+    id TEXT PRIMARY KEY,
+    source TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    seq INTEGER NOT NULL DEFAULT 0,
+    role TEXT NOT NULL,
+    space TEXT NOT NULL DEFAULT 'general',
+    content TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    event_time TEXT NOT NULL,
+    ingested_at TEXT NOT NULL,
+    consolidated INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_raw_events_dedup
+    ON raw_events(source, session_id, seq, content_hash);
+CREATE INDEX IF NOT EXISTS idx_raw_events_unconsolidated
+    ON raw_events(consolidated, event_time DESC);
+
+CREATE TABLE IF NOT EXISTS ingest_cursors (
+    source_key TEXT PRIMARY KEY,
+    cursor_value TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS memory_relations (
+    src_id TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+    dst_id TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+    view TEXT NOT NULL,
+    relation TEXT NOT NULL,
+    confidence REAL NOT NULL DEFAULT 1.0,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (src_id, dst_id, view, relation)
+);
+
+CREATE INDEX IF NOT EXISTS idx_memory_relations_dst
+    ON memory_relations(dst_id, view);
+
+INSERT INTO schema_meta (key, value) VALUES ('schema_version', '4')
 ON CONFLICT(key) DO UPDATE SET value = excluded.value;
 "#;
 
@@ -136,12 +176,40 @@ pub fn configure_connection(conn: &Connection) -> KoraResult<()> {
     Ok(())
 }
 
-/// Create the v3 schema. Safe to call on every open.
+/// Create the v4 schema. Safe to call on every open, including existing v3 vaults.
 pub fn init_schema(conn: &Connection) -> KoraResult<()> {
     retry_busy(|| {
         conn.execute_batch(SCHEMA)?;
+        migrate_v4(conn)?;
         Ok(())
     })
+}
+
+fn migrate_v4(conn: &Connection) -> KoraResult<()> {
+    if !memories_has_column(conn, "trust_tier")? {
+        conn.execute(
+            "ALTER TABLE memories ADD COLUMN trust_tier TEXT NOT NULL DEFAULT 'human'",
+            [],
+        )?;
+    }
+    conn.execute(
+        "INSERT INTO schema_meta (key, value) VALUES ('schema_version', '4')
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [],
+    )?;
+    Ok(())
+}
+
+fn memories_has_column(conn: &Connection, column: &str) -> KoraResult<bool> {
+    let mut stmt = conn.prepare("PRAGMA table_info(memories)")?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let name: String = row.get(1)?;
+        if name == column {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Open `index/kora.sqlite`, enable WAL, and initialize the schema.

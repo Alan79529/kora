@@ -23,7 +23,7 @@ Do **not** put binaries or vault data inside a git worktree, and do **not** hard
 
 ## Step 1 — Install `kora-mcp` onto PATH
 
-1. Run `kora-mcp --version` (Windows: `kora-mcp.exe --version`). If it prints `kora-mcp 3.0.0` (or newer) and the binary's directory has **no spaces** *or* is already on the **User** PATH, skip to Step 2.
+1. Run `kora-mcp --version` (Windows: `kora-mcp.exe --version`). If it prints `kora-mcp 4.0.0` (or newer) and the binary's directory has **no spaces** *or* is already on the **User** PATH, skip to Step 2.
 2. If missing, install:
    - **Windows (preferred, zero compile):** from this repo run:
      ```powershell
@@ -142,7 +142,7 @@ Success = exit code 0 and stdout JSON containing `"ok": true`. Expected keys:
 ```json
 {
   "ok": true,
-  "version": "3.0.0",
+  "version": "4.0.0",
   "kora_home": "<default_vault>",
   "embedder_model": "<hash-or-onnx-model-id>",
   "note_count": 0,

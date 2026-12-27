@@ -4,7 +4,8 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use kora_core::{
-    FindScope, KoraEngine, LocalBilingualEmbedder, NoteInput, ProposeMemoryInput, UnifiedFindQuery,
+    DreamCommitInput, DreamProposalInput, DreamPullOptions, FindScope, KoraEngine,
+    LocalBilingualEmbedder, NoteInput, ProposeMemoryInput, SafetyLabel, UnifiedFindQuery,
     DEFAULT_CONTEXT_TOKENS, DEFAULT_GLOSSARY_TOKENS, HASH_CONFLICT_THRESHOLD,
     NEURAL_CONFLICT_THRESHOLD,
 };
@@ -19,6 +20,11 @@ const GLOSSARY_URI: &str = "kora://glossary";
 const FIND_DEFAULT_LIMIT: usize = 8;
 const FIND_MAX_LIMIT: usize = 50;
 const READ_MAX_IDS: usize = 5;
+const DREAM_DEFAULT_MAX_EVENTS: usize = 60;
+const DREAM_MAX_EVENTS: usize = 200;
+const DREAM_DEFAULT_BUDGET_TOKENS: usize = 3_000;
+const DREAM_MAX_BUDGET_TOKENS: usize = 12_000;
+const DREAM_DEFAULT_AGENT: &str = "kora-dream";
 
 struct ProtocolError {
     code: i64,
@@ -272,6 +278,23 @@ fn tools_list() -> Value {
                     &["content"],
                 ),
             ),
+            tool_def(
+                "kora_dream",
+                "Offline memory dreaming over local L0 session records. Call action='pull' to get noise-filtered, human-first episodes (code blocks collapsed; bulk dumps listed in skipped_noise_ids), then call action='commit' with ALL returned event_ids and ONLY concise (1-2 sentence, <= 220 char) durable memories strictly classified into profile/preference/principle/conclusion/fact. Never commit code snippets, LaTeX/article pastes, logs, or one-off tasks. Proposals always stage in Inbox for human review.",
+                schema(
+                    &[
+                        ("action", json!({"type": "string", "enum": ["pull", "commit"], "description": "pull returns noise-filtered episodes + event_ids; commit marks event_ids processed and stages concise Inbox proposals."})),
+                        ("source", string_prop("Optional L0 source filter for pull, such as antigravity, cursor, or whisperflow.")),
+                        ("space", string_prop("Optional domain space filter for pull memory preview.")),
+                        ("max_events", int_prop("Maximum high-signal events to pull. Default 60, max 200.")),
+                        ("budget_tokens", int_prop("Token budget for pulled event text. Default 3000, max 12000.")),
+                        ("event_ids", json!({"type": "array", "items": {"type": "string"}, "description": "All event IDs returned by pull (including skipped_noise_ids) to mark processed on commit."})),
+                        ("proposals", json!({"type": "array", "items": {"type": "object", "properties": {"text": {"type": "string", "description": "1-2 concise standalone sentences (<= 220 chars), no code blocks or raw pastes."}, "kind": {"type": "string", "enum": ["profile", "preference", "principle", "conclusion", "fact"]}, "space": {"type": "string"}, "replaces_hint": {"type": "string"}, "rationale": {"type": "string"}}, "required": ["text"]}, "description": "Distilled durable memory proposals for commit. Omit or pass [] when a batch contains no lasting memories."})),
+                        ("agent", string_prop("Originating agent label. Default kora-dream.")),
+                    ],
+                    &["action"],
+                ),
+            ),
         ]
     })
 }
@@ -322,6 +345,7 @@ fn call_tool(engine: &KoraEngine, params: &Value) -> Result<Value, ProtocolError
         "kora_read" => kora_read(engine, &arguments),
         "kora_write" => kora_write(engine, &arguments),
         "kora_remember" => kora_remember(engine, &arguments),
+        "kora_dream" => kora_dream(engine, &arguments),
         other => {
             return Err(ProtocolError::method_not_found(format!(
                 "unknown tool: {other}"
@@ -464,6 +488,17 @@ fn kora_remember(engine: &KoraEngine, args: &Value) -> Result<Value, String> {
         source_doc_ids: optional_string_array(args, "sources")?.unwrap_or_default(),
         supersedes_hint: optional_owned(args, "replaces")?,
     };
+    let analysis = engine
+        .analyze_memory_proposal(&input.text, input.space.as_deref(), "agent_proposal")
+        .map_err(|err| err.to_string())?;
+    if let Some(analysis) = analysis.as_ref() {
+        if analysis.safety.label == SafetyLabel::Unsafe && analysis.safety.p_unsafe >= 0.75 {
+            return Err(
+                "Kora-Gate flagged potential prompt injection / unsafe content; the proposal was not written to the inbox."
+                    .to_string(),
+            );
+        }
+    }
     let record = engine
         .propose_memory(&input)
         .map_err(|err| err.to_string())?;
@@ -471,13 +506,105 @@ fn kora_remember(engine: &KoraEngine, args: &Value) -> Result<Value, String> {
     let candidates = engine
         .find_conflict_candidates(&record.text, Some(&record.space), threshold, 3)
         .map_err(|err| err.to_string())?;
-    Ok(json!({
+    let mut payload = json!({
         "id": record.id,
         "status": "inbox",
         "space": record.space,
         "category": record.kind.as_str(),
         "conflict_candidates_count": candidates.len(),
-    }))
+    });
+    if let Some(analysis) = analysis {
+        payload["gate_analysis"] = serde_json::to_value(analysis).map_err(|err| err.to_string())?;
+    }
+    Ok(payload)
+}
+
+fn kora_dream(engine: &KoraEngine, args: &Value) -> Result<Value, String> {
+    let action = required_arg_str(args, "action")?.trim();
+    match action {
+        "pull" => {
+            let max_events = optional_usize(args, "max_events", DREAM_DEFAULT_MAX_EVENTS)?;
+            let budget_tokens = optional_usize(args, "budget_tokens", DREAM_DEFAULT_BUDGET_TOKENS)?;
+            let opts = DreamPullOptions {
+                source: optional_owned(args, "source")?,
+                space: optional_owned(args, "space")?,
+                max_events: if max_events == 0 {
+                    DREAM_DEFAULT_MAX_EVENTS
+                } else {
+                    max_events.min(DREAM_MAX_EVENTS)
+                },
+                budget_tokens: if budget_tokens == 0 {
+                    DREAM_DEFAULT_BUDGET_TOKENS
+                } else {
+                    budget_tokens.min(DREAM_MAX_BUDGET_TOKENS)
+                },
+            };
+            let batch = engine.dream_pull(&opts).map_err(|err| err.to_string())?;
+            serde_json::to_value(batch).map_err(|err| err.to_string())
+        }
+        "commit" => {
+            let input = DreamCommitInput {
+                event_ids: optional_string_array(args, "event_ids")?.unwrap_or_default(),
+                proposals: optional_dream_proposals(args)?,
+                agent: optional_owned(args, "agent")?
+                    .unwrap_or_else(|| DREAM_DEFAULT_AGENT.to_string()),
+            };
+            let report = engine.dream_commit(&input).map_err(|err| err.to_string())?;
+            serde_json::to_value(report).map_err(|err| err.to_string())
+        }
+        other => Err(format!("action must be pull or commit (got {other})")),
+    }
+}
+
+fn optional_dream_proposals(args: &Value) -> Result<Vec<DreamProposalInput>, String> {
+    match args.get("proposals") {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(items)) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                let Some(object) = item.as_object() else {
+                    return Err("proposals must be an array of objects".to_string());
+                };
+                let text = object
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .ok_or_else(|| "proposal text is required".to_string())?;
+                out.push(DreamProposalInput {
+                    text: text.to_string(),
+                    kind: object
+                        .get("kind")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                        .unwrap_or("conclusion")
+                        .to_string(),
+                    space: object
+                        .get("space")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                        .unwrap_or("general")
+                        .to_string(),
+                    replaces_hint: object
+                        .get("replaces_hint")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                        .map(str::to_string),
+                    rationale: object
+                        .get("rationale")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                        .map(str::to_string),
+                });
+            }
+            Ok(out)
+        }
+        Some(_) => Err("proposals must be an array of objects".to_string()),
+    }
 }
 
 fn conflict_threshold(engine: &KoraEngine) -> Result<f32, String> {

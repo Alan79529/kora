@@ -23,9 +23,12 @@ import type {
   ImportFolderRequest,
   ImportNoteInput,
   InboxItem,
+  IngestStatusResponse,
+  IngestSyncReport,
   MemoryBriefing,
   MemoryHit,
   MemoryRecord,
+  MemoryRelationItem,
   NoteBody,
   NoteDetail,
   NoteRecord,
@@ -38,6 +41,7 @@ import type {
   TranscribeResponse,
   UnifiedFindResult,
   UpdateMemoryBody,
+  WhisperPairsResponse,
   WikilinkSuggestion,
 } from "./types";
 
@@ -327,6 +331,22 @@ export class KoraClient {
 
   deleteMemory(id: string): Promise<DeletedBody> {
     return this.request(`/v1/memories/${encodeURIComponent(id)}`, { method: "DELETE" });
+  }
+
+  listMemoryRelations(id: string): Promise<MemoryRelationItem[]> {
+    return this.request(`/v1/memories/${encodeURIComponent(id)}/relations`);
+  }
+
+  getIngestStatus(): Promise<IngestStatusResponse> {
+    return this.request("/v1/ingest/status");
+  }
+
+  syncLocalIngest(): Promise<IngestSyncReport> {
+    return this.request("/v1/ingest/sync", { method: "POST" });
+  }
+
+  exportWhisperPairs(limit = 500): Promise<WhisperPairsResponse> {
+    return this.request(`/v1/dream/whisper-pairs${toQuery({ limit })}`);
   }
 
   listInbox(space?: string): Promise<InboxItem[]> {

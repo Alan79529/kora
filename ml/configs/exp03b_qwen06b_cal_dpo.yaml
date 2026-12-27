@@ -1,0 +1,37 @@
+exp_name: exp03b_qwen06b_cal_dpo
+track: causal_dpo
+base_model: Qwen/Qwen3-0.6B
+init_adapter_path: artifacts/exp02_qwen06b_sft_soft_cal/best_adapter
+train_jsonl: data/processed/kora_gate_v1/train.jsonl
+cal_val_jsonl: data/processed/kora_gate_v1/cal_val.jsonl
+dpo_jsonl: data/processed/kora_gate_v1/dpo_pairs.jsonl
+bench_dir: benchmarks/kora_devbench_v1
+guard_path: benchmarks/general_nli_guard_v1.jsonl
+output_dir: artifacts/exp03b_qwen06b_cal_dpo
+seed: 20261227
+epochs: 2
+batch_size: 2
+grad_accum: 8
+lr: 0.000015
+warmup_ratio: 0.05
+weight_decay: 0.01
+max_length: 768
+lora_r: 16
+lora_alpha: 32
+lora_dropout: 0.05
+lora_targets:
+  - q_proj
+  - k_proj
+  - v_proj
+  - o_proj
+  - gate_proj
+  - up_proj
+  - down_proj
+label_smoothing: 0.1
+brier_weight: 0.15
+dpo_beta: 0.05
+dpo_margin: 0.5
+dpo_mode: logodds_cal
+sft_anchor_weight: 0.5
+hf_repo_id: xiaoli1234/kora-gate-rd
+gradient_checkpointing: true

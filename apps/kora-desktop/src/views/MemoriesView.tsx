@@ -8,13 +8,21 @@ import {
   PinOff,
   Plus,
   RefreshCw,
+  ShieldCheck,
   Sparkles,
   Trash2,
   X,
 } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { copyToClipboard, type KoraClient } from "../api/client";
-import type { InboxItem, MemoryBriefing, MemoryKind, MemoryRecord } from "../api/types";
+import type {
+  InboxItem,
+  IngestStatusResponse,
+  MemoryBriefing,
+  MemoryKind,
+  MemoryRecord,
+  MemoryRelationItem,
+} from "../api/types";
 import {
   formatMemoryKind,
   formatMemorySource,
@@ -58,6 +66,11 @@ export function MemoriesView({
   const [draftPinned, setDraftPinned] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [ingestStatus, setIngestStatus] = useState<IngestStatusResponse | null>(null);
+  const [syncing, setSyncing] = useState(false);
+  const [syncNotice, setSyncNotice] = useState<string | null>(null);
+  const [copiedOrganize, setCopiedOrganize] = useState(false);
+  const [inboxRelations, setInboxRelations] = useState<Record<string, MemoryRelationItem[]>>({});
 
   useEffect(() => {
     if (initialOpenAdd) {
@@ -68,6 +81,10 @@ export function MemoriesView({
 
   useEffect(() => {
     let cancelled = false;
+    const statusPromise =
+      typeof client.getIngestStatus === "function"
+        ? client.getIngestStatus().catch(() => null)
+        : Promise.resolve(null);
     Promise.all([
       client.listInbox(space ?? undefined).catch(() => [] as InboxItem[]),
       client.listMemories({
@@ -76,13 +93,40 @@ export function MemoriesView({
         limit: 200,
       }),
       client.getBriefing({ budget_tokens: 500, space: space ?? undefined }).catch(() => null),
+      statusPromise,
     ])
-      .then(([nextInbox, nextMemories, nextBriefing]) => {
+      .then(([nextInbox, nextMemories, nextBriefing, nextIngest]) => {
         if (cancelled) return;
         setInbox(nextInbox);
         setMemories(nextMemories);
         setBriefing(nextBriefing);
+        setIngestStatus(
+          nextIngest &&
+            typeof nextIngest.total_events === "number" &&
+            Array.isArray(nextIngest.sources)
+            ? nextIngest
+            : null,
+        );
         setError(null);
+        if (nextInbox.length > 0 && typeof client.listMemoryRelations === "function") {
+          void Promise.all(
+            nextInbox.slice(0, 12).map(async (item) => {
+              const raw = await client
+                .listMemoryRelations(item.memory.id)
+                .catch(() => [] as MemoryRelationItem[]);
+              const rels = Array.isArray(raw)
+                ? raw.filter((r): r is MemoryRelationItem => Boolean(r && typeof r.relation === "string"))
+                : [];
+              return [item.memory.id, rels] as const;
+            }),
+          ).then((entries) => {
+            if (!cancelled) {
+              setInboxRelations(Object.fromEntries(entries));
+            }
+          });
+        } else {
+          setInboxRelations({});
+        }
       })
       .catch((caught: unknown) => {
         if (!cancelled) setError(friendlyError(caught, t));
@@ -107,6 +151,43 @@ export function MemoriesView({
       await copyToClipboard(briefing.markdown);
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1400);
+    } catch (caught) {
+      setError(friendlyError(caught, t));
+    }
+  }
+
+  async function syncSessions() {
+    if (syncing || typeof client.syncLocalIngest !== "function") return;
+    setSyncing(true);
+    setError(null);
+    setSyncNotice(null);
+    try {
+      const report = await client.syncLocalIngest();
+      setSyncNotice(
+        report.inserted > 0
+          ? t("memories.syncDone", {
+              inserted: report.inserted,
+              redacted: report.secrets_redacted,
+            })
+          : t("memories.syncNone"),
+      );
+      if (typeof client.getIngestStatus === "function") {
+        const nextStatus = await client.getIngestStatus().catch(() => null);
+        if (nextStatus) setIngestStatus(nextStatus);
+      }
+      onChanged();
+    } catch (caught) {
+      setError(friendlyError(caught, t));
+    } finally {
+      setSyncing(false);
+    }
+  }
+
+  async function copyOrganizePrompt() {
+    try {
+      await copyToClipboard(t("memories.organizePrompt"));
+      setCopiedOrganize(true);
+      window.setTimeout(() => setCopiedOrganize(false), 2200);
     } catch (caught) {
       setError(friendlyError(caught, t));
     }
@@ -177,6 +258,74 @@ export function MemoriesView({
           <p role="alert" className="rounded-xl bg-amber/10 px-3.5 py-2.5 text-[13px] text-amber">
             {error}
           </p>
+        )}
+
+        {ingestStatus && (
+          <section
+            data-testid="memory-activity-bar"
+            className="flex flex-col gap-2 rounded-2xl border border-line bg-surface/65 px-4 py-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 text-[13px] font-medium text-ink">
+                  <ShieldCheck
+                    size={14.5}
+                    strokeWidth={1.75}
+                    className={ingestStatus.gate_active ? "shrink-0 text-emerald" : "shrink-0 text-subtle"}
+                    aria-hidden
+                  />
+                  <span className="truncate tabular-nums">
+                    {ingestStatus.total_events > 0
+                      ? ingestStatus.pending_dream_events > 0
+                        ? t("memories.activitySummary", {
+                            total: ingestStatus.total_events,
+                            pending: ingestStatus.pending_dream_events,
+                          })
+                        : t("memories.activityAllOrganized", {
+                            total: ingestStatus.total_events,
+                          })
+                      : t("memories.activityEmpty")}
+                  </span>
+                </div>
+                <p className="mt-0.5 pl-[22px] text-[11.5px] text-subtle">
+                  {t("memories.activityPrivacy")}
+                </p>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  className="btn-quiet h-[28px] px-2.5 text-[12px]"
+                  disabled={syncing}
+                  onClick={() => void syncSessions()}
+                >
+                  <RefreshCw
+                    size={12.5}
+                    strokeWidth={1.7}
+                    className={syncing ? "animate-spin" : ""}
+                    aria-hidden
+                  />
+                  {syncing ? t("memories.syncingSessions") : t("memories.syncSessions")}
+                </button>
+                <button
+                  type="button"
+                  className="btn-quiet h-[28px] px-2.5 text-[12px]"
+                  onClick={() => void copyOrganizePrompt()}
+                >
+                  {copiedOrganize ? (
+                    <Check size={12.5} strokeWidth={2} className="text-emerald" aria-hidden />
+                  ) : (
+                    <Sparkles size={12.5} strokeWidth={1.7} aria-hidden />
+                  )}
+                  {copiedOrganize ? t("memories.organizeCopied") : t("memories.askAiOrganize")}
+                </button>
+              </div>
+            </div>
+            {syncNotice && (
+              <p role="status" className="pl-[22px] text-[12px] text-muted">
+                {syncNotice}
+              </p>
+            )}
+          </section>
         )}
 
         {adding && (
@@ -250,6 +399,7 @@ export function MemoriesView({
                   key={item.memory.id}
                   client={client}
                   item={item}
+                  relations={inboxRelations[item.memory.id] ?? []}
                   onOpenNote={onOpenNote}
                   onChanged={onChanged}
                   onError={setError}
@@ -331,9 +481,7 @@ export function MemoriesView({
             </div>
             <div className="max-h-[380px] overflow-y-auto px-5 py-4">
               {briefing?.markdown?.trim() ? (
-                <pre className="whitespace-pre-wrap font-sans text-[13.5px] leading-6 text-ink">
-                  {briefing.markdown}
-                </pre>
+                <BriefingPreviewList markdown={briefing.markdown} />
               ) : (
                 <p className="py-6 text-center text-[13px] text-muted">
                   {t("memories.previewAiEmpty")}
@@ -361,12 +509,14 @@ export function MemoriesView({
 function PendingCard({
   client,
   item,
+  relations,
   onOpenNote,
   onChanged,
   onError,
 }: {
   client: KoraClient;
   item: InboxItem;
+  relations: MemoryRelationItem[];
   onOpenNote: (id: string) => void;
   onChanged: () => void;
   onError: (message: string | null) => void;
@@ -421,6 +571,17 @@ function PendingCard({
     ? item.source_docs
     : item.memory.source_doc_ids.map((id) => ({ id, title: id, space: item.memory.space }));
 
+  const relationBadges = relations
+    .map((rel) => ({
+      code: typeof rel?.relation === "string" ? rel.relation.toUpperCase() : "",
+      peerText: typeof rel?.peer_text === "string" ? rel.peer_text : undefined,
+    }))
+    .filter(
+      (entry, idx, arr) =>
+        ["SUPERSEDE", "CONTRADICT", "COMPLEMENT", "DUPLICATE"].includes(entry.code) &&
+        arr.findIndex((other) => other.code === entry.code) === idx,
+    );
+
   return (
     <article className="card p-4">
       <div className="mb-2 flex flex-wrap items-center gap-2 text-[12px] text-muted">
@@ -429,6 +590,20 @@ function PendingCard({
         <span>{formatSpaceName(item.memory.space, t)}</span>
         <span>·</span>
         <span>{formatMemorySource(item.memory.source_agent, t)}</span>
+        {relationBadges.length > 0 && (
+          <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
+            {relationBadges.map((rel) => (
+              <span
+                key={rel.code}
+                data-testid={`relation-pill-${rel.code.toLowerCase()}`}
+                title={rel.peerText}
+                className={`pill whitespace-nowrap text-[11.5px] ${relationBadgeTone(rel.code)}`}
+              >
+                {t(`memories.relations.${rel.code}`)}
+              </span>
+            ))}
+          </div>
+        )}
       </div>
 
       <textarea
@@ -529,6 +704,86 @@ function PendingCard({
       </div>
     </article>
   );
+}
+
+function relationBadgeTone(relation: string): string {
+  if (relation === "CONTRADICT") return "text-amber";
+  if (relation === "SUPERSEDE") return "text-accent";
+  if (relation === "COMPLEMENT") return "text-emerald";
+  return "text-muted";
+}
+
+function BriefingPreviewList({ markdown }: { markdown: string }) {
+  const { t } = useI18n();
+  const sections = parseBriefingSections(markdown, t);
+  if (sections.length === 0) {
+    return (
+      <p className="py-6 text-center text-[13px] text-muted">{t("memories.previewAiEmpty")}</p>
+    );
+  }
+  return (
+    <div data-testid="briefing-preview-list" className="flex flex-col gap-4">
+      {sections.map((section, sectionIdx) => (
+        <div key={`${section.heading}-${sectionIdx}`} className="flex flex-col gap-2">
+          <h3 className="text-[12px] font-semibold tracking-[0.02em] text-subtle">
+            {section.heading}
+          </h3>
+          <ul className="flex flex-col gap-2">
+            {section.items.map((item, itemIdx) => (
+              <li
+                key={itemIdx}
+                className="flex items-start gap-2.5 rounded-xl bg-surface/80 px-3.5 py-2.5 text-[13.5px] leading-6 text-ink"
+              >
+                <span
+                  className="mt-[9px] h-1.5 w-1.5 shrink-0 rounded-full bg-accent/75"
+                  aria-hidden
+                />
+                <span>{item}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function parseBriefingSections(
+  markdown: string,
+  t: (key: string) => string,
+): Array<{ heading: string; items: string[] }> {
+  const sections: Array<{ heading: string; items: string[] }> = [];
+  let current: { heading: string; items: string[] } | null = null;
+
+  const mapHeading = (raw: string): string => {
+    const clean = raw.replace(/^#+\s*/, "").trim();
+    const lower = clean.toLowerCase();
+    if (lower.includes("core profile") || lower.includes("preference")) {
+      return t("memories.previewSections.core");
+    }
+    if (lower.includes("relevant") || lower.includes("active")) {
+      return t("memories.previewSections.relevant");
+    }
+    return clean || t("memories.previewSections.general");
+  };
+
+  for (const rawLine of markdown.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("<!--")) continue;
+    if (/^#{1,6}\s+/.test(line)) {
+      current = { heading: mapHeading(line), items: [] };
+      sections.push(current);
+      continue;
+    }
+    const cleanItem = line.replace(/^[-*•]\s+/, "").trim();
+    if (!cleanItem) continue;
+    if (!current) {
+      current = { heading: t("memories.previewSections.general"), items: [] };
+      sections.push(current);
+    }
+    current.items.push(cleanItem);
+  }
+  return sections.filter((section) => section.items.length > 0);
 }
 
 function MemorySection({
@@ -728,7 +983,11 @@ function MemoryCard({
             </div>
 
             {!superseded && (
-              <div className="flex items-center gap-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
+              <div
+                className={`flex shrink-0 items-center gap-0.5 transition-opacity focus-within:opacity-100 group-hover:opacity-100 ${
+                  confirmDelete ? "opacity-100" : "opacity-0"
+                }`}
+              >
                 <button
                   type="button"
                   className="btn-icon"
@@ -763,16 +1022,39 @@ function MemoryCard({
                 >
                   <RefreshCw size={13.5} strokeWidth={1.65} aria-hidden />
                 </button>
-                <button
-                  type="button"
-                  className={`btn-icon ${confirmDelete ? "w-auto px-2 text-[11.5px] text-amber" : ""}`}
-                  aria-label={confirmDelete ? t("common.confirmDelete") : t("common.delete")}
-                  title={confirmDelete ? t("common.confirmDelete") : t("common.delete")}
-                  onClick={() => void remove()}
-                >
-                  <Trash2 size={13.5} strokeWidth={1.65} aria-hidden />
-                  {confirmDelete && <span className="ml-1">{t("common.confirmDelete")}</span>}
-                </button>
+                {confirmDelete ? (
+                  <span className="ml-1 inline-flex items-center gap-1">
+                    <button
+                      type="button"
+                      data-testid="confirm-delete-pill"
+                      className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-amber/35 bg-amber/12 px-2.5 text-[12px] font-medium text-amber transition-colors hover:bg-amber/20"
+                      aria-label={t("common.confirmDelete")}
+                      onClick={() => void remove()}
+                    >
+                      <Trash2 size={12.5} strokeWidth={1.7} aria-hidden />
+                      <span>{t("common.confirmDelete")}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-icon"
+                      aria-label={t("common.cancel")}
+                      title={t("common.cancel")}
+                      onClick={() => setConfirmDelete(false)}
+                    >
+                      <X size={13} strokeWidth={1.7} aria-hidden />
+                    </button>
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn-icon"
+                    aria-label={t("common.delete")}
+                    title={t("common.delete")}
+                    onClick={() => void remove()}
+                  >
+                    <Trash2 size={13.5} strokeWidth={1.65} aria-hidden />
+                  </button>
+                )}
               </div>
             )}
           </div>

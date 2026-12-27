@@ -23,7 +23,7 @@ use serde_json::json;
 use tower_http::cors::{AllowHeaders, AllowOrigin, CorsLayer};
 
 /// HTTP API version reported by `GET /health`.
-pub const SERVER_VERSION: &str = "3.0.0";
+pub const SERVER_VERSION: &str = "4.0.0";
 
 /// Live, process-wide whisper-cs-asr base URL.
 #[derive(Clone)]
