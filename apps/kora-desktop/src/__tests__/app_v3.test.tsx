@@ -14,6 +14,7 @@ import type {
 import { I18nProvider, LOCALE_KEY, ONBOARDING_KEY } from "../i18n";
 import { MemoriesView } from "../views/MemoriesView";
 import { NotesView } from "../views/NotesView";
+import { SettingsView } from "../views/SettingsView";
 import { VoiceView } from "../views/VoiceView";
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -371,5 +372,101 @@ describe("Kora v3 Desktop Experience", () => {
         glossary_postprocess: true,
       }),
     );
+  });
+
+  it("renders calm v4 Memory activity bar, relation pills, and Settings Kora-Gate & capture status with zero jargon", async () => {
+    const pending: InboxItem = {
+      memory: sampleMemory({
+        id: "mem-v4-pending",
+        text: "Upgrade local retrieval gate to calibrated 0.6B FP16 ONNX.",
+        status: "inbox",
+        pinned: false,
+      }),
+      source_docs: [],
+      conflict_candidates: [],
+    };
+    const ingestStatus = {
+      total_events: 8344,
+      pending_dream_events: 12,
+      secrets_redacted_total: 90,
+      gate_active: true,
+      gate_model: "kora-gate-qwen3-0.6b",
+      sources: [
+        { source: "antigravity", detected: true, event_count: 3100, pending_count: 5, last_event_at: null },
+        { source: "cursor", detected: true, event_count: 4822, pending_count: 7, last_event_at: null },
+        { source: "whisperflow", detected: true, event_count: 422, pending_count: 0, last_event_at: null },
+      ],
+    };
+    const syncLocalIngest = vi.fn(async () => ({
+      scanned: 24,
+      inserted: 6,
+      skipped_duplicates: 18,
+      secrets_redacted: 2,
+    }));
+    const client = {
+      listInbox: vi.fn(async () => [pending]),
+      listMemories: vi.fn(async () => []),
+      getBriefing: vi.fn(async () => ({
+        markdown: "",
+        token_estimate: 0,
+        pinned_count: 0,
+        active_included: 0,
+        inbox_pending: 1,
+      })),
+      getIngestStatus: vi.fn(async () => ingestStatus),
+      syncLocalIngest,
+      listMemoryRelations: vi.fn(async () => [
+        { src_id: "mem-v4-pending", dst_id: "mem-old", view: "semantic", relation: "SUPERSEDE" },
+      ]),
+      getAsrConfig: vi.fn(async () => ({ asr_server_url: "http://127.0.0.1:18000", asr_ws_url: "" })),
+      exportWhisperPairs: vi.fn(async () => ({ count: 0, pairs: [] })),
+    } as unknown as KoraClient;
+
+    render(
+      <I18nProvider theme="light">
+        <MemoriesView
+          client={client}
+          space={null}
+          revision={0}
+          focusMemoryId={null}
+          onOpenNote={vi.fn()}
+          onChanged={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+
+    expect(await screen.findByTestId("memory-activity-bar")).toBeInTheDocument();
+    expect(screen.getByText(/已收录 8344 条本地记录 · 12 条待整理/)).toBeInTheDocument();
+    expect(await screen.findByTestId("relation-pill-supersede")).toHaveTextContent("替代旧记忆");
+
+    fireEvent.click(screen.getByRole("button", { name: "同步会话" }));
+    expect(await screen.findByText(/本次新增 6 条记录，已自动隐藏 2 处密钥/)).toBeInTheDocument();
+    expect(syncLocalIngest).toHaveBeenCalledTimes(1);
+
+    cleanup();
+
+    render(
+      <I18nProvider theme="light">
+        <SettingsView
+          client={client}
+          health={sampleHealth({ gate_model: "kora-gate-qwen3-0.6b" })}
+          theme="light"
+          onThemeChange={vi.fn()}
+          onReopenOnboarding={vi.fn()}
+          onChanged={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+
+    expect(await screen.findByTestId("gate-badge")).toHaveTextContent("已就绪 · 离线守护");
+    expect(screen.getByText("Antigravity")).toBeInTheDocument();
+    expect(screen.getByText("Cursor")).toBeInTheDocument();
+    expect(screen.getByText("WhisperFlow")).toBeInTheDocument();
+    expect(screen.getByText(/累计自动隐藏 90 处敏感密钥/)).toBeInTheDocument();
+
+    const text = document.body.textContent ?? "";
+    expect(text).not.toContain("raw_events");
+    expect(text).not.toContain("ingest_cursors");
+    expect(text).not.toContain("MatMulNBits");
   });
 });

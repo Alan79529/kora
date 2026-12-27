@@ -1,4 +1,4 @@
-import { ChevronDown, Copy } from "lucide-react";
+import { ChevronDown, Copy, Download, RefreshCw, ShieldCheck } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { copyToClipboard, type KoraClient } from "../api/client";
 import {
@@ -22,6 +22,7 @@ import type {
   EmbeddingReindexReport,
   GraphRebuildReport,
   HealthResponse,
+  IngestStatusResponse,
   VoiceEngineStatus,
 } from "../api/types";
 import {
@@ -80,6 +81,9 @@ export function SettingsView({
   const [reindexing, setReindexing] = useState(false);
   const [agentClients, setAgentClients] = useState<AgentClientInfo[]>([]);
   const [agentBusyId, setAgentBusyId] = useState<string | null>(null);
+  const [ingestStatus, setIngestStatus] = useState<IngestStatusResponse | null>(null);
+  const [syncingL0, setSyncingL0] = useState(false);
+  const [exportingVoice, setExportingVoice] = useState(false);
   const agentBusyRef = useRef(false);
   const desktopRuntime = isTauriRuntime();
 
@@ -96,12 +100,17 @@ export function SettingsView({
       .catch(() => {
         if (!cancelled) setAgentClients([]);
       });
+    const ingestPromise =
+      typeof client.getIngestStatus === "function"
+        ? client.getIngestStatus().catch(() => null)
+        : Promise.resolve(null);
     Promise.all([
       getDesktopInfo(),
       discoverVoiceEngine(),
       getVoiceEngineStatus(),
       client.getAsrConfig().catch(() => null),
-    ]).then(([info, discovery, status, asr]) => {
+      ingestPromise,
+    ]).then(([info, discovery, status, asr, ingest]) => {
       if (cancelled) return;
       if (info) setDesktop(info);
       if (discovery) {
@@ -114,6 +123,9 @@ export function SettingsView({
       }
       if (status) setEngine(status);
       if (asr?.asr_server_url) setExternalUrl(asr.asr_server_url);
+      if (ingest && typeof ingest.total_events === "number" && Array.isArray(ingest.sources)) {
+        setIngestStatus(ingest);
+      }
     });
     return () => {
       cancelled = true;
@@ -327,6 +339,58 @@ export function SettingsView({
     } finally {
       setBusy(false);
       setReindexing(false);
+    }
+  }
+
+  async function syncLocalSessions() {
+    if (busy || syncingL0 || typeof client.syncLocalIngest !== "function") return;
+    setSyncingL0(true);
+    setError(null);
+    try {
+      const report = await client.syncLocalIngest();
+      setNotice(
+        report.inserted > 0
+          ? t("memories.syncDone", {
+              inserted: report.inserted,
+              redacted: report.secrets_redacted,
+            })
+          : t("memories.syncNone"),
+      );
+      if (typeof client.getIngestStatus === "function") {
+        const refreshed = await client.getIngestStatus().catch(() => null);
+        if (refreshed) setIngestStatus(refreshed);
+      }
+      onChanged();
+    } catch (caught) {
+      setError(friendlyError(caught, t));
+    } finally {
+      setSyncingL0(false);
+    }
+  }
+
+  async function exportVoiceCorrections() {
+    if (busy || exportingVoice || typeof client.exportWhisperPairs !== "function") return;
+    setExportingVoice(true);
+    setError(null);
+    try {
+      const result = await client.exportWhisperPairs(500);
+      if (!result.pairs || result.pairs.length === 0) {
+        setNotice(t("settings.captureNoPairs"));
+        return;
+      }
+      const jsonl = `${result.pairs.map((row) => JSON.stringify(row)).join("\n")}\n`;
+      const blob = new Blob([jsonl], { type: "application/x-ndjson;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = "kora-whisper-corrections.jsonl";
+      anchor.click();
+      URL.revokeObjectURL(url);
+      setNotice(t("settings.captureExported", { count: result.count }));
+    } catch (caught) {
+      setError(friendlyError(caught, t));
+    } finally {
+      setExportingVoice(false);
     }
   }
 
@@ -677,6 +741,30 @@ export function SettingsView({
                   : (health?.embedder_model ?? "—")}
               </span>
             </div>
+            <div className="flex flex-col gap-1 border-t border-line/70 pt-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[12.5px]">
+                <span className="text-muted">{t("settings.gateEngine")}</span>
+                <span
+                  data-testid="gate-badge"
+                  className={`pill ${
+                    health?.gate_model || ingestStatus?.gate_active ? "text-emerald" : "text-muted"
+                  }`}
+                >
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      health?.gate_model || ingestStatus?.gate_active
+                        ? "bg-emerald"
+                        : "bg-subtle/50"
+                    }`}
+                    aria-hidden
+                  />
+                  {health?.gate_model || ingestStatus?.gate_active
+                    ? t("settings.gateReady")
+                    : t("settings.gateFallback")}
+                </span>
+              </div>
+              <p className="text-[11.5px] text-subtle">{t("settings.gateHint")}</p>
+            </div>
             <div className="flex flex-wrap gap-2">
               <button type="button" className="btn-quiet" disabled={busy} onClick={() => void rebuildGraph()}>
                 {rebuilding ? t("settings.rebuilding") : t("settings.rebuild")}
@@ -708,6 +796,82 @@ export function SettingsView({
             )}
           </div>
         </SettingsGroup>
+
+        {ingestStatus && (
+          <SettingsGroup
+            title={t("settings.groups.capture")}
+            hint={t("settings.captureHint")}
+          >
+            <div className="flex flex-col gap-3.5 p-4">
+              <div className="grid gap-2.5 sm:grid-cols-3">
+                {ingestStatus.sources.map((src) => (
+                  <div
+                    key={src.source}
+                    className="flex flex-col gap-1 rounded-xl bg-surface px-3 py-2.5"
+                  >
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="text-[13px] font-medium">
+                        {formatCaptureSourceName(src.source)}
+                      </span>
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${
+                          src.detected ? "bg-emerald" : "bg-subtle/40"
+                        }`}
+                        title={
+                          src.detected
+                            ? t("settings.captureDetected")
+                            : t("settings.captureNotFound")
+                        }
+                        aria-hidden
+                      />
+                    </div>
+                    <span className="text-[11.5px] text-subtle tabular-nums">
+                      {src.event_count > 0
+                        ? t("settings.captureCounts", {
+                            total: src.event_count,
+                            pending: src.pending_count,
+                          })
+                        : src.detected
+                          ? t("settings.captureDetected")
+                          : t("settings.captureNotFound")}
+                    </span>
+                  </div>
+                ))}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  className="btn-quiet"
+                  disabled={busy || syncingL0}
+                  onClick={() => void syncLocalSessions()}
+                >
+                  <RefreshCw
+                    size={13}
+                    strokeWidth={1.7}
+                    className={syncingL0 ? "animate-spin" : ""}
+                    aria-hidden
+                  />
+                  {syncingL0 ? t("memories.syncingSessions") : t("settings.captureSyncNow")}
+                </button>
+                <button
+                  type="button"
+                  className="btn-quiet"
+                  disabled={busy || exportingVoice}
+                  onClick={() => void exportVoiceCorrections()}
+                >
+                  <Download size={13} strokeWidth={1.7} aria-hidden />
+                  {t("settings.captureExportVoice")}
+                </button>
+                {ingestStatus.secrets_redacted_total > 0 && (
+                  <span className="ml-auto inline-flex items-center gap-1.5 text-[11.5px] text-subtle">
+                    <ShieldCheck size={13} strokeWidth={1.7} className="text-emerald" aria-hidden />
+                    {t("settings.captureRedacted", { count: ingestStatus.secrets_redacted_total })}
+                  </span>
+                )}
+              </div>
+            </div>
+          </SettingsGroup>
+        )}
 
         <SettingsGroup title={t("settings.groups.about")}>
           <SettingsRow label={t("settings.koraHome")}>
@@ -797,6 +961,14 @@ function agentStatusClass(status: AgentClientInfo["status"]): string {
   if (status === "connected") return "text-emerald";
   if (status === "available") return "text-accent";
   return "text-muted";
+}
+
+function formatCaptureSourceName(source: string): string {
+  const norm = source.trim().toLowerCase();
+  if (norm === "antigravity") return "Antigravity";
+  if (norm === "cursor") return "Cursor";
+  if (norm === "whisperflow") return "WhisperFlow";
+  return source;
 }
 
 function agentStatusLabel(status: AgentClientInfo["status"], t: (key: string) => string): string {

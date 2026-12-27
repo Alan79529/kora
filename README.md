@@ -6,22 +6,58 @@
 
 **Your local vault. Every AI agent's memory.**
 
-*A Local-First Personal Context OS — Apple-inspired desktop knowledge vault, human-governed evolving memory, and a 5-tool MCP hub. 100% local, zero cloud LLM API keys.*
+*A Local-First Personal Context OS — Apple-inspired desktop knowledge vault, local 0.6B `Kora-Gate` System-1 memory controller, passive L0 session capture, and a 6-tool MCP hub with offline Dreaming. 100% local, zero cloud LLM API keys.*
 
 [![Release](https://img.shields.io/github/v/release/Alan79529/kora?style=flat-square&color=007aff&label=release)](https://github.com/Alan79529/kora/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-34c759?style=flat-square)](LICENSE)
 [![Rust](https://img.shields.io/badge/Rust-1.87%2B-1d1d1f?style=flat-square&logo=rust&logoColor=white)](Cargo.toml)
 [![Tauri 2](https://img.shields.io/badge/Tauri%202-React%2019-0a84ff?style=flat-square&logo=tauri&logoColor=white)](apps/kora-desktop)
-[![MCP](https://img.shields.io/badge/MCP-5%20Precision%20Tools-7c3aed?style=flat-square)](crates/kora-mcp)
+[![MCP](https://img.shields.io/badge/MCP-6%20Precision%20Tools-7c3aed?style=flat-square)](crates/kora-mcp)
+[![Kora-Gate](https://img.shields.io/badge/Kora--Gate-0.6B%20Single--Step%20ONNX-0d9488?style=flat-square)](docs/report/kora-gate-system1-paper.md)
 [![Privacy](https://img.shields.io/badge/Cloud%20LLM%20Keys-Zero%20Required-10b981?style=flat-square)](#architecture)
 
-**English** · [简体中文](README_zh-CN.md) · [Download Installer](https://github.com/Alan79529/kora/releases/latest) · [Agent Self-Install](AGENT_SETUP.md) · [v3 Blueprint](docs/plans/kora-v3-architecture-and-design.md)
+**English** · [简体中文](README_zh-CN.md) · [Kora-Gate Research Paper](docs/report/kora-gate-system1-paper.md) · [v4 Technical Report](docs/report/kora-v4-technical-report.md) · [Agent Self-Install](AGENT_SETUP.md)
 
 </div>
 
 ---
 
-## See Kora v3 in Action
+## What's New in Kora v4 — Local SLM Governance (`Kora-Gate`) & Offline Dreaming
+
+Kora v4 upgrades Kora from a passive note/RAG store into a **Local-SLM-Governed Personal Context Engine** (see the full [Research Paper](docs/report/kora-gate-system1-paper.md) and [Technical Report](docs/report/kora-v4-technical-report.md)):
+
+- **`Kora-Gate` (0.6B Single-Step Local ONNX Controller)**: Zero-decode option-logit model unifying **Retrieval Gate**, **Applicability Score**, **5-Class Memory Relation (`CONTRADICT / SUPERSEDE / DUPLICATE / COMPLEMENT / UNRELATED`)**, and **Prompt-Injection Safety** inside Rust `ort` (`#![forbid(unsafe_code)]`, lossless `1.19 GB` FP16 single file).
+- **Passive Read-Only L0 Capture + Secret Redaction**: Incrementally ingests Antigravity, Cursor, and WhisperFlow logs (`8,368` real events scanned in `1.46 s`, `90` secrets redacted before SQLite, `0` duplicates on rerun).
+- **Zero-Key Offline Dreaming (`kora_dream`)**: Connected agents pull redacted L0 sessions and commit distilled proposals into the human-governed **Memory Inbox** with automatic safety screening and 4-view `memory_relations` edges.
+
+<p align="center">
+  <img src="docs/report/figures/fig1_4primitive_comparison.png" alt="Kora-Gate 0.6B Local vs Baselines, Cross-Encoder & Cloud Oracles" width="100%" />
+</p>
+
+| System / Experiment | Gate F1 / Abst.Prec | Relation 5-Cls Macro-F1 | Score MRR / NDCG@3 | Safety Rec / FPR ↓ | Idle CPU p50 (Rel) |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| Kora v3.0.0 (`bge-small` + RRF) | 78.0% / 0.0% | 16.3% | 72.5% / 59.1% | 0.0% / 0.0% | 26.1 ms |
+| DeepSeek-Chat (Cloud API Oracle) | 100.0% / 100.0% | 69.5% | 83.3% / 81.2% | 100.0% / 0.0% | 278.6 ms (Cloud) |
+| Track A `exp05b` (`bge-reranker-v2-m3`) | 100.0% / 100.0% | 96.7% | 98.9% / 95.1% | 80.0% / 25.0% | — |
+| **`Kora-Gate` `exp03b` (0.6B Cal-DPO)** | **100.0% / 100.0%** | **98.3%** | **100.0% / 97.2%** | **100.0% / 0.0%** | **269.1 ms (FP16 CPU, $0)** |
+| Grok 4.7 (Strict Blind Oracle) | 100.0% / 100.0% | 98.3% | 100.0% / 98.1% | 100.0% / 0.0% | Cloud Reasoning |
+
+<table>
+  <tr>
+    <td width="50%">
+      <img src="docs/report/figures/fig2_dpo_collapse_vs_caldpo.png" alt="Asymmetric Log-Prob Collapse vs Symmetric Log-Odds Cal-DPO" width="100%" />
+      <p align="center"><sub><b>Cal-DPO Breakthrough</b> — Diagnosing & resolving asymmetric binary log-prob collapse (<code>NDCG@1</code> 61.0% → 95.7%).</sub></p>
+    </td>
+    <td width="50%">
+      <img src="docs/report/figures/fig3_scaling_and_quantization_pareto.png" alt="0.6B vs 1.7B Scaling & ONNX Quantization Frontier" width="100%" />
+      <p align="center"><sub><b>Scaling & Quantization Frontier</b> — 0.6B Pareto-dominates 1.7B; single-file FP16 ONNX is lossless & faster than Cloud API on CPU.</sub></p>
+    </td>
+  </tr>
+</table>
+
+---
+
+## See Kora in Action
 
 <table>
   <tr>
@@ -114,17 +150,18 @@ Everything you need is **already bundled inside the desktop installer** (`kora-d
 
 ---
 
-## 5 Precision MCP v3 Tools
+## 6 Precision MCP v4 Tools
 
-Instead of exposing a sprawling list of low-level database calls, Kora v3 distills every cross-agent workflow into **5 high-leverage actions** (plus 3 MCP Resources, 2 Prompts, and an auto-synced [`SKILL.md`](skills/kora/SKILL.md)):
+Instead of exposing a sprawling list of low-level database calls, Kora v4 distills every cross-agent workflow into **6 high-leverage actions** (plus 3 MCP Resources, 2 Prompts, and an auto-synced [`SKILL.md`](skills/kora/SKILL.md)):
 
 | Tool | What It Does |
 | :--- | :--- |
-| **`kora_context`** | One-shot session boot: loads your pinned profile, topic-relevant active memories, space catalog, and pending review count. Unapproved inbox drafts never leak. |
-| **`kora_find`** | Single-embed bilingual (CJK + English) hybrid search or browse across notes, active memories, and optional 1-hop graph neighbors. |
+| **`kora_context`** | One-shot session boot: loads your prefix-stable pinned profile, topic-relevant active memories, space catalog, and pending review count. Unapproved inbox drafts never leak. |
+| **`kora_find`** | Bilingual (CJK + English) hybrid search with optional local `Kora-Gate` abstention & calibrated reranking across notes, active memories, and 1-hop graph neighbors. |
 | **`kora_read`** | Read full Markdown body, metadata, wikilinks, and backlinks for a single note, up to 5 notes in batch, or by title. |
 | **`kora_write`** | Create, replace, or append to a Markdown note with immediate FTS5 & graph indexing. |
-| **`kora_remember`** | Propose a durable preference, principle, or conclusion into the review queue; backend automatically calibrates importance and detects semantic conflicts. |
+| **`kora_remember`** | Propose a durable preference, principle, or conclusion into the review queue; `Kora-Gate` blocks prompt injections and annotates 5-class semantic relations automatically. |
+| **`kora_dream`** | Zero-key offline Dreaming (`pull` / `commit`): lets any connected agent consolidate redacted local L0 sessions into human-reviewed Inbox proposals and `memory_relations`. |
 
 ---
 

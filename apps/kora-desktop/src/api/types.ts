@@ -28,6 +28,7 @@ export interface HealthResponse {
   edge_count: number;
   spaces: SpaceSummary[];
   embedder_model: string;
+  gate_model?: string | null;
   asr_server_url: string;
   asr_ws_url?: string;
   version: string;
@@ -443,4 +444,52 @@ export interface GraphQuery {
   include_notes?: boolean;
   min_mentions?: number;
   kinds?: string[];
+}
+
+export interface IngestSourceStatus {
+  source: string;
+  detected: boolean;
+  event_count: number;
+  pending_count: number;
+  last_event_at: string | null;
+}
+
+export interface IngestStatusResponse {
+  total_events: number;
+  pending_dream_events: number;
+  secrets_redacted_total: number;
+  sources: IngestSourceStatus[];
+  gate_active: boolean;
+  gate_model?: string | null;
+}
+
+export interface IngestSyncReport {
+  scanned: number;
+  inserted: number;
+  skipped_duplicates: number;
+  secrets_redacted: number;
+}
+
+export interface MemoryRelationItem {
+  id?: string;
+  src_id: string;
+  dst_id: string;
+  view: string;
+  relation: string;
+  weight?: number;
+  peer_id?: string | null;
+  peer_text?: string | null;
+}
+
+export interface WhisperCorrectionPair {
+  event_id: string;
+  occurred_at: string;
+  raw_asr: string;
+  corrected: string;
+  domain_terms: string[];
+}
+
+export interface WhisperPairsResponse {
+  count: number;
+  pairs: WhisperCorrectionPair[];
 }

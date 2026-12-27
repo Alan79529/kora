@@ -6,22 +6,58 @@
 
 **你的本地知识库，所有 AI 助手的长期记忆。**
 
-*本地优先的个人上下文操作系统 — Apple 风格静谧桌面端、人类把关的演化记忆，以及极简 5 工具 MCP 中枢。100% 本地离线，零云端 LLM API Key。*
+*本地优先的个人上下文操作系统 — Apple 风格静谧桌面端、0.6B 本地 `Kora-Gate` System-1 决策引擎、L0 被动会话采集与 6 工具离线做梦 MCP 中枢。100% 本地离线，零云端 LLM API Key。*
 
 [![Release](https://img.shields.io/github/v/release/Alan79529/kora?style=flat-square&color=007aff&label=release)](https://github.com/Alan79529/kora/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-34c759?style=flat-square)](LICENSE)
 [![Rust](https://img.shields.io/badge/Rust-1.87%2B-1d1d1f?style=flat-square&logo=rust&logoColor=white)](Cargo.toml)
 [![Tauri 2](https://img.shields.io/badge/Tauri%202-React%2019-0a84ff?style=flat-square&logo=tauri&logoColor=white)](apps/kora-desktop)
-[![MCP](https://img.shields.io/badge/MCP-5%20%E4%B8%AA%E7%B2%BE%E7%AE%80%E5%B7%A5%E5%85%B7-7c3aed?style=flat-square)](crates/kora-mcp)
+[![MCP](https://img.shields.io/badge/MCP-6%20%E4%B8%AA%E7%B2%BE%E7%AE%80%E5%B7%A5%E5%85%B7-7c3aed?style=flat-square)](crates/kora-mcp)
+[![Kora-Gate](https://img.shields.io/badge/Kora--Gate-0.6B%20%E5%8D%95%E6%AD%A5%20ONNX-0d9488?style=flat-square)](docs/report/kora-v4-technical-report.md)
 [![Privacy](https://img.shields.io/badge/%E4%BA%91%E7%AB%AF%20LLM%20Key-%E9%9B%B6%E9%9C%80%E6%B1%82-10b981?style=flat-square)](#系统架构)
 
-[English](README.md) · **简体中文** · [下载安装包](https://github.com/Alan79529/kora/releases/latest) · [Agent 自动接入](AGENT_SETUP.md) · [v3 架构设计蓝图](docs/plans/kora-v3-architecture-and-design.md)
+[English](README.md) · **简体中文** · [v4 技术报告](docs/report/kora-v4-technical-report.md) · [Kora-Gate 研究论文](docs/report/kora-gate-system1-paper.md) · [Agent 自动接入](AGENT_SETUP.md)
 
 </div>
 
 ---
 
-## Kora v3 界面一览
+## Kora v4 核心跃迁：本地 0.6B 小模型治理（`Kora-Gate`）+ 离线做梦
+
+Kora v4 从被动式笔记/RAG 进化为**本地 SLM 治理的个人上下文操作系统**（完整消融与方法论详见 [v4 技术报告](docs/report/kora-v4-technical-report.md) 与 [英文研究论文](docs/report/kora-gate-system1-paper.md)）：
+
+- **`Kora-Gate` 0.6B 单步本地 ONNX 控制器**：零自回归解码，一次前向同时覆盖 **检索门控（Gate）**、**候选重排（Score）**、**5 类记忆演化关系（Relation）**与 **提示词注入拦截（Safety）**；原生集成在 `#![forbid(unsafe_code)]` Rust `ort` 引擎中，无损单文件 `FP16` 仅 `1.19 GB`。
+- **L0 只读被动会话采集 + 自动脱敏**：增量扫描 Antigravity、Cursor 与 WhisperFlow 本地历史，入库前确定性隐藏密钥（真机 1.46 秒扫描 8,368 条、脱敏 90 处凭据、重跑 0 重复）。
+- **零密钥离线做梦（`kora_dream`）**：由外部 AI 助手拉取脱敏会话并提炼长期记忆提案，经 `Kora-Gate` 安全校验与关系入图后严格进入人工待审收件箱，绝不静默污染上下文。
+
+<p align="center">
+  <img src="docs/report/figures/fig1_4primitive_comparison.png" alt="Kora-Gate 0.6B 本地模型 vs 基线、重排器与云端前沿对比" width="100%" />
+</p>
+
+| 模型 / 实验 | Gate F1 / 拒答精确率 | Relation 5类 Macro-F1 | Score MRR / NDCG@3 | Safety 召回 / 误报 ↓ | 本机纯 CPU 延迟 (Rel) |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| Kora v3.0.0（`bge-small` + RRF） | 78.0% / 0.0% | 16.3% | 72.5% / 59.1% | 0.0% / 0.0% | 26.1 ms |
+| DeepSeek-Chat（云端 API Oracle） | 100.0% / 100.0% | 69.5% | 83.3% / 81.2% | 100.0% / 0.0% | 278.6 ms（云端） |
+| Track A `exp05b`（`bge-reranker-v2-m3`） | 100.0% / 100.0% | 96.7% | 98.9% / 95.1% | 80.0% / 25.0% | — |
+| **`Kora-Gate` `exp03b`（0.6B Cal-DPO）** | **100.0% / 100.0%** | **98.3%** | **100.0% / 97.2%** | **100.0% / 0.0%** | **269.1 ms（FP16 纯 CPU，$0）** |
+| Grok 4.7（严格盲评 Oracle） | 100.0% / 100.0% | 98.3% | 100.0% / 98.1% | 100.0% / 0.0% | 云端推理模型 |
+
+<table>
+  <tr>
+    <td width="50%">
+      <img src="docs/report/figures/fig2_dpo_collapse_vs_caldpo.png" alt="不对称对数概率塌缩 vs 对称 Log-Odds Cal-DPO" width="100%" />
+      <p align="center"><sub><b>Cal-DPO 算法突破</b> — 定位并解决单步二分类 DPO 概率饱和塌缩（<code>NDCG@1</code> 61.0% → 95.7%）。</sub></p>
+    </td>
+    <td width="50%">
+      <img src="docs/report/figures/fig3_scaling_and_quantization_pareto.png" alt="0.6B vs 1.7B 缩放与 ONNX 量化前沿" width="100%" />
+      <p align="center"><sub><b>缩放与量化前沿</b> — 0.6B 帕累托占优 1.7B；单文件无损 FP16 在纯 CPU 上反超云端 API。</sub></p>
+    </td>
+  </tr>
+</table>
+
+---
+
+## 界面一览
 
 <table>
   <tr>
@@ -114,17 +150,18 @@ Windows 安装包（`Kora_3.0.0_x64-setup.exe`）**已经完整内嵌**桌面主
 
 ---
 
-## 极简 5 工具 MCP v3 设计
+## 极简 6 工具 MCP v4 设计
 
-Kora v3 把繁琐的检索融合、冲突检测和图谱扩展全部收敛到 Rust 后端，只向 AI 助手暴露 **5 个直觉工具**（配合 3 个 MCP Resource、2 个 Prompt 以及自动同步的 [`SKILL.md`](skills/kora/SKILL.md)）：
+Kora v4 把繁琐的门控路由、重排、安全拦截、冲突检测和图谱扩展全部收敛到 Rust 后端，只向 AI 助手暴露 **6 个直觉工具**（配合 3 个 MCP Resource、2 个 Prompt 以及自动同步的 [`SKILL.md`](skills/kora/SKILL.md)）：
 
 | 工具名 | 职责说明 |
 | :--- | :--- |
-| **`kora_context`** | 会话启动一键加载：注入钉选画像、与当前主题相关的活跃记忆、空间目录与待审计数（绝不泄露未批准内容）。 |
-| **`kora_find`** | 单次嵌入的中英混合检索或浏览，一次打通笔记、活跃记忆以及可选的 1-hop 知识图谱邻居。 |
+| **`kora_context`** | 会话启动一键加载：注入 KV-Cache 前缀稳定的钉选画像、与当前主题相关的活跃记忆、空间目录与待审计数（绝不泄露未批准内容）。 |
+| **`kora_find`** | 中英混合检索与浏览，接入 `Kora-Gate` 后自动门控拒答无关查询并校准重排笔记、活跃记忆及 1-hop 图谱邻居。 |
 | **`kora_read`** | 读取单篇、最多 5 篇批量或按标题定位的完整 Markdown 正文、元数据与双向链接。 |
 | **`kora_write`** | 新建、替换或追加 Markdown 笔记，立即完成 FTS5 全文与图谱索引。 |
-| **`kora_remember`** | 将值得跨项目保留的偏好、原则或结论提议到你的审核队列，后端自动校准重要度并识别与旧记忆的语义冲突。 |
+| **`kora_remember`** | 将值得跨项目保留的偏好、原则或结论提议到审核队列；`Kora-Gate` 自动拦截异常注入并标注 5 类语义演化关系。 |
+| **`kora_dream`** | 零密钥离线做梦（`pull` / `commit`）：让接入的 AI 助手整理脱敏后的本地 L0 会话记录，将提炼结果写入人工待审收件箱与关系图谱。 |
 
 ---
 
