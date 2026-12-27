@@ -60,11 +60,75 @@ pub struct IngestReport {
 
 /// Optional on-disk sources for [`crate::KoraEngine::ingest_l0`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct L0IngestConfig {
     pub antigravity_brain_dir: Option<PathBuf>,
     pub cursor_projects_dir: Option<PathBuf>,
     pub whisperflow_history_json: Option<PathBuf>,
     pub whisperflow_feedback_jsonl: Option<PathBuf>,
+}
+
+impl L0IngestConfig {
+    /// Discover default on-disk L0 sources that currently exist on this machine.
+    #[must_use]
+    pub fn discover_default() -> Self {
+        let home = env_path("USERPROFILE").or_else(|| env_path("HOME"));
+        let local_appdata = env_path("LOCALAPPDATA");
+        let hf_home = resolve_hf_home();
+
+        let antigravity_brain_dir = home.as_ref().and_then(|root| {
+            let path = root.join(".gemini").join("antigravity").join("brain");
+            path.is_dir().then_some(path)
+        });
+        let cursor_projects_dir = home.as_ref().and_then(|root| {
+            let path = root.join(".cursor").join("projects");
+            path.is_dir().then_some(path)
+        });
+        let whisperflow_history_json = local_appdata
+            .as_ref()
+            .map(|root| root.join("WhisperFlow").join("history.json"))
+            .filter(|path| path.is_file())
+            .or_else(|| {
+                home.as_ref()
+                    .map(|root| root.join(".whisperflow").join("history.json"))
+                    .filter(|path| path.is_file())
+            });
+        let whisperflow_feedback_jsonl = hf_home
+            .as_ref()
+            .map(|root| root.join("personal_feedback").join("records.jsonl"))
+            .filter(|path| path.is_file())
+            .or_else(|| {
+                cfg!(windows)
+                    .then(|| PathBuf::from(r"D:\hf_cache\personal_feedback\records.jsonl"))
+                    .filter(|path| path.is_file())
+            });
+
+        Self {
+            antigravity_brain_dir,
+            cursor_projects_dir,
+            whisperflow_history_json,
+            whisperflow_feedback_jsonl,
+        }
+    }
+}
+
+/// Per-source L0 ingest counters for the HTTP status surface.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct IngestSourceStatus {
+    pub source: String,
+    pub detected: bool,
+    pub event_count: usize,
+    pub pending_count: usize,
+    pub last_event_at: Option<String>,
+}
+
+/// Aggregate L0 ingest status across the three canonical sources.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct L0IngestStatus {
+    pub total_events: usize,
+    pub pending_dream_events: usize,
+    pub secrets_redacted_total: usize,
+    pub sources: Vec<IngestSourceStatus>,
 }
 
 /// Replace secret material with `[REDACTED]` and return how many spans were removed.
@@ -197,6 +261,7 @@ pub fn commit_raw_events(conn: &Connection, events: &[NewRawEvent]) -> KoraResul
             report.secrets_redacted = report
                 .secrets_redacted
                 .saturating_add(event.secrets_redacted);
+            let metadata_json = metadata_with_secrets(event);
             let inserted = tx.execute(
                 "INSERT OR IGNORE INTO raw_events (
                     id, source, session_id, seq, role, space, content, content_hash,
@@ -211,7 +276,7 @@ pub fn commit_raw_events(conn: &Connection, events: &[NewRawEvent]) -> KoraResul
                     event.space,
                     event.content,
                     event.content_hash,
-                    event.metadata_json,
+                    metadata_json,
                     event.event_time,
                     event.ingested_at,
                 ],
@@ -270,6 +335,39 @@ pub fn count_raw_events(conn: &Connection) -> KoraResult<(usize, usize)> {
         usize::try_from(total.max(0)).unwrap_or(usize::MAX),
         usize::try_from(unconsolidated.max(0)).unwrap_or(usize::MAX),
     ))
+}
+
+/// Aggregate L0 ingest counters. `discovered` supplies the `detected` flags.
+pub fn ingest_status(conn: &Connection, discovered: &L0IngestConfig) -> KoraResult<L0IngestStatus> {
+    let total_events = count_query(conn, "SELECT COUNT(*) FROM raw_events")?;
+    let pending_sql = if table_has_column(conn, "raw_events", "processed_at")? {
+        "SELECT COUNT(*) FROM raw_events WHERE processed_at IS NULL"
+    } else {
+        "SELECT COUNT(*) FROM raw_events WHERE consolidated = 0"
+    };
+    let pending_dream_events = count_query(conn, pending_sql)?;
+    let secrets_redacted_total = secrets_redacted_total(conn)?;
+    let sources = [
+        (
+            "antigravity",
+            discovered.antigravity_brain_dir.is_some(),
+        ),
+        ("cursor", discovered.cursor_projects_dir.is_some()),
+        (
+            "whisperflow",
+            discovered.whisperflow_history_json.is_some()
+                || discovered.whisperflow_feedback_jsonl.is_some(),
+        ),
+    ]
+    .into_iter()
+    .map(|(source, detected)| source_status(conn, source, detected))
+    .collect::<KoraResult<Vec<_>>>()?;
+    Ok(L0IngestStatus {
+        total_events,
+        pending_dream_events,
+        secrets_redacted_total,
+        sources,
+    })
 }
 
 /// Parse every configured source. Callers must not hold the SQLite mutex.
@@ -533,11 +631,133 @@ fn finish_event(
         space: space.to_string(),
         content: redacted,
         content_hash,
-        metadata_json: metadata.to_string(),
+        metadata_json: metadata_json_with_secrets(metadata, secrets_redacted),
         event_time,
         ingested_at: utc_now(),
         secrets_redacted,
     })
+}
+
+fn source_status(
+    conn: &Connection,
+    source: &str,
+    detected: bool,
+) -> KoraResult<IngestSourceStatus> {
+    let pending_pred = if table_has_column(conn, "raw_events", "processed_at")? {
+        "processed_at IS NULL"
+    } else {
+        "consolidated = 0"
+    };
+    let sql = format!(
+        "SELECT COUNT(*),
+                COALESCE(SUM(CASE WHEN {pending_pred} THEN 1 ELSE 0 END), 0),
+                MAX(event_time)
+         FROM raw_events
+         WHERE source = ?1"
+    );
+    let (event_count, pending_count, last_event_at): (i64, i64, Option<String>) =
+        conn.query_row(&sql, [source], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?;
+    Ok(IngestSourceStatus {
+        source: source.to_string(),
+        detected,
+        event_count: usize_from_i64(event_count),
+        pending_count: usize_from_i64(pending_count),
+        last_event_at: last_event_at.filter(|value| !value.trim().is_empty()),
+    })
+}
+
+fn secrets_redacted_total(conn: &Connection) -> KoraResult<usize> {
+    if table_has_column(conn, "raw_events", "secrets_redacted")? {
+        let total: i64 = conn.query_row(
+            "SELECT COALESCE(SUM(secrets_redacted), 0) FROM raw_events",
+            [],
+            |row| row.get(0),
+        )?;
+        return Ok(usize_from_i64(total));
+    }
+    let mut stmt = conn.prepare("SELECT metadata_json FROM raw_events")?;
+    let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+    let mut total = 0usize;
+    for row in rows {
+        total = total.saturating_add(secrets_from_metadata(&row?));
+    }
+    Ok(total)
+}
+
+fn secrets_from_metadata(metadata_json: &str) -> usize {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(metadata_json) else {
+        return 0;
+    };
+    value
+        .get("secrets_redacted")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|count| usize::try_from(count).ok())
+        .unwrap_or(0)
+}
+
+fn metadata_with_secrets(event: &NewRawEvent) -> String {
+    let parsed = serde_json::from_str::<serde_json::Value>(&event.metadata_json)
+        .unwrap_or_else(|_| serde_json::json!({ "raw_metadata": event.metadata_json }));
+    metadata_json_with_secrets(parsed, event.secrets_redacted)
+}
+
+fn metadata_json_with_secrets(mut metadata: serde_json::Value, secrets_redacted: usize) -> String {
+    if let Some(object) = metadata.as_object_mut() {
+        object
+            .entry("secrets_redacted".to_string())
+            .or_insert_with(|| serde_json::json!(secrets_redacted));
+        metadata.to_string()
+    } else {
+        serde_json::json!({
+            "value": metadata,
+            "secrets_redacted": secrets_redacted,
+        })
+        .to_string()
+    }
+}
+
+fn table_has_column(conn: &Connection, table: &str, column: &str) -> KoraResult<bool> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+    for name in rows {
+        if name? == column {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn count_query(conn: &Connection, sql: &str) -> KoraResult<usize> {
+    let total: i64 = conn.query_row(sql, [], |row| row.get(0))?;
+    Ok(usize_from_i64(total))
+}
+
+fn usize_from_i64(value: i64) -> usize {
+    usize::try_from(value.max(0)).unwrap_or(usize::MAX)
+}
+
+fn env_path(key: &str) -> Option<PathBuf> {
+    let value = std::env::var_os(key)?;
+    if value.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(value))
+    }
+}
+
+fn resolve_hf_home() -> Option<PathBuf> {
+    if let Some(path) = env_path("HF_HOME") {
+        return Some(path);
+    }
+    if cfg!(windows) {
+        let fallback = PathBuf::from(r"D:\hf_cache");
+        if fallback.exists() {
+            return Some(fallback);
+        }
+    }
+    None
 }
 
 fn extract_cursor_text(message: &serde_json::Value) -> Option<String> {

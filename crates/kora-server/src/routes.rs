@@ -2,6 +2,7 @@
 
 use std::path::Path as FsPath;
 
+use axum::body::Bytes;
 use axum::extract::multipart::MultipartRejection;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Json, Multipart, Path, Query, State};
@@ -10,10 +11,11 @@ use axum::routing::{get, post, put};
 use axum::Router;
 use kora_core::{
     CreateMemoryInput, DomainGlossary, EmbeddingReindexReport, FindScope, FolderImportReport,
-    GlossaryEntry, GraphNeighborhood, GraphRebuildReport, GraphSnapshot, InboxItem, KoraStatus,
-    MemoryBriefing, MemoryHit, MemoryRecord, NoteDetail, NoteInput, NoteRecord, ProposeMemoryInput,
-    ReindexProgress, SearchHit, SearchMode, SearchQuery, SpaceSummary, UnifiedFindQuery,
-    UnifiedFindResult, UpdateMemoryInput, WikilinkSuggestion,
+    GlossaryEntry, GraphNeighborhood, GraphRebuildReport, GraphSnapshot, InboxItem, IngestReport,
+    KoraStatus, L0IngestConfig, L0IngestStatus, MemoryBriefing, MemoryHit, MemoryRecord,
+    MemoryRelationEdge, NoteDetail, NoteInput, NoteRecord, ProposeMemoryInput, ReindexProgress,
+    SearchHit, SearchMode, SearchQuery, SpaceSummary, UnifiedFindQuery, UnifiedFindResult,
+    UpdateMemoryInput, WhisperCorrectionPair, WikilinkSuggestion,
 };
 use serde::{Deserialize, Serialize};
 
@@ -60,6 +62,10 @@ pub(crate) fn router() -> Router<AppState> {
         .route("/v1/graph/neighbors", get(graph_neighbors))
         .route("/v1/embeddings/reindex", post(reindex_embeddings))
         .route("/v1/asr/config", get(get_asr_config).put(put_asr_config))
+        .route("/v1/ingest/status", get(ingest_status))
+        .route("/v1/ingest/sync", post(ingest_sync))
+        .route("/v1/memories/{id}/relations", get(memory_relations))
+        .route("/v1/dream/whisper-pairs", get(whisper_pairs))
 }
 
 #[allow(clippy::unused_async)]
@@ -527,6 +533,98 @@ async fn put_asr_config(
     Ok(Json(asr_config_body(&url)))
 }
 
+async fn ingest_status(State(state): State<AppState>) -> Result<Json<IngestStatusBody>, ApiError> {
+    let body = block(move || {
+        let status = state.engine.l0_ingest_status()?;
+        let kora = state.engine.status()?;
+        Ok(IngestStatusBody {
+            gate_active: kora.gate_model.is_some(),
+            gate_model: kora.gate_model,
+            status,
+        })
+    })
+    .await?;
+    Ok(Json(body))
+}
+
+async fn ingest_sync(
+    State(state): State<AppState>,
+    body: Bytes,
+) -> Result<Json<IngestReport>, ApiError> {
+    let config = parse_ingest_config(&body)?;
+    Ok(Json(
+        block(move || state.engine.ingest_l0(&config)).await?,
+    ))
+}
+
+async fn memory_relations(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Vec<EnrichedMemoryRelation>>, ApiError> {
+    let memory_id = id;
+    let relations = block(move || {
+        let edges = state.engine.list_memory_relations(&memory_id, None)?;
+        let memories = state
+            .engine
+            .list_memories(None, None, true, usize::MAX)?;
+        let mut out = Vec::with_capacity(edges.len());
+        for edge in edges {
+            let peer_id = if edge.src_id == memory_id {
+                edge.dst_id.clone()
+            } else {
+                edge.src_id.clone()
+            };
+            let peer_text = memories
+                .iter()
+                .find(|memory| memory.id == peer_id)
+                .map(|memory| memory.text.clone());
+            let (peer_id, peer_text) = match peer_text {
+                Some(text) => (Some(peer_id), Some(text)),
+                None => (None, None),
+            };
+            out.push(EnrichedMemoryRelation {
+                edge,
+                peer_id,
+                peer_text,
+            });
+        }
+        Ok(out)
+    })
+    .await?;
+    Ok(Json(relations))
+}
+
+async fn whisper_pairs(
+    State(state): State<AppState>,
+    query: Result<Query<WhisperPairsQuery>, QueryRejection>,
+) -> Result<Json<WhisperPairsBody>, ApiError> {
+    let query = query_params(query)?;
+    let limit = query.limit.unwrap_or(200).clamp(1, 2000) as usize;
+    let pairs = block(move || state.engine.export_whisper_correction_pairs(limit)).await?;
+    Ok(Json(WhisperPairsBody {
+        count: pairs.len(),
+        pairs,
+    }))
+}
+
+fn parse_ingest_config(body: &[u8]) -> Result<L0IngestConfig, ApiError> {
+    if body.iter().all(u8::is_ascii_whitespace) {
+        return Ok(L0IngestConfig::discover_default());
+    }
+    let value: serde_json::Value = serde_json::from_slice(body)
+        .map_err(|err| ApiError::bad_request(err.to_string()))?;
+    if value.is_null() {
+        return Ok(L0IngestConfig::discover_default());
+    }
+    let config: L0IngestConfig = serde_json::from_value(value)
+        .map_err(|err| ApiError::bad_request(err.to_string()))?;
+    if config == L0IngestConfig::default() {
+        Ok(L0IngestConfig::discover_default())
+    } else {
+        Ok(config)
+    }
+}
+
 async fn graph_neighbors(
     State(state): State<AppState>,
     query: Result<Query<NeighborQuery>, QueryRejection>,
@@ -911,4 +1009,32 @@ struct ApproveBody {
     pinned: Option<bool>,
     #[serde(default)]
     supersedes_id: Option<String>,
+}
+
+#[derive(Serialize)]
+struct IngestStatusBody {
+    #[serde(flatten)]
+    status: L0IngestStatus,
+    gate_active: bool,
+    gate_model: Option<String>,
+}
+
+#[derive(Serialize)]
+struct EnrichedMemoryRelation {
+    #[serde(flatten)]
+    edge: MemoryRelationEdge,
+    peer_id: Option<String>,
+    peer_text: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct WhisperPairsQuery {
+    #[serde(default)]
+    limit: Option<u32>,
+}
+
+#[derive(Serialize)]
+struct WhisperPairsBody {
+    count: usize,
+    pairs: Vec<WhisperCorrectionPair>,
 }

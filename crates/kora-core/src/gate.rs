@@ -1281,7 +1281,7 @@ Answer:"
             .unwrap();
         let result = engine
             .unified_find(&UnifiedFindQuery {
-                query: Some("zephyrgate".to_string()),
+                query: Some("What is the syntax of a Rust match expression?".to_string()),
                 scope: FindScope::All,
                 space: None,
                 related_to: None,
@@ -1294,6 +1294,19 @@ Answer:"
         let decision = result.gate_decision.expect("gate decision");
         assert_eq!(decision.label, GateLabel::Abstain);
         assert!((decision.p_abstain - 0.92).abs() < f32::EPSILON);
+
+        // Short bare keyword lookups should never be suppressed by Gate abstention.
+        let keyword_result = engine
+            .unified_find(&UnifiedFindQuery {
+                query: Some("zephyrgate".to_string()),
+                scope: FindScope::All,
+                space: None,
+                related_to: None,
+                limit: 8,
+            })
+            .unwrap();
+        assert!(!keyword_result.gate_abstained);
+        assert!(!keyword_result.notes.is_empty());
     }
 
     #[test]

@@ -27,8 +27,9 @@ use crate::graph::{
     GraphRebuildReport, GraphSnapshot, GraphSnapshotOptions, WikilinkSuggestion,
 };
 use crate::ingest::{
-    collect_l0_events, commit_raw_events, count_raw_events, list_unconsolidated_events,
-    mark_events_consolidated, redact_secrets, IngestReport, L0IngestConfig, RawEvent,
+    collect_l0_events, commit_raw_events, count_raw_events, ingest_status,
+    list_unconsolidated_events, mark_events_consolidated, redact_secrets, IngestReport,
+    L0IngestConfig, L0IngestStatus, RawEvent,
 };
 use crate::memory::{
     add_memory_relation, apply_memory_update, approve_prepared, commit_draft, compile_briefing,
@@ -326,6 +327,18 @@ impl KoraEngine {
         let events = collect_l0_events(config)?;
         let conn = self.lock()?;
         commit_raw_events(&conn, &events)
+    }
+
+    /// Discover default L0 sources, then read aggregate ingest counters.
+    pub fn l0_ingest_status(&self) -> KoraResult<L0IngestStatus> {
+        let discovered = L0IngestConfig::discover_default();
+        let conn = self.lock()?;
+        ingest_status(&conn, &discovered)
+    }
+
+    /// Ingest the default on-disk L0 sources discovered on this machine.
+    pub fn sync_local_l0(&self) -> KoraResult<IngestReport> {
+        self.ingest_l0(&L0IngestConfig::discover_default())
     }
 
     pub fn list_unconsolidated_events(&self, limit: usize) -> KoraResult<Vec<RawEvent>> {
@@ -919,7 +932,10 @@ impl KoraEngine {
             let text = raw_query.unwrap_or("");
             let space_str = query.space.as_deref().unwrap_or("general");
             let decision = self.gate.decide_gate(text, space_str, "")?;
-            if decision.label == GateLabel::Abstain && decision.p_abstain >= 0.70 {
+            if is_conversational_query(text)
+                && decision.label == GateLabel::Abstain
+                && decision.p_abstain >= 0.70
+            {
                 return Ok(UnifiedFindResult {
                     notes: Vec::new(),
                     recent_notes: Vec::new(),
@@ -1613,6 +1629,21 @@ fn chunk_embed_text(title: &str, heading: &str, text: &str) -> String {
     } else {
         format!("{title}\n{heading}\n{text}")
     }
+}
+
+fn is_conversational_query(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.contains('?') || trimmed.contains('？') {
+        return true;
+    }
+    if trimmed.split_whitespace().count() >= 5 {
+        return true;
+    }
+    trimmed
+        .chars()
+        .filter(|ch| crate::tokenizer::is_cjk_han(*ch))
+        .count()
+        >= 12
 }
 
 fn neighborhood_nodes(neighborhood: GraphNeighborhood) -> Vec<GraphNode> {
