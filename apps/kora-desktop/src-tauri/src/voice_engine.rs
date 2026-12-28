@@ -18,6 +18,7 @@ use serde_json::Value;
 pub const DEFAULT_VOICE_ENGINE_PORT: u16 = 18000;
 const MAX_WALK_DEPTH: u32 = 3;
 const MAX_LOG_LINES: usize = 80;
+#[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const HEALTH_PROBE_TIMEOUT: Duration = Duration::from_millis(800);
 const PROXY_ENV_KEYS: [&str; 8] = [
@@ -629,6 +630,8 @@ fn validate_repo_path(repo_path: &str) -> Result<(), String> {
 
 fn resolve_engine_command(repo_path: &Path, model_path: &str, port: u16) -> Command {
     let port = port.to_string();
+    #[cfg(not(windows))]
+    let _ = repo_path;
     #[cfg(windows)]
     {
         let scripts = repo_path.join(".venv").join("Scripts");
