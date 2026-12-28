@@ -250,6 +250,7 @@ def run_mcp_session(
             else:
                 non_json.append(stripped)
         proc.stdin.close()
+        proc.stdin = None
         leftover, stderr = proc.communicate(timeout=30)
         if leftover:
             for raw_line in leftover.splitlines():
