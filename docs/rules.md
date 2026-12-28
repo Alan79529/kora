@@ -1,29 +1,34 @@
-# Kora Engineering Rules & Guardrails (v2 → v4)
+# Kora Engineering Rules & Enforcement Matrix
 
-1. **Zero External LLM API Keys in Desktop App**: `apps/kora-desktop` and `crates/kora-*` MUST NEVER require OpenAI/Anthropic/Gemini API keys. Reasoning/distillation happens via external agents over `kora-mcp`; local embeddings run 100% offline.
-2. **Human-Centered, No `.git/.pkb/` Repo Silos**: Organize strictly by `$KORA_HOME` + Domain `space` tags. Never couple `kora-core` to DSH/Cordis or per-repository `.pkb/` directories.
-3. **SQLite Concurrency Discipline**: Always open SQLite with `WAL`, `busy_timeout = 5000`, `foreign_keys = ON`. Keep write transactions short. Never hold a transaction open across filesystem or HTTP I/O.
-4. **Inbox Isolation Guarantee**: Memories with `status = 'inbox'` or `status = 'superseded'` MUST NEVER leak into `compile_briefing()` or default `recall_memory()`. Only `status = 'active'` enters active agent context.
-5. **No C-Drive Bloat on Windows**: Default `$KORA_HOME` to `D:\kora_data` when `D:\` exists (overridable via `KORA_HOME` env var); any optional ONNX embedding weights live under `$HF_HOME/models/embeddings/`.
-6. **Zero Secrets / Runtime Data in Git**: Never commit `.sqlite`, `.sqlite-wal`, `originals/`, `notes/`, `node_modules/`, `target/`, `ml/.venv/`, `ml/artifacts/`, `ml/data/raw/`, `.safetensors`, `.onnx`, `.pt`, `.bin`, `_cursor_*.md`, or `.env`.
-7. **CJK + English First-Class**: Every search tokenizer, entity extractor, and UI typography stack MUST treat mixed Chinese–English technical text (`Multi-UAV 辅助的 MEC 场景`, `dsh-pkb`, `sqlite-vec`, `GRPO 微调`) as a first-class citizen.
-8. **Verification Before Commit**: Every Rust crate must pass `cargo test` and `cargo clippy --all-targets -- -D warnings`; every frontend slice must pass `tsc --noEmit` and `vitest` / `vite build`.
-9. **macOS-Inspired UI Craft**: Clean frosted sidebar, generous breathing room, crisp 1px hairlines, subtle elevation, instant keyboard navigation (`Ctrl+K`), zero cluttered dashboards or garish gradients.
-10. **Lock Granularity & Non-Blocking I/O / Compute**: NEVER hold `KoraEngine`'s SQLite `Mutex<Connection>` across neural embedding inference, folder scanning, PDF parsing, or HTTP calls. Bulk imports (`import_folder`) MUST ingest files, chunks, FTS5, and graph synchronously in `< 2 s` (for ~1 MB / 30–50 notes) with placeholder/pending embeddings, then compute neural embeddings asynchronously in a decoupled background worker in small batches without blocking `/health`, reads, or search.
-11. **Instant Desktop Startup**: Tauri desktop window MUST appear in `< 200 ms`. Never block window creation on model loading, database migrations, or embedding reindexing.
-12. **Right Tool for Neural Inference**: Use Rust for storage, FTS5, vector dot-product search, concurrency, and MCP; use native C++ ONNX Runtime (`ort` dynamic loading of Microsoft `onnxruntime.dll` with AVX2/multi-threading) for Transformer embedding inference — NEVER rely on slow single-threaded pure-Rust `tract-onnx` for long-chunk Transformer inference. Always benchmark realistic 256-token chunks, never only 15-token toy sentences.
-13. **Product Copy Neutrality (Cross-Agent MCP)**: Kora is a universal Personal Context OS speaking standard MCP (compatible with Cursor, Claude Code/Desktop, Windsurf, Cline, Codex, Antigravity, etc.). Never hardcode a single vendor name (e.g. "Cursor") in onboarding descriptions, card titles, or generic UI copy; only mention specific agents as examples in config snippets.
-14. **Mandatory Release-Binary Real-Dataset Gate Before Installer Handoff**: Unit/jsdom tests alone are NOT sufficient to ship a desktop installer. Before handing any installer touching DB, embedder, startup, or import to the user, the Architect MUST run the real compiled release binary against a realistic ~1 MB (1,500+ chunk) folder import while concurrently polling `/health`, verifying: (a) cold start + window boot < 1s, (b) folder import completes in < 3s, (c) `/health` p99 stays < 100 ms DURING import and background embedding, and (d) friendly localized errors with zero raw Rust/reqwest stack strings.
-15. **L0 Privacy, Secret Redaction & KV-Cache Prefix Stability (v4)**:
-    - Passive L0 transcript collectors (`crates/kora-core/src/ingest.rs` for Antigravity, Cursor, WhisperFlow) MUST open external agent logs strictly **read-only**, parse & run `redact_secrets()` completely **outside** `KoraEngine`'s `Mutex<Connection>` (Rule 10), and commit idempotently via `INSERT OR IGNORE`.
-    - `compile_briefing()` MUST order pinned profile memories deterministically by `(kind_rank, id)` (never volatile `access_count`, `last_accessed_at`, or timestamps) and emit `prefix_hash` so upstream LLM KV Prefix-Cache hits remain intact across sessions.
-16. **Colab-First Training, 23:30 Power-Off Window & Zero-Leakage Eval Discipline (`ml/`)**:
-    - **23:30 Daily Power-Off Redline**: Local host power shuts off at **23:30** daily, and Google Colab Tunnel API (`--auth adc`) reclaims VMs after ~45 minutes without laptop heartbeat. NEVER launch long Colab training jobs inside the final ~50 minutes before 23:30; schedule Colab training in continuous daytime windows with `ml/scripts/colab_run.py --detached --poll-interval 30` and `try/finally colab stop`.
-    - **Local Tests First & Hardware Precision Guard**: Run `cd ml && uv run ruff check src tests && uv run pytest -q` BEFORE every Colab submission. Always use `kora_gate.precision` (`major >= 8` native BF16 on L4/A100/RTX 4060; Turing T4 MUST use `FP16 + GradScaler`, never emulated BF16). Always check GPU allowlist `{"T4", "L4", "A100"}`, log Colab CU before/after, and push checkpoints early to HF Hub (`xiaoli1234/kora-gate-rd` / `xiaoli1234/kora-gate`).
-    - **Frozen Benchmarks & Automated Leak Filter**: Frozen evaluation suites (`ml/benchmarks/kora_devbench_v1/`, `ml/benchmarks/general_nli_guard_v1.jsonl`, `LongMemEval`, `LoCoMo`) are permanently read-only and MUST NEVER leak into training data. Every synthetic/augmented training sample MUST pass `FrozenLeakFilter` (`char 2-gram Jaccard < 0.45` and `edit similarity < 0.55`).
-    - **Same-Hardware & Calibration Honesty**: Never report cross-GPU speedup ratios. Always evaluate inference latency/RAM/VRAM on the exact same target hardware (local RTX 4060 / AVX2 CPU), separate Retrieval/Control-Plane metrics from End-to-End QA, and report calibration (`ECE`, `Brier`, `NLL`) alongside `Macro-F1` / `NDCG@3` / `Safety Recall @ FPR`.
-    - **C-Drive Protection & Domestic Download Path**: Cache all HF / ModelScope weights & datasets under `D:\hf_cache` (`HF_HOME=D:\hf_cache`). For large domestic downloads on Windows without proxy chunk drops, use ModelScope raw API (`/api/v1/models/<repo>/repo?Revision=master&FilePath=<path>`) with `curl.exe --noproxy "*" -fL -C -`.
-17. **Role Boundaries & Cursor CLI Employee (`grok-4.7-xhigh-fast`) Delegation Discipline**:
-    - **Lead Architect / Designer / Commander** owns system architecture, RFCs, frontend visual aesthetics & Apple HIG UX, ML experiment/data design, code review, and real-machine verification.
-    - **Cursor CLI is your coding employee**: proactively delegate well-scoped coding slices (1 clear responsibility, ≤ 5–8 files) to Cursor CLI using **`--model grok-4.7-xhigh-fast`** as the default flagship coding model (or `grok-4.7-high-fast` for straightforward doc/config tasks). Always write the detailed spec to a temporary `_cursor_task_<topic>.md` in repo root, invoke with a single-line prompt (`--output-format stream-json --force --trust --workspace D:\workspace\oss\kora`) with cleared proxy env vars, verify with real tests/smoke runs, and **delete `_cursor_task_*.md` before committing**.
-18. **Strict Runtime Isolation of Python ML Stack**: `ml/` is strictly for offline evaluation, dataset construction, Colab fine-tuning, and ONNX export. Production Kora (`crates/kora-*` + `apps/kora-desktop`) MUST NEVER depend on a local Python runtime or cloud LLM API key; trained `Kora-Gate` weights deploy as INT8/FP16 ONNX inside `kora-core`'s existing C++ `ort` engine with graceful fallback to v3 RRF when weights are absent.
+Kora follows **Verification > Prose**: every rule that can be checked mechanically lives in tests, Clippy, CI, `Kora-QA`, or `.agents/hooks.json` rather than relying on long-context prose memory.
+
+---
+
+## 1. Automated Hard Gates (Enforced by Code, CI, QA & Hooks)
+
+| Former Rule | Invariant | Automated Enforcer |
+| :--- | :--- | :--- |
+| Memory Safety | Zero `unsafe` Rust code in core/MCP/server | `#![forbid(unsafe_code)]` + `cargo clippy --all-targets -- -D warnings` |
+| SQLite WAL & Multi-Agent Concurrency | WAL mode, `busy_timeout=5000`, `0` `SQLITE_BUSY` across 4 agents | `L1.wal_multi_agent` (`qa/suites/l1_core_perf.py`) |
+| Non-Blocking Bulk Import & Lock Granularity | 1 MB import `< 3 s`, `/health` p99 `< 100 ms` during live ingest | `L1.import_throughput`, `L1.concurrent_health`, `engine::tests::status_stays_responsive_while_ingest_embeds` |
+| Inbox & Superseded Zero-Leakage | Drafts/superseded never enter briefing or default recall | `crates/kora-core/tests/m1_core.rs` (`unified_find_and_compile_context_hide_inbox_and_superseded`) |
+| 6-Source L0 Redaction & Idempotency | Zero raw secrets in `raw_events`; re-scan inserts `0` duplicates | `L1.l0_redaction_and_dedup` + `crates/kora-core/tests/v4_m1_ingest.rs` |
+| Dreaming Noise Filter & Quality Guard | Skips boilerplate/logs; rejects raw code/low-quality proposals | `L1.dream_noise_and_quality` |
+| Local `Kora-Gate` & Shared Voice Contract | Frozen `exp03b` gate + live Rust `ort` parity + WhisperFlow `:18000` mock/live | `L2.gate_devbench`, `L2.gate_rust_python_parity`, `L2.voice_contract_mock`, `L2.voice_live_shared` |
+| Multi-Agent MCP Strict Schema & 10 Clients | Strict JSON Schema, 3 MCP versions, 10 client configs + Skill drift | `L3.mcp_strict_schema`, `L3.mcp_protocol_negotiation`, `L3.client_config_roundtrip` |
+| Apple HIG Geometry, Copy Neutrality & Zero Code Leaks | Zero console errors, zero overflow, zero vertical button crush, zero split badges, zero `##`/`kora_*`/enum leaks | `L4.*` Playwright 4-quadrant suite + `skills/kora-qa/SKILL.md` L5 rubric |
+| Git Hygiene & Narrow PR Guard | No force-push / accidental direct push to `main`; no `_cursor_*.md`, `.sqlite`, `.onnx`, or `.env` commits | `.agents/hooks.json` (`guard_git.py`) + `.gitignore` + GitHub Actions CI |
+| ML Zero-Leakage & Precision Discipline | Frozen benchmarks read-only, `FrozenLeakFilter`, T4 FP16 vs L4 BF16 | `ml/AGENTS.md` + `ml/tests/` (`uv run pytest`) |
+
+---
+
+## 2. Six Irreducible Human-Judgment Invariants
+
+Only rules that static tools cannot yet prove in full remain here (mirrored in root [AGENTS.md](../AGENTS.md)):
+
+1. **Zero Cloud LLM Keys & Zero Python in Runtime**: Desktop and Rust crates must never require external LLM API keys or a Python runtime; ONNX models run via C++ `ort` with graceful v3 RRF fallback when weights are absent.
+2. **Never Hold DB Mutex Across I/O or Neural Inference**: Release `KoraEngine`'s `Mutex<Connection>` before ONNX embedding/gate inference, L0 scanning, folder scanning, PDF parsing, or HTTP calls.
+3. **Instant Desktop Startup (`< 200 ms`)**: Bind local loopback first and initialize `KoraEngine` asynchronously; never block Tauri window creation.
+4. **KV-Cache Prefix Stability & Human-Centered Layout**: Organize strictly by `$KORA_HOME` + `space` tags (no `.git/.pkb/` silos); order pinned briefing items deterministically by `(kind_rank, id)` so upstream LLM KV prefix caches stay warm.
+5. **Windows C-Drive Protection & CJK+English First-Class**: Default `$KORA_HOME` to `D:\kora_data` when `D:\` exists and caches to `D:\hf_cache`; treat mixed Chinese–English technical text as first-class across tokenizers, graph, and UI.
+6. **Real-Artifact Release Gate**: Before shipping a desktop installer or CLI release, verify the real compiled release binary with `qa/run_qa.py --tiers L1,L2,L3,L4` and an L5 visual audit (`skills/kora-qa/SKILL.md`).
