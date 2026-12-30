@@ -31,6 +31,8 @@ pub(crate) use import::{
     collect_import_files, commit_prepared_import, hash_exists_in_space, hash_import_file,
     prepare_import_offline, space_for_import,
 };
+#[allow(unused_imports)]
+pub(crate) use import::{HashedImportFile, PreparedImport};
 
 /// Fields accepted when creating or replacing a note.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -727,7 +729,7 @@ pub fn reindex_document(
     commit_chunk_plan(conn, &record, &planned)
 }
 
-pub(super) fn write_new_document(
+fn write_new_document(
     conn: &Connection,
     paths: &KoraPaths,
     embedder: &dyn Embedder,
@@ -753,7 +755,7 @@ pub(super) fn write_new_document(
     Ok(record.clone())
 }
 
-pub(super) fn insert_document(conn: &Connection, record: &NoteRecord) -> KoraResult<()> {
+fn insert_document(conn: &Connection, record: &NoteRecord) -> KoraResult<()> {
     conn.execute(
         "INSERT INTO documents (
             id, title, space, kind, rel_path, content_hash, tags_json, source,
@@ -776,7 +778,7 @@ pub(super) fn insert_document(conn: &Connection, record: &NoteRecord) -> KoraRes
     Ok(())
 }
 
-pub(super) fn find_by_hash_and_space(
+fn find_by_hash_and_space(
     conn: &Connection,
     hash: &str,
     space: &str,
@@ -821,15 +823,15 @@ fn tags_json(tags: &[String]) -> String {
     serde_json::to_string(tags).unwrap_or_else(|_| "[]".to_string())
 }
 
-pub(super) struct PreparedNote {
-    pub(super) title: String,
-    pub(super) body: String,
-    pub(super) space: String,
-    pub(super) tags: Vec<String>,
-    pub(super) source: String,
+struct PreparedNote {
+    title: String,
+    body: String,
+    space: String,
+    tags: Vec<String>,
+    source: String,
 }
 
-pub(super) fn prepare_input(input: &NoteInput) -> KoraResult<PreparedNote> {
+fn prepare_input(input: &NoteInput) -> KoraResult<PreparedNote> {
     let title = input.title.trim();
     if title.is_empty() || title.contains(['\n', '\r', '\0']) {
         return Err(KoraError::invalid("title is empty or invalid"));
@@ -843,7 +845,7 @@ pub(super) fn prepare_input(input: &NoteInput) -> KoraResult<PreparedNote> {
     })
 }
 
-pub(super) fn clean_space(space: &str) -> KoraResult<String> {
+fn clean_space(space: &str) -> KoraResult<String> {
     let space = space.trim();
     let space = if space.is_empty() { "general" } else { space };
     let ok = space.len() <= 64
@@ -891,13 +893,13 @@ fn looks_like_http_url(value: &str) -> bool {
         || (lower.starts_with("https://") && value.len() > "https://".len())
 }
 
-pub(super) fn new_doc_id() -> String {
+fn new_doc_id() -> String {
     let hex = Uuid::new_v4().simple().to_string();
     let id8 = &hex[..8];
     format!("doc_{id8}")
 }
 
-pub(super) fn utc_now() -> String {
+fn utc_now() -> String {
     chrono::Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
@@ -931,15 +933,15 @@ fn best_title_match(needle: &str, matches: Vec<NoteRecord>) -> Option<NoteRecord
     })
 }
 
-pub(super) fn sha256_hex(bytes: &[u8]) -> String {
+fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
-pub(super) fn write_file(path: &Path, bytes: &[u8]) -> KoraResult<()> {
+fn write_file(path: &Path, bytes: &[u8]) -> KoraResult<()> {
     std::fs::write(path, bytes).map_err(|source| KoraError::io(path, source))
 }
 
-pub(super) fn default_title(path: &Path) -> String {
+fn default_title(path: &Path) -> String {
     path.file_stem()
         .and_then(|stem| stem.to_str())
         .map(str::trim)
@@ -948,7 +950,7 @@ pub(super) fn default_title(path: &Path) -> String {
         .to_string()
 }
 
-pub(super) fn safe_filename(input: &str) -> String {
+fn safe_filename(input: &str) -> String {
     let raw = Path::new(input)
         .file_name()
         .and_then(|name| name.to_str())
