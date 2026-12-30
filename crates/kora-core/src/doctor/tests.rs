@@ -5,7 +5,10 @@ use std::time::Duration;
 
 use tempfile::TempDir;
 
-use super::probes::{probe_local_service, probe_proxy_from, probe_vault_readonly, LocalServiceKind};
+use super::probes::{
+    is_trusted_kora_mcp_command, probe_local_service, probe_proxy_from, probe_vault_readonly,
+    run_command_bounded, LocalServiceKind,
+};
 use super::sanitize::{
     collect_home_prefixes, mask_home_paths, render_markdown, sanitize_report, strip_url_credentials,
 };
@@ -139,6 +142,73 @@ fn loopback_probe_distinguishes_healthy_conflict_not_running_and_remote() {
         Duration::from_millis(200),
     );
     assert_eq!(remote.status, "skipped_non_loopback");
+    assert!(!remote.url.contains("example.com"), "remote={remote:?}");
+
+    let chunked_body = "{\"kora_home\":\"~/k\",\"active_memory_count\":0}";
+    let chunked_resp = format!(
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Type: application/json\r\n\r\n{:x}\r\n{chunked_body}\r\n0\r\n\r\n",
+        chunked_body.len()
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind chunked");
+    let chunked_port = listener.local_addr().expect("addr").port();
+    let t_chunked = std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut buf = [0u8; 512];
+            let _ = stream.read(&mut buf);
+            let _ = stream.write_all(chunked_resp.as_bytes());
+            let _ = stream.flush();
+        }
+    });
+    let chunked = probe_local_service(
+        "kora-server",
+        &format!("http://127.0.0.1:{chunked_port}"),
+        LocalServiceKind::Kora,
+        Duration::from_millis(500),
+    );
+    t_chunked.join().expect("join chunked");
+    assert_eq!(chunked.status, "healthy", "{chunked:?}");
+}
+
+#[test]
+fn trusted_command_guard_and_bounded_subprocess_timeout() {
+    assert!(is_trusted_kora_mcp_command("kora-mcp"));
+    assert!(is_trusted_kora_mcp_command("kora-mcp.exe"));
+    assert!(is_trusted_kora_mcp_command(r"D:\APP\Kora\resources\kora-mcp.exe"));
+    assert!(is_trusted_kora_mcp_command("/usr/local/bin/kora-mcp"));
+    assert!(!is_trusted_kora_mcp_command("cmd.exe"));
+    assert!(!is_trusted_kora_mcp_command("powershell.exe"));
+    assert!(!is_trusted_kora_mcp_command("npx.cmd"));
+    assert!(!is_trusted_kora_mcp_command(""));
+
+    let mut slow = if cfg!(windows) {
+        let mut c = std::process::Command::new("powershell");
+        c.args(["-NoProfile", "-Command", "Start-Sleep -Seconds 5"]);
+        c
+    } else {
+        let mut c = std::process::Command::new("sleep");
+        c.arg("5");
+        c
+    };
+    let start = std::time::Instant::now();
+    assert!(run_command_bounded(&mut slow, Duration::from_millis(150)).is_none());
+    assert!(
+        start.elapsed() < Duration::from_secs(3),
+        "timeout cleanup took too long: {:?}",
+        start.elapsed()
+    );
+
+    let mut ok_cmd = if cfg!(windows) {
+        let mut c = std::process::Command::new("cmd");
+        c.args(["/C", "echo ok"]);
+        c
+    } else {
+        let mut c = std::process::Command::new("echo");
+        c.arg("ok");
+        c
+    };
+    let (code, stdout, _) = run_command_bounded(&mut ok_cmd, Duration::from_secs(2)).expect("echo");
+    assert_eq!(code, 0);
+    assert!(stdout.contains("ok"), "stdout={stdout}");
 }
 
 #[test]
@@ -188,6 +258,7 @@ fn missing_vault_stays_untouched_and_existing_vault_leaks_zero_content() {
 
     let report = run_doctor_with_options(&DoctorOptions {
         kora_home: Some(dir.path().to_path_buf()),
+        kora_host: "127.0.0.1".to_string(),
         kora_port: 0,
         asr_server_url: "https://example.invalid".to_string(),
         self_check: false,
@@ -206,13 +277,32 @@ fn missing_vault_stays_untouched_and_existing_vault_leaks_zero_content() {
         .iter()
         .any(|f| f.code == "empty_recall_inbox_only"));
 
-    let json = serde_json::to_string(&report).expect("serialize");
-    for payload in [json, report.markdown] {
+    let serialized = serde_json::to_string(&report).expect("serialize");
+    for payload in [serialized, report.markdown] {
         assert!(!payload.contains("ULTRA_PRIVATE_NOTE_BODY"));
         assert!(!payload.contains("PRIVATE_INBOX_MEMORY_SECRET_BODY"));
         assert!(!payload.contains("Private Note Title"));
         assert!(!payload.contains("sk-proj-1234567890"));
     }
+
+    // self_check=true must remain strictly read-only and never create a missing DB
+    let untouched = TempDir::new().expect("tempdir");
+    let _ = run_doctor_with_options(&DoctorOptions {
+        kora_home: Some(untouched.path().to_path_buf()),
+        kora_host: "127.0.0.1".to_string(),
+        kora_port: 0,
+        asr_server_url: "https://example.invalid".to_string(),
+        self_check: true,
+        probe_services: false,
+        probe_disk: false,
+        probe_timeout: Duration::from_millis(200),
+        self_check_timeout: Duration::from_millis(1500),
+    })
+    .expect("run doctor self_check");
+    assert!(
+        !untouched.path().join("index").join("kora.sqlite").exists(),
+        "doctor --self-check must never initialize a missing vault"
+    );
 }
 
 #[test]

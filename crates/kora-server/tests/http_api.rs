@@ -2066,4 +2066,8 @@ async fn doctor_endpoint_returns_sanitized_report_and_probes_services() {
     assert!(!serialized.contains("NEVER_LEAK_DOCTOR_BODY"));
     assert!(!serialized.contains("NEVER_LEAK_INBOX_MEMORY"));
     assert!(!serialized.contains("sk-secret1234567890"));
+
+    let (status, self_checked) = get_json(app, "/api/doctor?self_check=true").await;
+    assert_eq!(status, StatusCode::OK, "{self_checked}");
+    assert!(self_checked["findings"].is_array());
 }

@@ -4,6 +4,7 @@ use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
@@ -16,8 +17,9 @@ use super::{ClientSelfCheckResult, ProxyDiagnostics, ServiceProbe, VaultDiagnost
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-const MAX_HTTP_RESPONSE_BYTES: usize = 8 * 1024;
+const MAX_HTTP_RESPONSE_BYTES: usize = 64 * 1024;
 const MAX_CHILD_CAPTURE_BYTES: usize = 64 * 1024;
+const PIPE_DRAIN_GRACE: Duration = Duration::from_millis(150);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LocalServiceKind {
@@ -147,15 +149,16 @@ pub(crate) fn probe_local_service(
     if !is_loopback_host(&host) {
         return ServiceProbe {
             name: name.to_string(),
-            url: clean_url,
-            host,
+            url: "[non-loopback endpoint omitted]".to_string(),
+            host: "[redacted]".to_string(),
             port,
             status: "skipped_non_loopback".to_string(),
             http_status: None,
             detail: "Skipped non-loopback endpoint (doctor only probes localhost)".to_string(),
         };
     }
-    let Some(addr) = resolve_loopback_addr(&host, port) else {
+    let addrs = resolve_loopback_addrs(&host, port);
+    if addrs.is_empty() {
         return ServiceProbe {
             name: name.to_string(),
             url: clean_url,
@@ -165,20 +168,24 @@ pub(crate) fn probe_local_service(
             http_status: None,
             detail: "Could not resolve loopback address".to_string(),
         };
-    };
-    let mut stream = match TcpStream::connect_timeout(&addr, timeout) {
-        Ok(stream) => stream,
-        Err(_) => {
-            return ServiceProbe {
-                name: name.to_string(),
-                url: clean_url,
-                host,
-                port,
-                status: "not_running".to_string(),
-                http_status: None,
-                detail: "No process listening on this loopback port".to_string(),
-            };
+    }
+    let mut stream = None;
+    for addr in addrs {
+        if let Ok(connected) = TcpStream::connect_timeout(&addr, timeout) {
+            stream = Some(connected);
+            break;
         }
+    }
+    let Some(mut stream) = stream else {
+        return ServiceProbe {
+            name: name.to_string(),
+            url: clean_url,
+            host,
+            port,
+            status: "not_running".to_string(),
+            http_status: None,
+            detail: "No process listening on this loopback port".to_string(),
+        };
     };
     let _ = stream.set_read_timeout(Some(timeout));
     let _ = stream.set_write_timeout(Some(timeout));
@@ -212,7 +219,7 @@ pub(crate) fn probe_local_service(
             detail: "Port is occupied by a non-HTTP or unresponsive service".to_string(),
         };
     };
-    if status_code == 200 && matches_service_health(kind, body) {
+    if status_code == 200 && matches_service_health(kind, &body) {
         ServiceProbe {
             name: name.to_string(),
             url: clean_url,
@@ -274,21 +281,23 @@ fn is_loopback_host(host: &str) -> bool {
     host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
-fn resolve_loopback_addr(host: &str, port: u16) -> Option<SocketAddr> {
+fn resolve_loopback_addrs(host: &str, port: u16) -> Vec<SocketAddr> {
     if let Ok(ip) = host.parse::<IpAddr>() {
-        return Some(SocketAddr::new(ip, port));
+        return vec![SocketAddr::new(ip, port)];
     }
     if host.eq_ignore_ascii_case("localhost") {
-        return Some(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port));
+        return vec![
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port),
+            SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), port),
+        ];
     }
-    let _ = Ipv6Addr::LOCALHOST;
     (host, port)
         .to_socket_addrs()
-        .ok()?
-        .find(|addr| addr.ip().is_loopback())
+        .map(|iter| iter.filter(|addr| addr.ip().is_loopback()).collect())
+        .unwrap_or_default()
 }
 
-fn parse_http_response(raw: &str) -> Option<(u16, &str)> {
+fn parse_http_response(raw: &str) -> Option<(u16, String)> {
     let (head, body) = raw
         .split_once("\r\n\r\n")
         .or_else(|| raw.split_once("\n\n"))?;
@@ -299,7 +308,39 @@ fn parse_http_response(raw: &str) -> Option<(u16, &str)> {
         return None;
     }
     let code = parts.next()?.parse::<u16>().ok()?;
-    Some((code, body.trim()))
+    let is_chunked = head.lines().skip(1).any(|line| {
+        line.split_once(':').is_some_and(|(name, value)| {
+            name.trim().eq_ignore_ascii_case("transfer-encoding")
+                && value.to_ascii_lowercase().contains("chunked")
+        })
+    });
+    let decoded = if is_chunked {
+        decode_chunked_body(body).unwrap_or_else(|| body.trim().to_string())
+    } else {
+        body.trim().to_string()
+    };
+    Some((code, decoded))
+}
+
+fn decode_chunked_body(raw: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut rest = raw;
+    loop {
+        let rest_trimmed = rest.trim_start_matches(['\r', '\n']);
+        let (size_line, after_size) = rest_trimmed
+            .split_once("\r\n")
+            .or_else(|| rest_trimmed.split_once('\n'))?;
+        let size_hex = size_line.split(';').next()?.trim();
+        let size = usize::from_str_radix(size_hex, 16).ok()?;
+        if size == 0 {
+            return Some(out.trim().to_string());
+        }
+        if after_size.len() < size {
+            return None;
+        }
+        out.push_str(&after_size[..size]);
+        rest = &after_size[size..];
+    }
 }
 
 fn matches_service_health(kind: LocalServiceKind, body: &str) -> bool {
@@ -467,15 +508,66 @@ fn check_needs_reindex(conn: &Connection, expected_dim: usize, is_neural: bool) 
     }
 }
 
-/// Run `<command> --kora-home <home> --self-check` with strict timeout and cleanup.
+/// True only for direct `kora-mcp` / `kora-mcp.exe` binaries (never arbitrary wrappers).
 #[must_use]
-pub(crate) fn probe_command_self_check(
+pub(crate) fn is_trusted_kora_mcp_command(command: &str) -> bool {
+    let cleaned = command.trim().strip_prefix(r"\\?\").unwrap_or(command.trim());
+    if cleaned.is_empty() {
+        return false;
+    }
+    let file_name = cleaned
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    file_name == "kora-mcp" || file_name == "kora-mcp.exe"
+}
+
+/// Auto-removed scratch directory so `--self-check` never creates or mutates any user vault.
+struct ScratchDir(std::path::PathBuf);
+
+impl ScratchDir {
+    fn create() -> Option<Self> {
+        let dir = std::env::temp_dir().join(format!(
+            "kora-doctor-selfcheck-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).ok()?;
+        Some(Self(dir))
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Run `<command> --kora-home <scratch> --self-check` in an isolated temp dir with strict timeout.
+#[must_use]
+pub(crate) fn probe_command_self_check(command: &str, timeout: Duration) -> ClientSelfCheckResult {
+    let Some(scratch) = ScratchDir::create() else {
+        return ClientSelfCheckResult {
+            status: "skipped".to_string(),
+            stdout_clean_json: false,
+            detail: "Could not create isolated temp directory for --self-check".to_string(),
+        };
+    };
+    probe_command_self_check_in(command, scratch.path(), timeout)
+}
+
+pub(crate) fn probe_command_self_check_in(
     command: &str,
-    kora_home: &Path,
+    scratch_home: &Path,
     timeout: Duration,
 ) -> ClientSelfCheckResult {
     let mut cmd = Command::new(command);
-    cmd.arg("--kora-home").arg(kora_home).arg("--self-check");
+    cmd.arg("--kora-home").arg(scratch_home).arg("--self-check");
     apply_no_window(&mut cmd);
     let Some((code, stdout, stderr)) = run_command_bounded(&mut cmd, timeout) else {
         return ClientSelfCheckResult {
@@ -511,19 +603,24 @@ pub(crate) fn probe_command_self_check(
     }
 }
 
-fn run_command_bounded(cmd: &mut Command, timeout: Duration) -> Option<(i32, String, String)> {
+pub(crate) fn run_command_bounded(cmd: &mut Command, timeout: Duration) -> Option<(i32, String, String)> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child: Child = cmd.spawn().ok()?;
-    let stdout_handle = child
-        .stdout
-        .take()
-        .map(|mut r| std::thread::spawn(move || read_limited(&mut r, MAX_CHILD_CAPTURE_BYTES)));
-    let stderr_handle = child
-        .stderr
-        .take()
-        .map(|mut r| std::thread::spawn(move || read_limited(&mut r, MAX_CHILD_CAPTURE_BYTES)));
+    let pid = child.id();
+    let (stdout_tx, stdout_rx) = mpsc::sync_channel(1);
+    let (stderr_tx, stderr_rx) = mpsc::sync_channel(1);
+    if let Some(mut reader) = child.stdout.take() {
+        std::thread::spawn(move || {
+            let _ = stdout_tx.send(read_limited(&mut reader, MAX_CHILD_CAPTURE_BYTES));
+        });
+    }
+    if let Some(mut reader) = child.stderr.take() {
+        std::thread::spawn(move || {
+            let _ = stderr_tx.send(read_limited(&mut reader, MAX_CHILD_CAPTURE_BYTES));
+        });
+    }
 
     let deadline = Instant::now() + timeout;
     let status = loop {
@@ -531,32 +628,44 @@ fn run_command_bounded(cmd: &mut Command, timeout: Duration) -> Option<(i32, Str
             Ok(Some(status)) => break status,
             Ok(None) => {
                 if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    let _ = stdout_handle.map(std::thread::JoinHandle::join);
-                    let _ = stderr_handle.map(std::thread::JoinHandle::join);
+                    terminate_process_tree(&mut child, pid);
                     return None;
                 }
                 std::thread::sleep(Duration::from_millis(20));
             }
             Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                terminate_process_tree(&mut child, pid);
                 return None;
             }
         }
     };
-    let stdout_bytes = stdout_handle
-        .and_then(|h| h.join().ok())
-        .unwrap_or_default();
-    let stderr_bytes = stderr_handle
-        .and_then(|h| h.join().ok())
-        .unwrap_or_default();
+    let stdout_bytes = stdout_rx.recv_timeout(PIPE_DRAIN_GRACE).unwrap_or_default();
+    let stderr_bytes = stderr_rx.recv_timeout(PIPE_DRAIN_GRACE).unwrap_or_default();
     Some((
         status.code().unwrap_or(-1),
         String::from_utf8_lossy(&stdout_bytes).into_owned(),
         String::from_utf8_lossy(&stderr_bytes).into_owned(),
     ))
+}
+
+fn terminate_process_tree(child: &mut Child, pid: u32) {
+    #[cfg(windows)]
+    {
+        let mut kill_cmd = Command::new("taskkill");
+        kill_cmd.args(["/T", "/F", "/PID", &pid.to_string()]);
+        kill_cmd
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        apply_no_window(&mut kill_cmd);
+        let _ = kill_cmd.status();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 fn read_limited(reader: &mut impl Read, max_bytes: usize) -> Vec<u8> {

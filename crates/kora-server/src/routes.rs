@@ -95,6 +95,7 @@ async fn doctor(
     let query = query_params(query)?;
     let options = DoctorOptions {
         kora_home: Some(state.kora_home.clone()),
+        kora_host: state.config.host.clone(),
         kora_port: state.config.port,
         asr_server_url: crate::live_asr_url(&state),
         self_check: query.self_check.unwrap_or(false),

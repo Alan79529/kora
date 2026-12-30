@@ -19,8 +19,8 @@ use crate::paths::KoraPaths;
 use crate::KoraResult;
 
 use probes::{
-    probe_command_self_check, probe_free_disk_bytes, probe_local_service, probe_proxy_from,
-    probe_vault_readonly, LocalServiceKind,
+    is_trusted_kora_mcp_command, probe_command_self_check, probe_free_disk_bytes,
+    probe_local_service, probe_proxy_from, probe_vault_readonly, LocalServiceKind,
 };
 
 const LOW_DISK_THRESHOLD_BYTES: u64 = 1024 * 1024 * 1024;
@@ -174,6 +174,7 @@ pub struct DoctorReport {
 #[derive(Debug, Clone)]
 pub struct DoctorOptions {
     pub kora_home: Option<PathBuf>,
+    pub kora_host: String,
     pub kora_port: u16,
     pub asr_server_url: String,
     pub self_check: bool,
@@ -185,6 +186,11 @@ pub struct DoctorOptions {
 
 impl Default for DoctorOptions {
     fn default() -> Self {
+        let kora_host = std::env::var("KORA_HOST")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| "127.0.0.1".to_string());
         let kora_port = std::env::var("KORA_PORT")
             .ok()
             .and_then(|v| v.trim().parse::<u16>().ok())
@@ -196,6 +202,7 @@ impl Default for DoctorOptions {
             .unwrap_or_else(|| DEFAULT_ASR_URL.to_string());
         Self {
             kora_home: None,
+            kora_host,
             kora_port,
             asr_server_url,
             self_check: false,
@@ -242,7 +249,12 @@ pub fn run_doctor_with_options(options: &DoctorOptions) -> KoraResult<DoctorRepo
 
     let proxy = probe_proxy_from(|key| std::env::var(key).ok());
     let services = if options.probe_services {
-        let kora_url = format!("http://127.0.0.1:{}", options.kora_port);
+        let host = if options.kora_host.contains(':') && !options.kora_host.starts_with('[') {
+            format!("[{}]", options.kora_host)
+        } else {
+            options.kora_host.clone()
+        };
+        let kora_url = format!("http://{host}:{}", options.kora_port);
         vec![
             probe_local_service(
                 "kora-server",
@@ -328,7 +340,7 @@ fn build_client_entries(
     resolved_home: &Path,
     options: &DoctorOptions,
 ) -> Vec<ClientDoctorEntry> {
-    let mut cache: HashMap<(String, String), ClientSelfCheckResult> = HashMap::new();
+    let mut cache: HashMap<String, ClientSelfCheckResult> = HashMap::new();
     raw_clients
         .iter()
         .map(|diag| {
@@ -338,25 +350,18 @@ fn build_client_entries(
                 .is_some_and(|cfg| !homes_match(cfg, resolved_home));
             let self_check = if options.self_check && diag.command_runnable {
                 diag.info.command_in_use.as_deref().map(|cmd| {
-                    let target_home = diag
-                        .configured_kora_home
-                        .as_deref()
-                        .map_or_else(|| resolved_home.to_path_buf(), PathBuf::from);
-                    if !target_home.is_dir() {
+                    if !is_trusted_kora_mcp_command(cmd) {
                         return ClientSelfCheckResult {
                             status: "skipped".to_string(),
                             stdout_clean_json: false,
-                            detail: "Target KORA_HOME directory does not exist".to_string(),
+                            detail: "Skipped non-kora-mcp command for safety".to_string(),
                         };
                     }
-                    let key = (
-                        normalize_path_key(cmd),
-                        normalize_path_key(&target_home.display().to_string()),
-                    );
+                    let key = normalize_path_key(cmd);
                     cache
                         .entry(key)
                         .or_insert_with(|| {
-                            probe_command_self_check(cmd, &target_home, options.self_check_timeout)
+                            probe_command_self_check(cmd, options.self_check_timeout)
                         })
                         .clone()
                 })
