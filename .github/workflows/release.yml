@@ -45,6 +45,42 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Validate release version parity (fail fast)
+        id: meta
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $script = @'
+          import json, os, sys, tomllib
+          from pathlib import Path
+          root = Path(os.environ["GITHUB_WORKSPACE"])
+          cargo_ws = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
+          v_cargo = cargo_ws["workspace"]["package"]["version"]
+          tauri_cargo = tomllib.loads((root / "apps/kora-desktop/src-tauri/Cargo.toml").read_text(encoding="utf-8"))
+          v_tauri_cargo = tauri_cargo["package"]["version"]
+          v_tauri_conf = json.loads((root / "apps/kora-desktop/src-tauri/tauri.conf.json").read_text(encoding="utf-8"))["version"]
+          v_pkg = json.loads((root / "apps/kora-desktop/package.json").read_text(encoding="utf-8"))["version"]
+          versions = {
+              "Cargo.toml": v_cargo,
+              "src-tauri/Cargo.toml": v_tauri_cargo,
+              "src-tauri/tauri.conf.json": v_tauri_conf,
+              "apps/kora-desktop/package.json": v_pkg,
+          }
+          if len(set(versions.values())) != 1:
+              sys.exit(f"Version mismatch across manifests: {versions}")
+          if os.environ.get("GITHUB_REF_TYPE") == "tag":
+              ref_name = os.environ.get("GITHUB_REF_NAME", "")
+              if ref_name != f"v{v_cargo}":
+                  sys.exit(f"Tag mismatch: tag={ref_name} expected=v{v_cargo}")
+          print(f"Manifest version parity OK: {v_cargo}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"version={v_cargo}\n")
+          '@
+          python -c $script
+          if ($LASTEXITCODE -ne 0) {
+            throw "Release version parity check failed (exit=$LASTEXITCODE)"
+          }
+
       - name: Build kora-mcp.exe and kora-server.exe
         run: cargo build --release -p kora-mcp -p kora-server
 
@@ -121,6 +157,8 @@ jobs:
 
       - name: Smoke test release artifacts (PE headers, install.ps1, MCP L3, Rust ort)
         shell: pwsh
+        env:
+          EXPECTED_VERSION: ${{ steps.meta.outputs.version }}
         run: |
           Set-StrictMode -Version Latest
           $ErrorActionPreference = "Stop"
@@ -169,9 +207,17 @@ jobs:
             Write-Host ("PE OK (0x{0:X4}): {1} ({2} bytes)" -f $machine, $Path, $item.Length)
           }
 
+          $expectedVersion = $env:EXPECTED_VERSION
+          if ([string]::IsNullOrWhiteSpace($expectedVersion)) {
+            throw "Missing EXPECTED_VERSION (steps.meta.outputs.version)"
+          }
+
           $dist = Join-Path $env:GITHUB_WORKSPACE "dist-release"
-          $setupExe = Get-ChildItem -LiteralPath $dist -Filter "Kora_*_x64-setup.exe" | Select-Object -First 1
-          if ($null -eq $setupExe) { throw "Kora_*_x64-setup.exe missing in $dist" }
+          $expectedSetup = Join-Path $dist "Kora_${expectedVersion}_x64-setup.exe"
+          if (-not (Test-Path -LiteralPath $expectedSetup -PathType Leaf)) {
+            throw "Expected installer missing in ${dist}: Kora_${expectedVersion}_x64-setup.exe"
+          }
+          $setupExe = Get-Item -LiteralPath $expectedSetup
           # NSIS (makensis) uses an x86 PE32 (0x014C) bootstrapper stub to unpack x64 payloads.
           Assert-PeBinary -Path $setupExe.FullName -MinBytes (5 * 1024 * 1024) -AllowedMachines @(0x014C, 0x8664)
 
@@ -219,6 +265,9 @@ jobs:
             if ($selfCheck.ok -ne $true) {
               throw "Installed kora-mcp.exe --self-check did not report ok=true: $selfCheckRaw"
             }
+            if ($selfCheck.version -ne $expectedVersion) {
+              throw "Installed kora-mcp.exe version mismatch: got=$($selfCheck.version) expected=$expectedVersion"
+            }
             Write-Host "Self-check OK: $selfCheckRaw"
 
             $env:HTTP_PROXY = ""
@@ -257,8 +306,8 @@ jobs:
       - name: Upload GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('v4.1.0-build-{0}', github.run_id) }}
-          name: ${{ github.ref_type == 'tag' && github.ref_name || format('Kora 4.1.0 (draft build {0})', github.run_id) }}
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}-build-{1}', steps.meta.outputs.version, github.run_id) }}
+          name: ${{ github.ref_type == 'tag' && github.ref_name || format('Kora {0} (draft build {1})', steps.meta.outputs.version, github.run_id) }}
           draft: ${{ github.ref_type != 'tag' }}
           generate_release_notes: true
           fail_on_unmatched_files: true

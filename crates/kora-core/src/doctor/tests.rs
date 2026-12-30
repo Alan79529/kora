@@ -377,7 +377,7 @@ fn build_findings_and_sanitize_cover_empty_recall_and_all_secret_fields() {
     let env = EnvironmentDiagnostics {
         os: "windows".to_string(),
         arch: "x86_64".to_string(),
-        kora_version: "4.1.0".to_string(),
+        kora_version: "4.2.0".to_string(),
         kora_home: r"C:\Users\SecretUser\My Kora".to_string(),
         on_windows_c_drive: true,
         path_has_spaces: true,
