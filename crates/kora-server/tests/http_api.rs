@@ -2003,3 +2003,67 @@ async fn v4_ingest_relations_and_whisper_pairs_routes() {
         "{pair}"
     );
 }
+
+#[tokio::test]
+async fn doctor_endpoint_returns_sanitized_report_and_probes_services() {
+    let mock = spawn_mock_asr().await;
+    let harness = harness(&mock.base);
+    let app = &harness.app;
+
+    let (status, _) = send_json(
+        app,
+        "POST",
+        "/v1/notes",
+        json!({
+            "title": "Doctor Secret Note",
+            "body": "NEVER_LEAK_DOCTOR_BODY sk-secret1234567890abcdefgh",
+            "space": "personal"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (status, _) = send_json(
+        app,
+        "POST",
+        "/v1/memories/propose",
+        json!({
+            "text": "NEVER_LEAK_INBOX_MEMORY",
+            "space": "personal",
+            "source_agent": "cursor"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (status, report) = get_json(app, "/api/doctor?self_check=false").await;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    assert!(matches!(
+        report["overall_status"].as_str(),
+        Some("ok" | "warning" | "error")
+    ));
+    let findings = report["findings"].as_array().expect("findings array");
+    assert!(
+        findings
+            .iter()
+            .any(|f| f["code"].as_str() == Some("empty_recall_inbox_only")),
+        "expected empty_recall_inbox_only in {findings:?}"
+    );
+    let services = report["services"].as_array().expect("services array");
+    let asr = services
+        .iter()
+        .find(|s| s["name"].as_str() == Some("whisperflow-asr"))
+        .expect("asr service probe");
+    assert_eq!(asr["status"], "healthy", "{asr}");
+    let markdown = report["markdown"].as_str().expect("markdown string");
+    assert!(markdown.contains("# Kora Doctor Report"));
+    assert_eq!(report["vault"]["note_count"], 1);
+    assert_eq!(report["vault"]["active_memory_count"], 0);
+    assert_eq!(report["vault"]["inbox_count"], 1);
+    assert_eq!(report["clients"].as_array().map(Vec::len), Some(10));
+
+    let serialized = report.to_string();
+    assert!(!serialized.contains("NEVER_LEAK_DOCTOR_BODY"));
+    assert!(!serialized.contains("NEVER_LEAK_INBOX_MEMORY"));
+    assert!(!serialized.contains("sk-secret1234567890"));
+}

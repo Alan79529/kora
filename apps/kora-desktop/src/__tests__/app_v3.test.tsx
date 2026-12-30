@@ -424,6 +424,19 @@ describe("Kora v3 Desktop Experience", () => {
       })),
       getAsrConfig: vi.fn(async () => ({ asr_server_url: "http://127.0.0.1:18000", asr_ws_url: "" })),
       exportWhisperPairs: vi.fn(async () => ({ count: 0, pairs: [] })),
+      getDoctor: vi.fn(async () => ({
+        overall_status: "warning" as const,
+        findings: [
+          {
+            severity: "warning" as const,
+            code: "empty_recall_inbox_only",
+            title: "Active memories empty",
+            detail: "2 proposals waiting in inbox",
+            hint: "Approve memories in Inbox",
+          },
+        ],
+        markdown: "# Kora Doctor Report\n- Home: ~/kora_data\n",
+      })),
     } as unknown as KoraClient;
 
     render(
@@ -493,5 +506,15 @@ describe("Kora v3 Desktop Experience", () => {
     expect(text).not.toContain("raw_events");
     expect(text).not.toContain("ingest_cursors");
     expect(text).not.toContain("MatMulNBits");
+
+    // Copy sanitized diagnostics report
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    fireEvent.click(screen.getByTestId("copy-diagnostics-btn"));
+    expect(await screen.findByText(/已复制脱敏诊断报告（发现 1 项提醒/)).toBeInTheDocument();
+    expect(writeText).toHaveBeenCalledWith("# Kora Doctor Report\n- Home: ~/kora_data\n");
   });
 });
