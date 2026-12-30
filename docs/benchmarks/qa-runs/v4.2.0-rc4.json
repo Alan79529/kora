@@ -117,7 +117,7 @@
       "status": "PASS",
       "duration_ms": 4041.57,
       "metrics": {
-        "onnx_path": "<KORA_HOME>\\\\models\\\\gate\\\\model.onnx",
+        "onnx_path": "<KORA_HOME>\\models\\gate\\model.onnx",
         "self_check_ok": true,
         "gate_model": "Qwen/Qwen3-0.6B",
         "rust_session_ms": 3691.07,
@@ -128,7 +128,7 @@
         "rust_unsafe_blocked": true,
         "python_ran": false,
         "python_skip_reason": "uv run python exited 1",
-        "python_stderr": "Traceback (most recent call last):\n  File \"<stdin>\", line 6, in <module>\n  File \"D:\\workspace\\oss\\kora\\ml\\src\\kora_gate\\backends\\onnx_single_step.py\", line 225, in __init__\n    session = self._load_session(self.model_dir / \"model.onnx\")\n  File \"D:\\workspace\\oss\\kora\\ml\\src\\kora_gate\\backends\\onnx_single_step.py\", line 239, in _load_session\n    import onnxruntime as ort\nModuleNotFoundError: No module named 'onnxruntime'\n"
+        "python_stderr": "Traceback (most recent call last):\n  File \"<stdin>\", line 6, in <module>\n  File \"<REPO_ROOT>\\ml\\src\\kora_gate\\backends\\onnx_single_step.py\", line 225, in __init__\n    session = self._load_session(self.model_dir / \"model.onnx\")\n  File \"<REPO_ROOT>\\ml\\src\\kora_gate\\backends\\onnx_single_step.py\", line 239, in _load_session\n    import onnxruntime as ort\nModuleNotFoundError: No module named 'onnxruntime'\n"
       },
       "message": "Rust gate abstained and blocked unsafe remember",
       "details": [
@@ -339,21 +339,21 @@
   ],
   "l5_visual_audit": {
     "screenshots_dir": "qa/artifacts/v4.2.0-rc4/screenshots",
-    "scores": {
-      "visual_calm_whitespace": 5.0,
-      "typography_hierarchy": 5.0,
-      "light_dark_contrast": 5.0,
-      "alignment_grid_precision": 5.0,
-      "zero_clip_overlap_crush": 5.0,
-      "zero_raw_code_syntax": 5.0,
-      "localization_polish": 4.5,
-      "iconography_consistency": 4.5,
-      "modal_elevation_focus": 5.0,
-      "commercial_trustworthiness": 4.5
-    },
     "average_score": 4.8,
     "p0_defects": 0,
     "p1_defects": 0,
+    "scores": {
+      "visual_calm_whitespace": 5.0,
+      "typography_hierarchy": 5.0,
+      "surface_contrast": 5.0,
+      "alignment_grid_precision": 5.0,
+      "zero_clipped_crushed_controls": 5.0,
+      "zero_code_markdown_leak": 5.0,
+      "localization_polish": 4.5,
+      "iconography_consistency": 4.5,
+      "modal_elevation_blur": 5.0,
+      "product_trustworthiness": 4.5
+    },
     "verdict": "PASS"
   }
 }
