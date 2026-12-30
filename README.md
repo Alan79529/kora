@@ -75,7 +75,7 @@ Every AI coding assistant is building its own walled-garden memory. Switch tools
 ## Architecture
 
 <p align="center">
-  <img src="docs/assets/kora-v4-architecture.png" alt="Kora v4.1 Architecture — 10-Client MCP Hub, 6-Source L0 Dreaming, Four-Layer Local-SLM Context Engine, Kora-Gate 0.6B ONNX & Shared Local Voice" width="100%" />
+  <img src="docs/assets/kora-v4-architecture.png" alt="Kora v4.2 Architecture — 10-Client MCP Hub, 6-Source L0 Dreaming, Four-Layer Local-SLM Context Engine, Kora-Gate 0.6B ONNX & Shared Local Voice" width="100%" />
 </p>
 
 Kora treats external AI agents as an **interchangeable reasoning brain**, while owning four durable local layers inside `$KORA_HOME` (`#![forbid(unsafe_code)]` Rust + SQLite WAL Schema v4 + C++ ONNX Runtime):
@@ -161,7 +161,7 @@ python qa/run_qa.py --tiers L1,L2,L3,L4 --compare docs/benchmarks/qa-runs/v4.1.0
 
 ## How Kora Compares
 
-| Capability | **Kora v4.1** | Editor Built-in Memory | Obsidian / Local MD | Cloud AI Memory |
+| Capability | **Kora v4.2** | Editor Built-in Memory | Obsidian / Local MD | Cloud AI Memory |
 | :--- | :---: | :---: | :---: | :---: |
 | Portable across 10 overseas &amp; domestic MCP agents | **Yes** | Siloed to 1 vendor | Manual plugins | API / SaaS |
 | 6-source passive L0 capture &amp; offline Dreaming | **Yes** | Partial / opaque | No | Cloud only |

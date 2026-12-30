@@ -75,7 +75,7 @@
 ## 系统架构
 
 <p align="center">
-  <img src="docs/assets/kora-v4-architecture.png" alt="Kora v4.1 系统架构图 — 10 客户端 MCP 中枢、6 源 L0 做梦、四层本地 SLM 上下文引擎、Kora-Gate 0.6B ONNX 与共享本地语音" width="100%" />
+  <img src="docs/assets/kora-v4-architecture.png" alt="Kora v4.2 系统架构图 — 10 客户端 MCP 中枢、6 源 L0 做梦、四层本地 SLM 上下文引擎、Kora-Gate 0.6B ONNX 与共享本地语音" width="100%" />
 </p>
 
 Kora 把外部 AI 助手视为**可随时替换的推理大脑**，而在本机 `$KORA_HOME` 中用 `#![forbid(unsafe_code)]` Rust + SQLite WAL Schema v4 + C++ ONNX Runtime 牢牢守住四层个人上下文资产：
@@ -161,7 +161,7 @@ python qa/run_qa.py --tiers L1,L2,L3,L4 --compare docs/benchmarks/qa-runs/v4.1.0
 
 ## 横向对比
 
-| 核心能力 | **Kora v4.1** | 编辑器自带记忆 | Obsidian / 本地 MD | 云端记忆服务 |
+| 核心能力 | **Kora v4.2** | 编辑器自带记忆 | Obsidian / 本地 MD | 云端记忆服务 |
 | :--- | :---: | :---: | :---: | :---: |
 | 跨 10 款海外与国内 MCP AI 助手共享 | **原生支持** | 锁死单一厂商 | 需折腾插件 | 依赖云端 API |
 | 6 源 L0 被动会话采集 + 离线做梦提炼 | **原生支持** | 黑盒 / 部分支持 | 无 | 仅云端 |
