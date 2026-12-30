@@ -23,7 +23,9 @@
 
 ---
 
-## Why Kora v4.1?
+## Why Kora v4.2?
+
+> **New in `v4.2.0`**: Local-first sanitized diagnostics (`kora-mcp doctor`, `GET /api/doctor`, and one-click copy in **Settings → Diagnostics**), shared 10-client MCP registry with 4-dialect replay fixtures, 6-source L0 replay fixtures + WhisperFlow `metadata_json` secret-redaction fix, modular `vault/` · `graph/` · `engine/` core split, and CI/Release gates (`kora-qa-l4`, weight-free `L2`, Windows PE/install/MCP/`ort` real-artifact smoke).
 
 Every AI coding assistant is building its own walled-garden memory. Switch tools — from Cursor to Codex, Claude Code, WorkBuddy, OpenCode, or Antigravity — and your hard-won architectural rules, reading notes, and domain preferences vanish behind a vendor silo.
 
@@ -176,7 +178,7 @@ python qa/run_qa.py --tiers L1,L2,L3,L4 --compare docs/benchmarks/qa-runs/v4.1.0
 
 Everything you need is **already bundled inside the desktop installer** (`kora-desktop.exe` with embedded local server, `kora-mcp.exe`, and C++ ONNX Runtime DLLs):
 
-1. **Install**: Download and run `Kora_4.1.0_x64-setup.exe` from [GitHub Releases](https://github.com/Alan79529/kora/releases/latest).
+1. **Install**: Download and run `Kora_4.2.0_x64-setup.exe` from [GitHub Releases](https://github.com/Alan79529/kora/releases/latest).
 2. **Import &amp; Capture**: Open **Kora** → drag in Markdown/Obsidian folders or PDFs, clip web pages, or click **Sync Sessions** in Memory to scan all 6 local AI/voice log sources with automatic secret redaction.
 3. **One-Click Connect**: Open **Guide** or **Settings → AI Assistants** and click **Connect** next to any detected assistant (Cursor, Claude Code, Codex, WorkBuddy, OpenCode, Antigravity, etc.). Kora writes its exact config format **and** installs/syncs `SKILL.md` automatically. Reload once — done.
 4. *(Optional · Recommended)* **Enable Local `Kora-Gate` 0.6B**: Download `kora_gate_v1_onnx_fp16` (`1.19 GB`, lossless) from [Hugging Face (`xiaoli1234/kora-gate`)](https://huggingface.co/xiaoli1234/kora-gate) into `$KORA_HOME/models/gate/`. Kora detects it automatically and falls back gracefully to v3 RRF when absent.
@@ -292,8 +294,9 @@ python qa/run_qa.py --tiers L1,L2,L3,L4 --compare docs/benchmarks/qa-runs/v4.1.0
 
 Verify the MCP binary:
 ```powershell
-kora-mcp --version      # kora-mcp 4.1.0
-kora-mcp --self-check   # { "ok": true, "version": "4.1.0", "gate_model": "...", ... }
+kora-mcp --version      # kora-mcp 4.2.0
+kora-mcp --self-check   # { "ok": true, "version": "4.2.0", "gate_model": "...", ... }
+kora-mcp doctor --json  # sanitized local diagnostics report (no secrets or home paths)
 ```
 
 ### Default Storage Paths

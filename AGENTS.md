@@ -1,4 +1,4 @@
-# AGENTS.md — Kora (`v4.1.0`)
+# AGENTS.md — Kora (`v4.2.0`)
 
 Local-First Personal Context OS & Cross-Agent MCP Memory Hub (`#![forbid(unsafe_code)]` Rust + SQLite WAL v4 + C++ ONNX Runtime + Tauri 2 / React 19).
 

@@ -10,7 +10,7 @@ Kora follows **Verification > Prose**: every rule that can be checked mechanical
 | :--- | :--- | :--- |
 | Memory Safety | Zero `unsafe` Rust code in core/MCP/server | `#![forbid(unsafe_code)]` + `cargo clippy --all-targets -- -D warnings` |
 | SQLite WAL & Multi-Agent Concurrency | WAL mode, `busy_timeout=5000`, `0` `SQLITE_BUSY` across 4 agents | `L1.wal_multi_agent` (`qa/suites/l1_core_perf.py`) |
-| Non-Blocking Bulk Import & Lock Granularity | 1 MB import `< 3 s`, `/health` p99 `< 100 ms` during live ingest | `L1.import_throughput`, `L1.concurrent_health`, `engine::tests::status_stays_responsive_while_ingest_embeds` |
+| Non-Blocking Bulk Import & Lock Granularity | 1 MB import `< 3 s`, `/health` p99 `< 100 ms` during live ingest | `L1.import_throughput`, `L1.concurrent_health`, `engine::notes::tests::status_stays_responsive_while_ingest_embeds` |
 | Inbox & Superseded Zero-Leakage | Drafts/superseded never enter briefing or default recall | `crates/kora-core/tests/m1_core.rs` (`unified_find_and_compile_context_hide_inbox_and_superseded`) |
 | 6-Source L0 Redaction & Idempotency | Zero raw secrets in `raw_events`; re-scan inserts `0` duplicates | `L1.l0_redaction_and_dedup` + `crates/kora-core/tests/v4_m1_ingest.rs` |
 | Dreaming Noise Filter & Quality Guard | Skips boilerplate/logs; rejects raw code/low-quality proposals | `L1.dream_noise_and_quality` |

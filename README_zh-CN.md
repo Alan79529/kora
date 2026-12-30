@@ -23,7 +23,9 @@
 
 ---
 
-## 为什么做 Kora v4.1？
+## 为什么做 Kora v4.2？
+
+> **`v4.2.0` 更新亮点**：新增本地只读脱敏诊断（`kora-mcp doctor`、`GET /api/doctor` 及桌面端 **设置 → 诊断报告** 一键复制）、抽离 10 客户端共享 MCP 注册表并补齐 4 方言配置 Replay Fixtures、沉淀 6 源 L0 Replay Fixtures 并修复 WhisperFlow `metadata_json` 脱敏遗漏、完成 `vault/` · `graph/` · `engine/` 模块拆分，并上线 `kora-qa-l4`、无权重 `L2` 与 Windows Release 真实产物冒烟门禁。
 
 如今每个 AI 编程助手都在筑自己的封闭记忆墙。你从 Cursor 切到 Codex、Claude Code、WorkBuddy、OpenCode 或 Antigravity，平时总结的架构原则、读过的论文笔记和协作习惯就要从头再教一遍。
 
@@ -174,9 +176,9 @@ python qa/run_qa.py --tiers L1,L2,L3,L4 --compare docs/benchmarks/qa-runs/v4.1.0
 
 ## 30 秒零门槛上手（无需编译）
 
-Windows 安装包（`Kora_4.1.0_x64-setup.exe`）**已完整内嵌**桌面主程序（内置本地服务端）、`kora-mcp.exe` 与 C++ ONNX Runtime 运行库，开箱即用：
+Windows 安装包（`Kora_4.2.0_x64-setup.exe`）**已完整内嵌**桌面主程序（内置本地服务端）、`kora-mcp.exe` 与 C++ ONNX Runtime 运行库，开箱即用：
 
-1. **下载安装**：前往 [GitHub Releases](https://github.com/Alan79529/kora/releases/latest) 下载并运行 `Kora_4.1.0_x64-setup.exe`。
+1. **下载安装**：前往 [GitHub Releases](https://github.com/Alan79529/kora/releases/latest) 下载并运行 `Kora_4.2.0_x64-setup.exe`。
 2. **导入与采集**：打开 **Kora**，拖入 Markdown / Obsidian 文件夹或 PDF，也可以在「记忆」页点击 **同步会话** 自动归档并脱敏本机 6 大 AI / 语音日志源。
 3. **一键连接 AI 助手**：点击左下角 **使用引导** 或进入 **设置 → AI 助手连接**，点击助手旁的 **连接**（支持 Cursor、Claude Code、Codex、WorkBuddy、OpenCode、Antigravity 等）。Kora 会按对应格式无损写入配置并自动同步最新版 `SKILL.md`；重载一次助手即可开始协作。
 4. *（可选 · 推荐）***启用本地 `Kora-Gate` 0.6B 守门模型**：从 [Hugging Face (`xiaoli1234/kora-gate`)](https://huggingface.co/xiaoli1234/kora-gate) 下载无损 `kora_gate_v1_onnx_fp16`（`1.19 GB`）放入 `$KORA_HOME\models\gate\` 即可自动生效；未放置时自动平滑降级到 v3 RRF 检索。
@@ -292,8 +294,9 @@ python qa/run_qa.py --tiers L1,L2,L3,L4 --compare docs/benchmarks/qa-runs/v4.1.0
 
 校验 MCP 二进制自检：
 ```powershell
-kora-mcp --version      # kora-mcp 4.1.0
-kora-mcp --self-check   # { "ok": true, "version": "4.1.0", "gate_model": "...", ... }
+kora-mcp --version      # kora-mcp 4.2.0
+kora-mcp --self-check   # { "ok": true, "version": "4.2.0", "gate_model": "...", ... }
+kora-mcp doctor --json  # 脱敏本地诊断报告（不含个人路径与密钥）
 ```
 
 ### 默认存储路径
