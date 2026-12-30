@@ -1,6 +1,7 @@
 //! Kora v2 core: offline vault, hybrid search, evolving memory, and the knowledge graph.
 #![forbid(unsafe_code)]
 
+pub mod clients;
 pub mod db;
 pub mod dream;
 pub mod embedder;
@@ -17,6 +18,19 @@ pub mod search;
 pub mod tokenizer;
 pub mod vault;
 
+pub use clients::{
+    command_has_space_warning, command_is_runnable, connect_client, connect_client_at,
+    connect_client_at_format, connect_client_with_command, disconnect_client, disconnect_client_at,
+    disconnect_client_at_format, disconnect_client_with_command, find_client_spec,
+    inspect_all_diagnostics, inspect_all_diagnostics_with_command, inspect_client,
+    inspect_client_at, inspect_client_diagnostic, inspect_client_diagnostic_at, install_skill_at,
+    is_kora_mcp_on_path, list_clients, list_clients_with_command, normalize_skill_text,
+    read_kora_command, read_kora_entry, resolve_best_mcp_command, resolve_best_mcp_command_with,
+    skill_status_for_paths, strip_extended_prefix, sync_all_connected_skills,
+    sync_all_connected_skills_with_command, AgentClientInfo, AgentConnectResult, ClientDiagnostic,
+    ClientSpec, ConfigFormat, ConfigKind, ConfiguredKoraEntry, SkillSyncReport, CLIENTS,
+    KORA_SKILL_MD,
+};
 pub use db::{configure_connection, init_schema, open_db};
 pub use dream::{
     blocked_text_preview, dream_pull, export_whisper_correction_pairs, mark_events_processed,

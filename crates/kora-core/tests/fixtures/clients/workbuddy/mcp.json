@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "trustedWorkspaces": [
+    "C:\\Users\\alice\\workspace\\kora",
+    "/home/dev/kora"
+  ],
+  "mcpServers": {
+    "local-notes": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "@example/notes-mcp"],
+      "env": {
+        "NOTES_DIR": "/home/dev/notes"
+      }
+    },
+    "team-wiki": {
+      "type": "sse",
+      "url": "https://wiki.example.org/mcp/sse"
+    }
+  }
+}

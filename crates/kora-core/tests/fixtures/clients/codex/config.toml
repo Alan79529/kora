@@ -1,0 +1,36 @@
+# User-managed Codex configuration (comments must survive Kora roundtrip)
+model = "gpt-5"
+model_reasoning_effort = "high" # inline comment on top-level key
+approval_policy = "on-request"
+
+[features]
+web_search = true
+unified_exec = true
+
+[windows]
+wsl = false # keep native Windows shell
+
+[shell_environment_policy]
+inherit = "core"
+exclude = ["AWS_*", "AZURE_*"]
+
+[plugins."github@openai-curated"]
+enabled = true
+
+[projects."/home/dev/kora"]
+trust_level = "trusted"
+
+[projects."C:/Users/alice/workspace/kora"]
+trust_level = "trusted"
+
+# Existing third-party MCP servers
+[mcp_servers.context7]
+command = "npx"
+args = ["-y", "@upstash/context7-mcp"] # keep args comment
+
+[mcp_servers.linear]
+command = "npx"
+args = ["-y", "linear-mcp"]
+
+[mcp_servers.linear.env]
+LINEAR_API_KEY = "your_linear_key_here"

@@ -1,0 +1,67 @@
+{
+  "numStartups": 148,
+  "installMethod": "native",
+  "autoUpdates": true,
+  "theme": "dark",
+  "oauthAccount": {
+    "accountUuid": "11111111-2222-3333-4444-555555555555",
+    "emailAddress": "alice@example.com",
+    "organizationRole": "member"
+  },
+  "tipsHistory": {
+    "memory-tip": 12,
+    "status-line": 4
+  },
+  "cachedStatsigGates": {
+    "tengu_compact_mode": true,
+    "tengu_prompt_cache": true
+  },
+  "projects": {
+    "/home/dev/kora": {
+      "allowedTools": [
+        "Bash(cargo test:*)",
+        "Read",
+        "Edit"
+      ],
+      "mcpContextUris": [],
+      "mcpServers": {
+        "local-docs": {
+          "command": "npx",
+          "args": ["-y", "@example/docs-mcp", "/home/dev/kora/docs"]
+        }
+      },
+      "enabledMcpjsonServers": ["local-docs"],
+      "disabledMcpjsonServers": [],
+      "hasTrustDialogAccepted": true,
+      "projectOnboardingSeenCount": 3,
+      "hasClaudeMdExternalIncludesApproved": false,
+      "lastCost": 0.42,
+      "lastTotalInputTokens": 18240,
+      "history": [
+        {
+          "display": "Run cargo clippy on kora-core",
+          "pastedContents": {}
+        }
+      ]
+    },
+    "C:\\Users\\alice\\workspace\\notes-app": {
+      "allowedTools": ["Read"],
+      "mcpServers": {},
+      "hasTrustDialogAccepted": true,
+      "lastSessionId": "22222222-3333-4444-5555-666666666666"
+    }
+  },
+  "mcpServers": {
+    "filesystem": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/home/dev/kora"]
+    },
+    "github": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-github"],
+      "env": {
+        "GITHUB_PERSONAL_ACCESS_TOKEN": "<paste-token>"
+      }
+    }
+  }
+}
