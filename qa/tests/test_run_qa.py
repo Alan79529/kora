@@ -249,13 +249,19 @@ class RunQaContractTests(unittest.TestCase):
                 self.assertEqual(res_ok.status, "PASS")
                 self.assertEqual(res_ok.metrics["rust_python_agreement_pct"], 100.0)
 
-            with mock.patch.object(
-                l2_slm_and_voice.subprocess,
-                "run",
-                return_value=mock.Mock(
-                    returncode=1,
-                    stdout="",
-                    stderr="Traceback:\nModuleNotFoundError: No module named 'onnxruntime'\n",
+            fake_repo = home / "repo"
+            (fake_repo / "ml" / ".venv").mkdir(parents=True, exist_ok=True)
+            with (
+                mock.patch.object(l2_slm_and_voice, "REPO_ROOT", fake_repo),
+                mock.patch.object(l2_slm_and_voice.shutil, "which", return_value="uv"),
+                mock.patch.object(
+                    l2_slm_and_voice.subprocess,
+                    "run",
+                    return_value=mock.Mock(
+                        returncode=1,
+                        stdout="",
+                        stderr="Traceback:\nModuleNotFoundError: No module named 'onnxruntime'\n",
+                    ),
                 ),
             ):
                 py_res = l2_slm_and_voice._python_onnx_parity(home / "models" / "gate")

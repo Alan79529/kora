@@ -153,6 +153,7 @@ Kora 建立了可持续扩展的 5 层自动化质量门禁（标准文档见 [k
 
 ```powershell
 # 一键在隔离临时库中执行 L1–L4 并与基线做回归对比（绝不污染本机知识库）
+# （提示：若本机缺少 Kora-Gate 权重或 Python onnxruntime，对比 v4.2.0-rc4.json 会报告 mandatory PASS->SKIP_ENV 回归。）
 $env:HTTP_PROXY=""; $env:HTTPS_PROXY=""; $env:ALL_PROXY=""
 python qa/run_qa.py --tiers L1,L2,L3,L4 --compare docs/benchmarks/qa-runs/v4.2.0-rc4.json
 ```

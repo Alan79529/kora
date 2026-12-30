@@ -153,6 +153,7 @@ Every release is gated by [`Kora-QA`](docs/benchmarks/kora-qa-standard.md), a ve
 
 ```powershell
 # Run L1-L4 end-to-end against an isolated temporary vault with regression diff
+# (Note: comparing against v4.2.0-rc4.json flags mandatory PASS->SKIP_ENV if local Kora-Gate weights or Python onnxruntime are absent.)
 $env:HTTP_PROXY=""; $env:HTTPS_PROXY=""; $env:ALL_PROXY=""
 python qa/run_qa.py --tiers L1,L2,L3,L4 --compare docs/benchmarks/qa-runs/v4.2.0-rc4.json
 ```
