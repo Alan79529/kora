@@ -3,6 +3,7 @@
 
 pub mod clients;
 pub mod db;
+pub mod doctor;
 pub mod dream;
 pub mod embedder;
 pub mod engine;
@@ -32,6 +33,11 @@ pub use clients::{
     KORA_SKILL_MD,
 };
 pub use db::{configure_connection, init_schema, open_db};
+pub use doctor::{
+    build_findings, run_doctor, run_doctor_with_options, ClientDoctorEntry, ClientSelfCheckResult,
+    DoctorFinding, DoctorOptions, DoctorOverallStatus, DoctorReport, DoctorSeverity,
+    EnvironmentDiagnostics, ProxyDiagnostics, RuntimeDiagnostics, ServiceProbe, VaultDiagnostics,
+};
 pub use dream::{
     blocked_text_preview, dream_pull, export_whisper_correction_pairs, mark_events_processed,
     relation_label_name, DreamBlockedProposal, DreamCommitInput, DreamCommitReport, DreamEpisode,

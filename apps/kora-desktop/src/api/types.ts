@@ -504,3 +504,20 @@ export interface WhisperPairsResponse {
   count: number;
   pairs: WhisperCorrectionPair[];
 }
+
+export type DoctorOverallStatus = "ok" | "warning" | "error";
+
+export interface DoctorFinding {
+  severity: "error" | "warning" | "info";
+  code: string;
+  title: string;
+  detail: string;
+  hint: string;
+}
+
+export interface DoctorReport {
+  overall_status: DoctorOverallStatus;
+  findings: DoctorFinding[];
+  markdown: string;
+  [key: string]: unknown;
+}

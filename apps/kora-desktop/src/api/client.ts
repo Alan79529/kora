@@ -11,6 +11,7 @@ import type {
   ClipUrlResponse,
   CreateMemoryBody,
   DeletedBody,
+  DoctorReport,
   EmbeddingReindexReport,
   FindScope,
   FolderImportReport,
@@ -146,6 +147,10 @@ export class KoraClient {
 
   getHealth(): Promise<HealthResponse> {
     return this.request("/health");
+  }
+
+  getDoctor(query: { self_check?: boolean } = {}): Promise<DoctorReport> {
+    return this.request(`/api/doctor${toQuery(query)}`);
   }
 
   getBriefing(query: { budget_tokens?: number; space?: string } = {}): Promise<MemoryBriefing> {

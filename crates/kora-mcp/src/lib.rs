@@ -21,20 +21,32 @@ pub const PROTOCOL_VERSION: &str = "2024-11-05";
 
 pub const HELP: &str = "\
 kora-mcp [--kora-home <path>] [--version|-V] [--self-check]
+kora-mcp doctor [--kora-home <path>] [--json] [--self-check]
+kora-mcp --doctor [--kora-home <path>] [--json] [--self-check]
 
 Newline-delimited MCP 2024-11-05 JSON-RPC on stdin/stdout.
 --kora-home overrides the KORA_HOME environment variable.
 --version, -V   Print the server version to stdout and exit.
 --self-check    Open the vault and print a JSON health report to stdout.
-Diagnostics go to stderr. Stdout is reserved for JSON-RPC except --version and --self-check.";
+doctor,--doctor Run read-only sanitized diagnostics (Markdown or --json).
+Diagnostics go to stderr. Stdout is reserved for JSON-RPC except --version, --self-check, and doctor.";
 
 /// Parsed process arguments.
 #[derive(Debug, PartialEq, Eq)]
 pub enum CliRequest {
     Help,
     Version,
-    SelfCheck { kora_home: Option<PathBuf> },
-    Serve { kora_home: Option<PathBuf> },
+    SelfCheck {
+        kora_home: Option<PathBuf>,
+    },
+    Doctor {
+        kora_home: Option<PathBuf>,
+        json: bool,
+        self_check: bool,
+    },
+    Serve {
+        kora_home: Option<PathBuf>,
+    },
 }
 
 /// Compact vault health report printed by `--self-check`.
@@ -63,6 +75,8 @@ where
 {
     let mut home: Option<PathBuf> = None;
     let mut self_check = false;
+    let mut doctor = false;
+    let mut json = false;
     let mut version = false;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
@@ -76,6 +90,14 @@ where
         }
         if arg == "--self-check" {
             self_check = true;
+            continue;
+        }
+        if arg == "doctor" || arg == "--doctor" {
+            doctor = true;
+            continue;
+        }
+        if arg == "--json" {
+            json = true;
             continue;
         }
         if let Some(path) = arg.strip_prefix("--kora-home=") {
@@ -93,6 +115,16 @@ where
     }
     if version {
         return Ok(CliRequest::Version);
+    }
+    if doctor {
+        return Ok(CliRequest::Doctor {
+            kora_home: home,
+            json,
+            self_check,
+        });
+    }
+    if json {
+        return Err("--json is only supported with doctor / --doctor".to_string());
     }
     if self_check {
         return Ok(CliRequest::SelfCheck { kora_home: home });
@@ -136,6 +168,28 @@ pub fn print_self_check(kora_home: Option<&Path>, mut out: impl Write) -> anyhow
     let report = self_check_report(kora_home)?;
     serde_json::to_writer_pretty(&mut out, &report).context("failed to serialize self-check")?;
     writeln!(out).context("failed to write self-check")?;
+    Ok(())
+}
+
+/// Write a sanitized diagnostic report (pretty JSON or Markdown) to `out`.
+///
+/// # Errors
+///
+/// Returns an error when diagnostics fail or output cannot be written.
+pub fn print_doctor(
+    kora_home: Option<&Path>,
+    json: bool,
+    self_check: bool,
+    mut out: impl Write,
+) -> anyhow::Result<()> {
+    let report = kora_core::run_doctor(kora_home, self_check).context("failed to run doctor")?;
+    if json {
+        serde_json::to_writer_pretty(&mut out, &report).context("failed to serialize doctor")?;
+        writeln!(out).context("failed to write doctor")?;
+    } else {
+        out.write_all(report.markdown.as_bytes())
+            .context("failed to write doctor markdown")?;
+    }
     Ok(())
 }
 
@@ -211,6 +265,42 @@ mod tests {
         }
         assert!(HELP.contains("--version"));
         assert!(HELP.contains("--self-check"));
+        assert!(HELP.contains("doctor"));
+    }
+
+    #[test]
+    fn cli_doctor_flags_and_json_contract() {
+        assert_eq!(
+            parse_cli(["doctor"]).unwrap(),
+            CliRequest::Doctor {
+                kora_home: None,
+                json: false,
+                self_check: false,
+            }
+        );
+        assert_eq!(
+            parse_cli(["--doctor", "--json", "--self-check", "--kora-home=D:\\vault"]).unwrap(),
+            CliRequest::Doctor {
+                kora_home: Some(PathBuf::from(r"D:\vault")),
+                json: true,
+                self_check: true,
+            }
+        );
+        assert!(parse_cli(["--json"]).is_err());
+
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let mut buf = Vec::new();
+        print_doctor(Some(dir.path()), true, false, &mut buf).expect("doctor json");
+        let value: serde_json::Value = serde_json::from_slice(&buf).expect("valid json");
+        assert!(matches!(
+            value["overall_status"].as_str(),
+            Some("ok" | "warning" | "error")
+        ));
+        assert!(value["findings"].is_array());
+        assert!(value["markdown"].as_str().is_some_and(|s| s.contains("# Kora Doctor Report")));
+        assert!(value["environment"]["kora_version"].as_str().is_some());
+        assert!(value["clients"].as_array().is_some_and(|c| c.len() == 10));
+        assert!(!dir.path().join("index").join("kora.sqlite").exists());
     }
 
     #[test]

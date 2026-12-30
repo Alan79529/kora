@@ -10,12 +10,13 @@ use axum::http::StatusCode;
 use axum::routing::{get, post, put};
 use axum::Router;
 use kora_core::{
-    CreateMemoryInput, DomainGlossary, EmbeddingReindexReport, FindScope, FolderImportReport,
-    GlossaryEntry, GraphNeighborhood, GraphRebuildReport, GraphSnapshot, InboxItem, IngestReport,
-    KoraStatus, L0IngestConfig, L0IngestStatus, MemoryBriefing, MemoryHit, MemoryRecord,
-    MemoryRelationEdge, NoteDetail, NoteInput, NoteRecord, ProposeMemoryInput, ReindexProgress,
-    SearchHit, SearchMode, SearchQuery, SpaceSummary, UnifiedFindQuery, UnifiedFindResult,
-    UpdateMemoryInput, WhisperCorrectionPair, WikilinkSuggestion,
+    CreateMemoryInput, DoctorOptions, DoctorReport, DomainGlossary, EmbeddingReindexReport,
+    FindScope, FolderImportReport, GlossaryEntry, GraphNeighborhood, GraphRebuildReport,
+    GraphSnapshot, InboxItem, IngestReport, KoraStatus, L0IngestConfig, L0IngestStatus,
+    MemoryBriefing, MemoryHit, MemoryRecord, MemoryRelationEdge, NoteDetail, NoteInput, NoteRecord,
+    ProposeMemoryInput, ReindexProgress, SearchHit, SearchMode, SearchQuery, SpaceSummary,
+    UnifiedFindQuery, UnifiedFindResult, UpdateMemoryInput, WhisperCorrectionPair,
+    WikilinkSuggestion,
 };
 use serde::{Deserialize, Serialize};
 
@@ -26,6 +27,7 @@ use crate::{
 pub(crate) fn router() -> Router<AppState> {
     Router::new()
         .route("/health", get(health))
+        .route("/api/doctor", get(doctor))
         .route("/v1/briefing", get(briefing))
         .route("/v1/spaces", get(spaces))
         .route("/v1/glossary", get(glossary))
@@ -84,6 +86,25 @@ async fn health(State(state): State<AppState>) -> Result<Json<HealthBody>, ApiEr
         version: SERVER_VERSION,
         indexing,
     }))
+}
+
+async fn doctor(
+    State(state): State<AppState>,
+    query: Result<Query<DoctorQuery>, QueryRejection>,
+) -> Result<Json<DoctorReport>, ApiError> {
+    let query = query_params(query)?;
+    let options = DoctorOptions {
+        kora_home: Some(state.kora_home.clone()),
+        kora_host: state.config.host.clone(),
+        kora_port: state.config.port,
+        asr_server_url: crate::live_asr_url(&state),
+        self_check: query.self_check.unwrap_or(false),
+        ..DoctorOptions::default()
+    };
+    let report = tokio::task::spawn_blocking(move || kora_core::run_doctor_with_options(&options))
+        .await
+        .map_err(|err| ApiError::internal(format!("doctor task failed: {err}")))??;
+    Ok(Json(report))
 }
 
 async fn briefing(
@@ -794,6 +815,12 @@ struct DeletedBody {
 struct RejectedBody {
     rejected: bool,
     id: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct DoctorQuery {
+    #[serde(default)]
+    self_check: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]

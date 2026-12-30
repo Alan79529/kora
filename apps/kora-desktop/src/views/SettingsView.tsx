@@ -90,6 +90,8 @@ export function SettingsView({
   const [ingestStatus, setIngestStatus] = useState<IngestStatusResponse | null>(null);
   const [syncingL0, setSyncingL0] = useState(false);
   const [exportingVoice, setExportingVoice] = useState(false);
+  const [copyingDiagnostics, setCopyingDiagnostics] = useState(false);
+  const [diagnosticsCopied, setDiagnosticsCopied] = useState(false);
   const agentBusyRef = useRef(false);
   const desktopRuntime = isTauriRuntime();
 
@@ -354,6 +356,33 @@ export function SettingsView({
       window.setTimeout(() => setCopied(false), 1400);
     } catch (caught) {
       setError(friendlyError(caught, t));
+    }
+  }
+
+  async function copyDiagnosticsReport() {
+    if (busy || copyingDiagnostics || typeof client.getDoctor !== "function") return;
+    setCopyingDiagnostics(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const report = await client.getDoctor();
+      const text =
+        typeof report.markdown === "string" && report.markdown.trim()
+          ? report.markdown
+          : JSON.stringify(report, null, 2);
+      await copyToClipboard(text);
+      setDiagnosticsCopied(true);
+      window.setTimeout(() => setDiagnosticsCopied(false), 1800);
+      const count = Array.isArray(report.findings) ? report.findings.length : 0;
+      setNotice(
+        count > 0
+          ? t("settings.diagnosticsCopiedFindings", { count })
+          : t("settings.diagnosticsCopiedOk"),
+      );
+    } catch {
+      setError(t("settings.diagnosticsFailed"));
+    } finally {
+      setCopyingDiagnostics(false);
     }
   }
 
@@ -971,6 +1000,22 @@ export function SettingsView({
             <span className="text-[12.5px] text-muted">
               v{desktop?.version || health?.version || "4.1.0"}
             </span>
+          </SettingsRow>
+          <SettingsRow label={t("settings.diagnostics")}>
+            <button
+              type="button"
+              data-testid="copy-diagnostics-btn"
+              className="btn-quiet"
+              disabled={busy || copyingDiagnostics}
+              onClick={() => void copyDiagnosticsReport()}
+            >
+              <Copy size={12.5} strokeWidth={1.65} aria-hidden />
+              {copyingDiagnostics
+                ? t("settings.copyingDiagnostics")
+                : diagnosticsCopied
+                  ? t("common.copied")
+                  : t("settings.copyDiagnostics")}
+            </button>
           </SettingsRow>
         </SettingsGroup>
       </div>
