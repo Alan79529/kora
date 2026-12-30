@@ -169,9 +169,25 @@ jobs:
             Write-Host ("PE OK (0x{0:X4}): {1} ({2} bytes)" -f $machine, $Path, $item.Length)
           }
 
+          $cargoToml = Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE "Cargo.toml") -Raw
+          if ($cargoToml -notmatch '(?ms)\[workspace\.package\].*?^\s*version\s*=\s*"([^"]+)"') {
+            throw "Could not parse [workspace.package] version from Cargo.toml"
+          }
+          $expectedVersion = $Matches[1]
+          $tauriConf = Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE "apps/kora-desktop/src-tauri/tauri.conf.json") -Raw | ConvertFrom-Json
+          if ($tauriConf.version -ne $expectedVersion) {
+            throw "Version mismatch: Cargo.toml=$expectedVersion vs tauri.conf.json=$($tauriConf.version)"
+          }
+          if ($env:GITHUB_REF_TYPE -eq "tag" -and $env:GITHUB_REF_NAME -ne "v$expectedVersion") {
+            throw "Tag mismatch: tag=$env:GITHUB_REF_NAME expected=v$expectedVersion"
+          }
+
           $dist = Join-Path $env:GITHUB_WORKSPACE "dist-release"
-          $setupExe = Get-ChildItem -LiteralPath $dist -Filter "Kora_*_x64-setup.exe" | Select-Object -First 1
-          if ($null -eq $setupExe) { throw "Kora_*_x64-setup.exe missing in $dist" }
+          $expectedSetup = Join-Path $dist "Kora_${expectedVersion}_x64-setup.exe"
+          if (-not (Test-Path -LiteralPath $expectedSetup -PathType Leaf)) {
+            throw "Expected installer missing in ${dist}: Kora_${expectedVersion}_x64-setup.exe"
+          }
+          $setupExe = Get-Item -LiteralPath $expectedSetup
           # NSIS (makensis) uses an x86 PE32 (0x014C) bootstrapper stub to unpack x64 payloads.
           Assert-PeBinary -Path $setupExe.FullName -MinBytes (5 * 1024 * 1024) -AllowedMachines @(0x014C, 0x8664)
 
@@ -218,6 +234,9 @@ jobs:
             $selfCheck = ($selfCheckRaw -join "`n") | ConvertFrom-Json
             if ($selfCheck.ok -ne $true) {
               throw "Installed kora-mcp.exe --self-check did not report ok=true: $selfCheckRaw"
+            }
+            if ($selfCheck.version -ne $expectedVersion) {
+              throw "Installed kora-mcp.exe version mismatch: got=$($selfCheck.version) expected=$expectedVersion"
             }
             Write-Host "Self-check OK: $selfCheckRaw"
 

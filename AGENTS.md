@@ -30,5 +30,5 @@ cd apps/kora-desktop && npm run typecheck && npm test && npm run build
 
 # 5-Tier Kora-QA (L1-L4; invoke kora-qa skill for L5 Apple HIG visual audit)
 $env:HTTP_PROXY=""; $env:HTTPS_PROXY=""; $env:ALL_PROXY=""
-python qa/run_qa.py --tiers L1,L2,L3,L4 --compare docs/benchmarks/qa-runs/v4.1.0-rc2.json
+python qa/run_qa.py --tiers L1,L2,L3,L4 --compare docs/benchmarks/qa-runs/v4.2.0-rc4.json
 ```

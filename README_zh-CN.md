@@ -14,7 +14,7 @@
 [![Tauri 2](https://img.shields.io/badge/Tauri%202-React%2019-0a84ff?style=flat-square&logo=tauri&logoColor=white)](apps/kora-desktop)
 [![MCP](https://img.shields.io/badge/MCP-10%20%E7%AB%AF%E9%80%82%E9%85%8D%20%C2%B7%206%20%E5%B7%A5%E5%85%B7-7c3aed?style=flat-square)](AGENT_SETUP.md)
 [![Kora-Gate](https://img.shields.io/badge/Kora--Gate%200.6B-98.3%25%20%E5%85%B3%E7%B3%BB%20F1%20%C2%B7%20%240%20CPU-0d9488?style=flat-square)](https://huggingface.co/xiaoli1234/kora-gate)
-[![Kora-QA](https://img.shields.io/badge/Kora--QA-5%E5%B1%82%E8%AF%84%E6%B5%8B%20%C2%B7%204.80%2F5%20HIG-2563eb?style=flat-square)](docs/benchmarks/qa-runs/v4.1.0-rc2.md)
+[![Kora-QA](https://img.shields.io/badge/Kora--QA-5%E5%B1%82%E8%AF%84%E6%B5%8B%20%C2%B7%204.80%2F5%20HIG-2563eb?style=flat-square)](docs/benchmarks/qa-runs/v4.2.0-rc4.md)
 [![Privacy](https://img.shields.io/badge/%E4%BA%91%E7%AB%AF%20LLM%20Key-%E9%9B%B6%E9%9C%80%E6%B1%82-10b981?style=flat-square)](#系统架构)
 
 [English](README.md) · **简体中文** · [Kora-Gate 开源权重 (HF)](https://huggingface.co/xiaoli1234/kora-gate) · [v4 技术报告](docs/report/kora-v4-technical-report.md) · [英文研究论文](docs/report/kora-gate-system1-paper.md) · [5-Tier Kora-QA 评测标准](docs/benchmarks/kora-qa-standard.md) · [Agent 自动接入](AGENT_SETUP.md)
@@ -143,18 +143,18 @@ Kora 把外部 AI 助手视为**可随时替换的推理大脑**，而在本机 
 
 Kora 建立了可持续扩展的 5 层自动化质量门禁（标准文档见 [kora-qa-standard.md](docs/benchmarks/kora-qa-standard.md)，检查注册表见 [qa/registry.json](qa/registry.json)），任何支持 Skill 的 Agent 都可通过 [`skills/kora-qa/SKILL.md`](skills/kora-qa/SKILL.md) 自主完成全链路测试、回归对比与视觉审查：
 
-| 层级 | 评测维度 | `v4.1.0` 归档基线（[完整报告](docs/benchmarks/qa-runs/v4.1.0-rc2.md)） |
+| 层级 | 评测维度 | `v4.2.0` 归档基线（[完整报告](docs/benchmarks/qa-runs/v4.2.0-rc4.md)） |
 | :---: | :--- | :--- |
-| **L1** | 核心引擎与性能（1 MB 批量导入、并发 `/health` p99、4 Agent WAL、6 源 L0 脱敏、做梦降噪） | **5 / 5 PASS** · 40 篇导入 `0.89 s`，`/health` p99 **`27.1 ms`**，`0` 泄露 |
+| **L1** | 核心引擎与性能（1 MB 批量导入、并发 `/health` p99、4 Agent WAL、6 源 L0 脱敏、做梦降噪） | **5 / 5 PASS** · 40 篇导入 `0.60 s`，`/health` p99 **`24.4 ms`**，`0` 泄露 |
 | **L2** | 本地 `Kora-Gate` 小模型（`exp03b` + 真实 Rust `ort` ONNX）+ WhisperFlow `:18000` 共享语音链路 | **3 / 3 强制 PASS**（实测拒答 `p_abstain=0.8605`、注入拦截、Mock 热词注入 `200` 与断线 `502`） |
-| **L3** | 严格 JSON Schema、多版本 MCP 协议协商与 10 客户端配置无损 roundtrip | **4 / 4 PASS** · 6 工具 `0` 报错，3 版本协议协商，10 客户端单测全绿 |
+| **L3** | 严格 JSON Schema、多版本 MCP 协议协商与 10 客户端配置无损 roundtrip | **4 / 4 PASS** · 6 工具 `0` 报错，3 版本协议协商，`15 / 15` 共享注册表与守卫测试通过 |
 | **L4** | Playwright 四象限 E2E（中/英 × 浅/深，含 `1024×700` 紧凑窗）+ 5 条 DOM 几何/文案红线 | **6 / 6 PASS** · 零控制台报错、零横向溢出、零按钮竖挤、零徽章错位、零代码泄露 |
 | **L5** | 多模态 Agent Apple HIG 10 项视觉美学审查（覆盖 8 张固定视口截图） | **PASS · `4.80 / 5.00`** · `0` P0 / `0` P1 缺陷 |
 
 ```powershell
 # 一键在隔离临时库中执行 L1–L4 并与基线做回归对比（绝不污染本机知识库）
 $env:HTTP_PROXY=""; $env:HTTPS_PROXY=""; $env:ALL_PROXY=""
-python qa/run_qa.py --tiers L1,L2,L3,L4 --compare docs/benchmarks/qa-runs/v4.1.0-rc2.json
+python qa/run_qa.py --tiers L1,L2,L3,L4 --compare docs/benchmarks/qa-runs/v4.2.0-rc4.json
 ```
 
 ---
@@ -252,15 +252,15 @@ Kora 与 [**WhisperFlow**](https://github.com/Alan79529/whisper-flow) 和 [**`wh
 
 ---
 
-## 真实环境性能实测（`v4.1.0` 编译成品）
+## 真实环境性能实测（`v4.2.0` · 含 `v4.1.0` 基线）
 
-在真实 Windows 工作站与 Release 编译产物（`#![forbid(unsafe_code)]` Rust + SQLite WAL v4 + C++ ONNX Runtime）上实测：
+在真实 Windows 工作站与 Release 编译产物（`#![forbid(unsafe_code)]` Rust + SQLite WAL v4 + C++ ONNX Runtime）上实测（标注 `v4.2.0` 为本次 `v4.2.0-rc4` 复测，其余沿用 `v4.1.0` 历史实测）：
 
-| 指标 | v4.1.0 实测表现 |
+| 指标 | 实测表现 |
 | :--- | :--- |
-| 6 源 L0 本地会话增量扫描（21,696 条真实记录、脱敏 171 处凭据、0 重复） | **10.96 s** |
-| 整目录批量导入（40 个 Markdown 文件 / 1.00 MB，FTS5 + 图谱即时落盘） | **0.89 s** |
-| 批量导入与后台 ONNX 索引期间并发 `GET /health` 响应 | **p99 27.1 ms · 0 超时** |
+| 6 源 L0 本地会话增量扫描（21,696 条真实记录、脱敏 171 处凭据、0 重复 · `v4.1.0`） | **10.96 s** |
+| 整目录批量导入（40 个 Markdown 文件 / 1.00 MB，FTS5 + 图谱即时落盘 · `v4.2.0`） | **0.60 s** |
+| 批量导入期间并发 `GET /health` 响应（`v4.2.0-rc4`） | **p99 24.4 ms · 0 超时** |
 | 4 个 `kora-mcp` 并发子进程 + 20 轮 HTTP WAL 并发读 | **0 报错 · 0 `SQLITE_BUSY`** |
 | `Kora-Gate` 0.6B FP16 单步 ONNX 推理（纯 AVX2 CPU 空闲基准） | **187.9 ms（Gate）· 269.1 ms（Relation）** |
 | C++ ONNX Runtime 批量向量推理（`bge-small-zh-v1.5`，256 tokens，CPU） | **18.7 ms** |
@@ -289,7 +289,7 @@ npx @tauri-apps/cli@2 build
 
 # 4. 运行 5-Tier Kora-QA（L1–L4；L5 视觉审计参见 skills/kora-qa/SKILL.md）
 $env:HTTP_PROXY=""; $env:HTTPS_PROXY=""; $env:ALL_PROXY=""
-python qa/run_qa.py --tiers L1,L2,L3,L4 --compare docs/benchmarks/qa-runs/v4.1.0-rc2.json
+python qa/run_qa.py --tiers L1,L2,L3,L4 --compare docs/benchmarks/qa-runs/v4.2.0-rc4.json
 ```
 
 校验 MCP 二进制自检：

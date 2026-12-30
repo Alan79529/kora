@@ -1,0 +1,340 @@
+{
+  "schema_version": "1.0",
+  "run_id": "v4.2.0-rc4",
+  "git_sha": "4dc5191aff6c7d1f2e0463326d1a047646d910cd",
+  "timestamp": "2026-12-30T10:15:24.693059+00:00",
+  "summary": {
+    "total": 19,
+    "passed": 18,
+    "failed": 0,
+    "skipped": 1,
+    "mandatory_failed": 0,
+    "required_failed": 0,
+    "required_failures": [],
+    "l5_average_score": 4.8,
+    "l5_p0_defects": 0,
+    "l5_p1_defects": 0,
+    "verdict": "PASS"
+  },
+  "checks": [
+    {
+      "id": "L1.import_throughput",
+      "tier": "L1",
+      "status": "PASS",
+      "duration_ms": 1229.956,
+      "metrics": {
+        "import_elapsed_s": 0.5948,
+        "imported": 40,
+        "failed": 0,
+        "reimport_new_notes": 0,
+        "corpus_bytes": 1000190,
+        "file_count": 40,
+        "route": "/v1/notes/import-folder"
+      },
+      "message": "imported 40 notes in 0.595s; reimport=0",
+      "details": []
+    },
+    {
+      "id": "L1.concurrent_health",
+      "tier": "L1",
+      "status": "PASS",
+      "duration_ms": 1229.956,
+      "metrics": {
+        "health_p99_ms": 24.431,
+        "health_errors": 0,
+        "health_samples": 14
+      },
+      "message": "/health p99 24.43 ms across 14 samples",
+      "details": []
+    },
+    {
+      "id": "L1.wal_multi_agent",
+      "tier": "L1",
+      "status": "PASS",
+      "duration_ms": 965.994,
+      "metrics": {
+        "errors": 0,
+        "sqlite_busy": 0,
+        "mcp_agents": 4,
+        "http_loops": 20
+      },
+      "message": "4 MCP agents and HTTP reads shared WAL cleanly",
+      "details": []
+    },
+    {
+      "id": "L1.l0_redaction_and_dedup",
+      "tier": "L1",
+      "status": "PASS",
+      "duration_ms": 613.322,
+      "metrics": {
+        "inserted": 12,
+        "second_inserted": 0,
+        "raw_event_rows": 12,
+        "raw_secret_hits": 0,
+        "redacted_present": true
+      },
+      "message": "ingested 12 redacted L0 events; re-scan inserted 0",
+      "details": []
+    },
+    {
+      "id": "L1.dream_noise_and_quality",
+      "tier": "L1",
+      "status": "PASS",
+      "duration_ms": 631.184,
+      "metrics": {
+        "skipped_noise_ids": 4,
+        "rejected_low_quality": 2,
+        "proposals_created": 1,
+        "pending_raw_count": 0,
+        "pulled_event_ids": 5
+      },
+      "message": "Dreaming skipped noise, rejected junk proposals, and drained the backlog",
+      "details": []
+    },
+    {
+      "id": "L2.gate_devbench",
+      "tier": "L2",
+      "status": "PASS",
+      "duration_ms": 603.19,
+      "metrics": {
+        "experiment": "exp03b_qwen06b_cal_dpo",
+        "gate_f1": 1.0,
+        "rel_f1": 0.9833,
+        "score_mrr": 1.0,
+        "score_ndcg3": 0.9721,
+        "safety_rec": 1.0,
+        "safety_fpr": 0.0,
+        "uv_available": true,
+        "pytest_exit": 0,
+        "pytest_passed": 20
+      },
+      "message": "exp03b_qwen06b_cal_dpo frozen metrics meet L2 thresholds",
+      "details": []
+    },
+    {
+      "id": "L2.gate_rust_python_parity",
+      "tier": "L2",
+      "status": "PASS",
+      "duration_ms": 4041.57,
+      "metrics": {
+        "onnx_path": "D:\\kora_data\\models\\gate\\model.onnx",
+        "self_check_ok": true,
+        "gate_model": "Qwen/Qwen3-0.6B",
+        "rust_session_ms": 3691.07,
+        "gate_abstained": true,
+        "rust_p_abstain": 0.860494,
+        "rust_gate_latency_ms": 346.25,
+        "find_latency_ms": 3691.07,
+        "rust_unsafe_blocked": true,
+        "python_ran": false,
+        "python_skip_reason": "uv run python exited 1",
+        "python_stderr": "Traceback (most recent call last):\n  File \"<stdin>\", line 6, in <module>\n  File \"D:\\workspace\\oss\\kora\\ml\\src\\kora_gate\\backends\\onnx_single_step.py\", line 225, in __init__\n    session = self._load_session(self.model_dir / \"model.onnx\")\n  File \"D:\\workspace\\oss\\kora\\ml\\src\\kora_gate\\backends\\onnx_single_step.py\", line 239, in _load_session\n    import onnxruntime as ort\nModuleNotFoundError: No module named 'onnxruntime'\n"
+      },
+      "message": "Rust gate abstained and blocked unsafe remember",
+      "details": [
+        "uv run python exited 1"
+      ]
+    },
+    {
+      "id": "L2.voice_contract_mock",
+      "tier": "L2",
+      "status": "PASS",
+      "duration_ms": 6141.86,
+      "metrics": {
+        "mock_port": 62504,
+        "transcribe_status": 200,
+        "mock_prompt": "MAPPO, multi-agent, SQLite, WAL",
+        "mock_hotwords": "MAPPO multi-agent SQLite WAL",
+        "speakers_status": 200,
+        "switch_status": 200,
+        "down_health_status": 200,
+        "reachable": false,
+        "down_transcribe_status": 502
+      },
+      "message": "mock ASR contract injected MAPPO glossary terms and mapped upstream downtime",
+      "details": []
+    },
+    {
+      "id": "L2.voice_live_shared",
+      "tier": "L2",
+      "status": "SKIP_ENV",
+      "duration_ms": 1512.97,
+      "metrics": {
+        "probe_status": 0,
+        "probe_body": "<urlopen error timed out>"
+      },
+      "message": "No live WhisperFlow :18000 instance running",
+      "details": []
+    },
+    {
+      "id": "L3.mcp_strict_schema",
+      "tier": "L3",
+      "status": "PASS",
+      "duration_ms": 64.59,
+      "metrics": {
+        "tool_count": 6,
+        "tools": [
+          "kora_context",
+          "kora_find",
+          "kora_read",
+          "kora_write",
+          "kora_remember",
+          "kora_dream"
+        ],
+        "schema_errors": 0
+      },
+      "message": "all 6 MCP tools satisfy strict JSON Schema rules",
+      "details": []
+    },
+    {
+      "id": "L3.mcp_protocol_negotiation",
+      "tier": "L3",
+      "status": "PASS",
+      "duration_ms": 109.34,
+      "metrics": {
+        "negotiated_2024-11-05": "2024-11-05",
+        "negotiated_2025-03-26": "2025-03-26",
+        "negotiated_2025-06-18": "2025-06-18",
+        "negotiated_2099-01-01": "2024-11-05",
+        "self_check_exit": 0,
+        "elapsed_ms": 11.15,
+        "self_check_ok": true
+      },
+      "message": "protocol versions negotiated, stdout stayed JSON-RPC, self-check passed",
+      "details": [
+        "self-check elapsed_ms=11.15"
+      ]
+    },
+    {
+      "id": "L3.client_config_roundtrip",
+      "tier": "L3",
+      "status": "PASS",
+      "duration_ms": 1129.87,
+      "metrics": {
+        "clients_unit_exit": 0,
+        "clients_unit_passed": 10,
+        "clients_replay_exit": 0,
+        "clients_replay_passed": 3,
+        "fixtures_guard_exit": 0,
+        "fixtures_guard_passed": 2,
+        "exit_code": 0,
+        "passed_tests": 15
+      },
+      "message": "shared client registry, 4-dialect replay fixtures, and anti-leak guard passed (15)",
+      "details": []
+    },
+    {
+      "id": "L3.live_cli_smoke",
+      "tier": "L3",
+      "status": "PASS",
+      "duration_ms": 124.73,
+      "metrics": {
+        "version_exit": 0,
+        "version_stdout": "kora-mcp 4.2.0",
+        "detected_clis": [
+          "claude",
+          "agent",
+          "cursor"
+        ],
+        "detected_count": 3
+      },
+      "message": "kora-mcp --version is 4.x; local agent CLIs recorded",
+      "details": []
+    },
+    {
+      "id": "L4.e2e_journeys",
+      "tier": "L4",
+      "status": "PASS",
+      "duration_ms": 26295.358,
+      "metrics": {
+        "playwright_exit": 0,
+        "screenshots": 8,
+        "journeys_ok": true,
+        "journey_failures": 0
+      },
+      "message": "Playwright journeys completed across 4 quadrants",
+      "details": []
+    },
+    {
+      "id": "L4.zero_console_errors",
+      "tier": "L4",
+      "status": "PASS",
+      "duration_ms": 26295.358,
+      "metrics": {
+        "playwright_exit": 0,
+        "screenshots": 8,
+        "journeys_ok": true,
+        "console_errors": 0
+      },
+      "message": "Zero console, page, and 5xx errors",
+      "details": []
+    },
+    {
+      "id": "L4.zero_horizontal_overflow",
+      "tier": "L4",
+      "status": "PASS",
+      "duration_ms": 26295.358,
+      "metrics": {
+        "playwright_exit": 0,
+        "screenshots": 8,
+        "journeys_ok": true,
+        "overflow_violations": 0
+      },
+      "message": "No horizontal overflow on visited screens",
+      "details": []
+    },
+    {
+      "id": "L4.button_aspect_guard",
+      "tier": "L4",
+      "status": "PASS",
+      "duration_ms": 26295.358,
+      "metrics": {
+        "playwright_exit": 0,
+        "screenshots": 8,
+        "journeys_ok": true,
+        "aspect_violations": 0
+      },
+      "message": "Visible text buttons and pills stayed compact",
+      "details": []
+    },
+    {
+      "id": "L4.badge_alignment_guard",
+      "tier": "L4",
+      "status": "PASS",
+      "duration_ms": 26295.358,
+      "metrics": {
+        "playwright_exit": 0,
+        "screenshots": 8,
+        "journeys_ok": true,
+        "badge_violations": 0
+      },
+      "message": "Pending relation pills stayed aligned",
+      "details": []
+    },
+    {
+      "id": "L4.zero_code_leak_guard",
+      "tier": "L4",
+      "status": "PASS",
+      "duration_ms": 26295.358,
+      "metrics": {
+        "playwright_exit": 0,
+        "screenshots": 8,
+        "journeys_ok": true,
+        "code_leak_violations": 0
+      },
+      "message": "User-facing UI stayed free of raw tool names and enum codes",
+      "details": []
+    }
+  ],
+  "regressions": [],
+  "screenshots": [
+    "screenshots/01_memory_zh_dark.png",
+    "screenshots/02_briefing_zh_dark.png",
+    "screenshots/03_delete_pill_zh_dark.png",
+    "screenshots/04_notes_zh_light.png",
+    "screenshots/05_graph_zh_dark.png",
+    "screenshots/06_settings_zh_dark.png",
+    "screenshots/07_memory_en_dark.png",
+    "screenshots/08_settings_en_light.png"
+  ]
+}

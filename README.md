@@ -14,7 +14,7 @@
 [![Tauri 2](https://img.shields.io/badge/Tauri%202-React%2019-0a84ff?style=flat-square&logo=tauri&logoColor=white)](apps/kora-desktop)
 [![MCP](https://img.shields.io/badge/MCP-10%20Clients%20%C2%B7%206%20Tools-7c3aed?style=flat-square)](AGENT_SETUP.md)
 [![Kora-Gate](https://img.shields.io/badge/Kora--Gate%200.6B-98.3%25%20Rel%20F1%20%C2%B7%20%240%20CPU-0d9488?style=flat-square)](https://huggingface.co/xiaoli1234/kora-gate)
-[![Kora-QA](https://img.shields.io/badge/Kora--QA-5--Tier%20%C2%B7%204.80%2F5%20HIG-2563eb?style=flat-square)](docs/benchmarks/qa-runs/v4.1.0-rc2.md)
+[![Kora-QA](https://img.shields.io/badge/Kora--QA-5--Tier%20%C2%B7%204.80%2F5%20HIG-2563eb?style=flat-square)](docs/benchmarks/qa-runs/v4.2.0-rc4.md)
 [![Privacy](https://img.shields.io/badge/Cloud%20LLM%20Keys-Zero%20Required-10b981?style=flat-square)](#architecture)
 
 **English** · [简体中文](README_zh-CN.md) · [Kora-Gate Weights (HF)](https://huggingface.co/xiaoli1234/kora-gate) · [Research Paper](docs/report/kora-gate-system1-paper.md) · [v4 Technical Report](docs/report/kora-v4-technical-report.md) · [5-Tier Kora-QA](docs/benchmarks/kora-qa-standard.md) · [Agent Self-Install](AGENT_SETUP.md)
@@ -143,18 +143,18 @@ Rather than calling cloud LLMs on every memory read/write, Kora ships **`Kora-Ga
 
 Every release is gated by [`Kora-QA`](docs/benchmarks/kora-qa-standard.md), a versioned, continuously extensible 5-Tier automated evaluation standard registered in [`qa/registry.json`](qa/registry.json) and executable by any coding agent via [`skills/kora-qa/SKILL.md`](skills/kora-qa/SKILL.md):
 
-| Tier | Scope | `v4.1.0` Baseline ([Full Report](docs/benchmarks/qa-runs/v4.1.0-rc2.md)) |
+| Tier | Scope | `v4.2.0` Baseline ([Full Report](docs/benchmarks/qa-runs/v4.2.0-rc4.md)) |
 | :---: | :--- | :--- |
-| **L1** | Core Engine &amp; Perf (1 MB import, `/health` p99, 4-agent WAL, 6-source L0 redaction, Dreaming guard) | **5 / 5 PASS** · 40 files in `0.89 s`, `/health` p99 **`27.1 ms`**, `0` leaks |
+| **L1** | Core Engine &amp; Perf (1 MB import, `/health` p99, 4-agent WAL, 6-source L0 redaction, Dreaming guard) | **5 / 5 PASS** · 40 files in `0.60 s`, `/health` p99 **`24.4 ms`**, `0` leaks |
 | **L2** | Local `Kora-Gate` SLM (`exp03b` + real Rust `ort` ONNX) + WhisperFlow `:18000` shared voice link | **3 / 3 Mandatory PASS** (`p_abstain=0.8605`, injection blocked, mock hotwords `200` + outage `502`) |
-| **L3** | Strict JSON Schema, multi-version MCP protocol negotiation &amp; 10-client config roundtrip | **4 / 4 PASS** · 6 tools `0` errors, 3 MCP versions negotiated, 10 client configs verified |
+| **L3** | Strict JSON Schema, multi-version MCP protocol negotiation &amp; 10-client config roundtrip | **4 / 4 PASS** · 6 tools `0` errors, 3 MCP versions negotiated, `15 / 15` client replay &amp; guard tests |
 | **L4** | Playwright 4-quadrant E2E (`zh-CN`/`en` × `light`/`dark`, `1440×900` + `1024×700`) + 5 DOM invariants | **6 / 6 PASS** · `0` console errors, `0` overflow, `0` button crush, `0` badge splits, `0` code leaks |
 | **L5** | Multimodal Agent Apple HIG Visual Audit (10-point rubric across 8 fixed-viewport screenshots) | **PASS · `4.80 / 5.00`** · `0` P0 / `0` P1 defects |
 
 ```powershell
 # Run L1-L4 end-to-end against an isolated temporary vault with regression diff
 $env:HTTP_PROXY=""; $env:HTTPS_PROXY=""; $env:ALL_PROXY=""
-python qa/run_qa.py --tiers L1,L2,L3,L4 --compare docs/benchmarks/qa-runs/v4.1.0-rc2.json
+python qa/run_qa.py --tiers L1,L2,L3,L4 --compare docs/benchmarks/qa-runs/v4.2.0-rc4.json
 ```
 
 ---
@@ -252,15 +252,15 @@ Running Kora alongside [**WhisperFlow**](https://github.com/Alan79529/whisper-fl
 
 ---
 
-## Verified Real-Machine Performance (`v4.1.0`)
+## Verified Real-Machine Performance (`v4.2.0` · `v4.1.0` Baseline)
 
-Measured on compiled release binaries (`#![forbid(unsafe_code)]` Rust + SQLite WAL v4 + C++ ONNX Runtime) on a real Windows workstation:
+Measured on compiled release binaries (`#![forbid(unsafe_code)]` Rust + SQLite WAL v4 + C++ ONNX Runtime) on a real Windows workstation (`v4.2.0-rc4` QA metrics where re-measured; `v4.1.0` otherwise):
 
-| Metric | v4.1.0 Measured Result |
+| Metric | Measured Result |
 | :--- | :--- |
-| 6-source L0 transcript ingest (21,696 real events across all 6 hosts, 171 secrets redacted, 0 dupes) | **10.96 s** |
-| Bulk folder import (40 Markdown files, 1.00 MB, FTS5 + graph commit, idempotent re-import `0`) | **0.89 s** |
-| Concurrent `GET /health` during bulk import &amp; live ONNX embedding | **27.1 ms p99 · 0 errors** |
+| 6-source L0 transcript ingest (21,696 real events across all 6 hosts, 171 secrets redacted, 0 dupes · `v4.1.0`) | **10.96 s** |
+| Bulk folder import (40 Markdown files, 1.00 MB, FTS5 + graph commit, idempotent re-import `0` · `v4.2.0`) | **0.60 s** |
+| Concurrent `GET /health` during bulk import (`v4.2.0-rc4`) | **24.4 ms p99 · 0 errors** |
 | 4 concurrent `kora-mcp` subprocesses + 20 HTTP WAL reads | **0 errors · 0 `SQLITE_BUSY`** |
 | `Kora-Gate` 0.6B FP16 ONNX single-step inference (idle AVX2 CPU) | **187.9 ms (Gate) · 269.1 ms (Relation)** |
 | C++ ONNX Runtime batch embedding (`bge-small-zh-v1.5`, 256 tokens, CPU) | **18.7 ms** |
@@ -289,7 +289,7 @@ npx @tauri-apps/cli@2 build
 
 # 4. Run 5-Tier Kora-QA (L1-L4; follow skills/kora-qa/SKILL.md for L5 visual audit)
 $env:HTTP_PROXY=""; $env:HTTPS_PROXY=""; $env:ALL_PROXY=""
-python qa/run_qa.py --tiers L1,L2,L3,L4 --compare docs/benchmarks/qa-runs/v4.1.0-rc2.json
+python qa/run_qa.py --tiers L1,L2,L3,L4 --compare docs/benchmarks/qa-runs/v4.2.0-rc4.json
 ```
 
 Verify the MCP binary:
