@@ -1,0 +1,26 @@
+[
+  {
+    "id": "utt-01",
+    "created_at": "2026-12-05T07:00:00Z",
+    "text": "raw kora sqlite",
+    "edited_text": "请用 SQLite WAL 模式，API_KEY=fake_test_secret_0000 仅作测试",
+    "duration_ms": 1850,
+    "model": "v6-mock"
+  },
+  {
+    "id": "utt-02",
+    "created_at": "2026-12-05T07:01:00Z",
+    "text": "Fallback to raw text with 中文识别",
+    "edited_text": "   ",
+    "duration_ms": 920,
+    "model": "v6-mock"
+  },
+  {
+    "id": "utt-empty",
+    "created_at": "2026-12-05T07:02:00Z",
+    "text": "",
+    "edited_text": "",
+    "duration_ms": 100,
+    "model": "v6-mock"
+  }
+]

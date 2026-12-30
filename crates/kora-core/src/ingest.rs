@@ -643,7 +643,7 @@ fn parse_whisperflow_records(path: &Path, events: &mut Vec<NewRawEvent>) -> Kora
         if line.is_empty() {
             continue;
         }
-        let Ok(row) = serde_json::from_str::<serde_json::Value>(line) else {
+        let Ok(mut row) = serde_json::from_str::<serde_json::Value>(line) else {
             continue;
         };
         let asr_raw = row
@@ -669,6 +669,8 @@ fn parse_whisperflow_records(path: &Path, events: &mut Vec<NewRawEvent>) -> Kora
             .and_then(serde_json::Value::as_str)
             .unwrap_or("")
             .to_string();
+        // Sanitize metadata string fields in place without double-counting content spans.
+        redact_json_value(&mut row);
         if let Some(event) = finish_event(
             "whisperflow",
             &session_id,
@@ -683,6 +685,28 @@ fn parse_whisperflow_records(path: &Path, events: &mut Vec<NewRawEvent>) -> Kora
         }
     }
     Ok(())
+}
+
+fn redact_json_value(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::String(text) => {
+            let (redacted, count) = redact_secrets(text);
+            if count > 0 {
+                *text = redacted;
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                redact_json_value(item);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for entry in map.values_mut() {
+                redact_json_value(entry);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn parse_codex_file(path: &Path, events: &mut Vec<NewRawEvent>) {

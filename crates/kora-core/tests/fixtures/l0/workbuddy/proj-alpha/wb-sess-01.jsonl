@@ -1,0 +1,7 @@
+{"type":"session-meta","sessionId":"wb-01","timestamp":"2026-12-04T11:00:00Z"}
+{"type":"function_call","sessionId":"wb-01","timestamp":"2026-12-04T11:00:00Z","name":"shell"}
+{"type":"message","role":"user","sessionId":"wb-01","timestamp":"2026-12-04T11:00:01Z","content":"Keep boot under 200ms; Authorization: Bearer eyJhbGciOiJub25lIn0.eyJzdWIiOiJ0ZXN0LWZpeHR1cmUtMDAwMCJ9.TESTFAKE0000SIGNATURE"}
+
+{"type":"message","sessionId":"wb-01","timestamp":"2026-12-04T11:00:02Z","message":{"role":"assistant","content":[{"type":"reasoning","text":"skip reasoning"},{"type":"output_text","text":"已绑定本地回环端口，start time < 200ms。"}]}}
+{"type":"ai-title","sessionId":"wb-01","timestamp":"2026-12-04T11:00:03Z","title":"Boot optimization"}
+{"type":"message","role":"user","content":"cut
