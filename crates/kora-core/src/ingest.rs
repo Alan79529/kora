@@ -701,7 +701,15 @@ fn redact_json_value(value: &mut serde_json::Value) {
             }
         }
         serde_json::Value::Object(map) => {
-            for entry in map.values_mut() {
+            for (key, entry) in map.iter_mut() {
+                if is_secret_key_name(key) {
+                    if let serde_json::Value::String(text) = entry {
+                        if text != REDACTED && is_secret_value(text) {
+                            *text = REDACTED.to_string();
+                            continue;
+                        }
+                    }
+                }
                 redact_json_value(entry);
             }
         }

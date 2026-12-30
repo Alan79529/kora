@@ -305,19 +305,27 @@ fn l0_replay_whisperflow_redacts_metadata_only_extra_fields() {
     let dir = TempDir::new().unwrap();
     let records_path = dir.path().join("records.jsonl");
     let secret = format!("{}{}", "sk-metaonly-", "0000111122223333");
+    let plain_secret = "plain_metadata_secret_9999";
+    let placeholder_secret = "your_placeholder_key";
     let row = serde_json::json!({
         "record_id": "rec-meta-only",
         "created_at": "2026-12-05T09:00:00Z",
         "asr_raw": "hello",
         "user_corrected": "hello world",
         "diff_terms": [secret],
-        "extra": { "note": format!("leak={secret}") }
+        "extra": {
+            "note": format!("leak={secret}"),
+            "api_key": plain_secret,
+            "backup_token": placeholder_secret
+        }
     });
     fs::write(&records_path, format!("{row}\n")).unwrap();
 
     let events = parse_whisperflow_sources(None, Some(&records_path)).unwrap();
     assert_eq!(events.len(), 1);
     assert!(!events[0].metadata_json.contains(&secret));
+    assert!(!events[0].metadata_json.contains(plain_secret));
+    assert!(events[0].metadata_json.contains(placeholder_secret));
     assert!(events[0].metadata_json.contains("[REDACTED]"));
 }
 
@@ -413,11 +421,13 @@ fn fixtures_guard_self_test_catches_synthetic_leaks() {
         "eyJhbGciOiJIUzI1NiJ9", "REAL_SIG_12345"
     );
     let unallowlisted_env = format!("API_KEY={}", "not_allowlisted_secret_999");
+    let unallowlisted_json_kv = format!("{{\"api_key\":\"{}\"}}", "plain_json_secret_9999");
     let high_entropy = "aB3dE5fG7hJ9kL1mN2pQ4rS6tU8vW0xY2zA9";
 
     let must_flag = [
         ("win-path", r"C:\Users\charlie\secrets.txt"),
         ("win-json-path", r#"{"path":"C:\\Users\\charlie\\kora"}"#),
+        ("win-slash-path", "C:/Users/charlie/kora"),
         ("mac-path", "/Users/john/project"),
         ("linux-path", "/home/smith/.bashrc"),
         ("email", "owner: john@company.io"),
@@ -427,6 +437,7 @@ fn fixtures_guard_self_test_catches_synthetic_leaks() {
         ("aws", unallowlisted_aws.as_str()),
         ("jwt", unallowlisted_jwt.as_str()),
         ("env", unallowlisted_env.as_str()),
+        ("json-kv", unallowlisted_json_kv.as_str()),
         ("entropy", high_entropy),
     ];
 
@@ -552,9 +563,9 @@ fn find_home_path_users(line: &str) -> Vec<String> {
             && bytes[i + 1] == b':'
             && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
         {
-            if let Some(after_sep1) = consume_backslash_sep(bytes, i + 2) {
+            if let Some(after_sep1) = consume_path_sep(bytes, i + 2) {
                 if starts_with_ascii_ci(&bytes[after_sep1..], b"Users") {
-                    if let Some(name_start) = consume_backslash_sep(bytes, after_sep1 + 5) {
+                    if let Some(name_start) = consume_path_sep(bytes, after_sep1 + 5) {
                         if let Some((user, next)) = read_path_segment(line, name_start) {
                             users.push(user);
                             i = next;
@@ -588,15 +599,16 @@ fn find_home_path_users(line: &str) -> Vec<String> {
     users
 }
 
-fn consume_backslash_sep(bytes: &[u8], idx: usize) -> Option<usize> {
-    if idx < bytes.len() && bytes[idx] == b'\\' {
-        if idx + 1 < bytes.len() && bytes[idx + 1] == b'\\' {
-            Some(idx + 2)
-        } else {
-            Some(idx + 1)
-        }
-    } else {
-        None
+fn consume_path_sep(bytes: &[u8], idx: usize) -> Option<usize> {
+    if idx >= bytes.len() {
+        return None;
+    }
+    match bytes[idx] {
+        b'\\' if idx + 1 < bytes.len() && bytes[idx + 1] == b'\\' => Some(idx + 2),
+        b'\\' => Some(idx + 1),
+        b'/' if idx + 1 < bytes.len() && bytes[idx + 1] == b'/' => Some(idx + 2),
+        b'/' => Some(idx + 1),
+        _ => None,
     }
 }
 
@@ -777,6 +789,12 @@ fn find_secret_env_values(line: &str) -> Vec<&str> {
         let mut key_end = sep;
         while key_end > 0 && bytes[key_end - 1].is_ascii_whitespace() {
             key_end -= 1;
+        }
+        if key_end > 0 && matches!(bytes[key_end - 1], b'"' | b'\'') {
+            key_end -= 1;
+            if key_end > 0 && bytes[key_end - 1] == b'\\' {
+                key_end -= 1;
+            }
         }
         let mut key_start = key_end;
         while key_start > 0
