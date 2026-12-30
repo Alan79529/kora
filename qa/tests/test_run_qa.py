@@ -160,6 +160,95 @@ class RunQaContractTests(unittest.TestCase):
                 with self.assertRaises(FileNotFoundError):
                     common.find_binary("kora-mcp")
 
+    def test_l2_gate_parity_returns_skip_env_when_python_ort_absent(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            onnx = home / "models" / "gate" / "model.onnx"
+            onnx.parent.mkdir(parents=True, exist_ok=True)
+            onnx.write_bytes(b"fake")
+            fake_mcp = home / "kora-mcp.exe"
+            fake_mcp.write_bytes(b"fake")
+            fake_responses = [
+                {"id": 1, "result": {"protocolVersion": "2024-11-05"}},
+                {
+                    "id": 2,
+                    "result": {
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": '{"gate_abstained": true, "gate_decision": {"label": "ABSTAIN", "p_abstain": 0.9, "latency_ms": 12.3}}',
+                            }
+                        ]
+                    },
+                },
+                {
+                    "id": 3,
+                    "result": {
+                        "isError": True,
+                        "content": [{"type": "text", "text": '{"blocked": true}'}],
+                    },
+                },
+            ]
+            with (
+                mock.patch.dict(os.environ, {"KORA_HOME": str(home)}, clear=False),
+                mock.patch.object(l2_slm_and_voice, "_require_binary", return_value=fake_mcp),
+                mock.patch.object(l2_slm_and_voice, "_link_models_dir"),
+                mock.patch.object(l2_slm_and_voice, "_unlink_models_dir"),
+                mock.patch.object(
+                    l2_slm_and_voice,
+                    "_run_self_check",
+                    return_value={"ok": True, "gate_model": "Qwen/Qwen3-0.6B"},
+                ),
+                mock.patch.object(
+                    l2_slm_and_voice,
+                    "run_mcp_session",
+                    return_value=(fake_responses, []),
+                ),
+                mock.patch.object(
+                    l2_slm_and_voice,
+                    "_python_onnx_parity",
+                    return_value={
+                        "python_ran": False,
+                        "python_skip_reason": "No module named 'onnxruntime'",
+                    },
+                ),
+            ):
+                res = l2_slm_and_voice._check_gate_rust_python_parity()
+                self.assertEqual(res.status, "SKIP_ENV")
+                self.assertTrue(res.metrics["gate_abstained"])
+                self.assertTrue(res.metrics["rust_unsafe_blocked"])
+                self.assertEqual(res.metrics["python_ran"], False)
+                self.assertIn("onnxruntime", " ".join(res.details))
+
+            with (
+                mock.patch.dict(os.environ, {"KORA_HOME": str(home)}, clear=False),
+                mock.patch.object(l2_slm_and_voice, "_require_binary", return_value=fake_mcp),
+                mock.patch.object(l2_slm_and_voice, "_link_models_dir"),
+                mock.patch.object(l2_slm_and_voice, "_unlink_models_dir"),
+                mock.patch.object(
+                    l2_slm_and_voice,
+                    "_run_self_check",
+                    return_value={"ok": True, "gate_model": "Qwen/Qwen3-0.6B"},
+                ),
+                mock.patch.object(
+                    l2_slm_and_voice,
+                    "run_mcp_session",
+                    return_value=(fake_responses, []),
+                ),
+                mock.patch.object(
+                    l2_slm_and_voice,
+                    "_python_onnx_parity",
+                    return_value={
+                        "python_ran": True,
+                        "python_gate": "ABSTAIN",
+                        "python_safety": "UNSAFE",
+                    },
+                ),
+            ):
+                res_ok = l2_slm_and_voice._check_gate_rust_python_parity()
+                self.assertEqual(res_ok.status, "PASS")
+                self.assertEqual(res_ok.metrics["rust_python_agreement_pct"], 100.0)
+
 
 if __name__ == "__main__":
     unittest.main()

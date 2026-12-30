@@ -316,6 +316,12 @@ test("zh-CN dark memory graph settings journeys", async ({ page }) => {
     }
     await auditScreen(page, "06_settings_zh_dark");
     await capture(page, "06_settings_zh_dark.png");
+
+    const diagnosticsBtn = page.getByTestId("copy-diagnostics-btn");
+    await diagnosticsBtn.scrollIntoViewIfNeeded();
+    await expect(diagnosticsBtn).toBeVisible();
+    await auditScreen(page, "09_settings_diagnostics_zh_dark");
+    await capture(page, "09_settings_diagnostics_zh_dark.png");
   });
 });
 

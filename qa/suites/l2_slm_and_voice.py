@@ -319,13 +319,18 @@ def _check_gate_rust_python_parity() -> CheckResult:
                 )
         else:
             details.append(str(python_metrics.get("python_skip_reason", "Python ONNX check skipped")))
+            return _result(
+                check_id,
+                "SKIP_ENV",
+                "Rust gate abstained and blocked unsafe remember; Python ONNX parity skipped",
+                metrics,
+                details,
+            )
 
         return _result(
             check_id,
             "PASS",
-            "Rust gate abstained, blocked unsafe remember, and Python ONNX agreed"
-            if python_metrics.get("python_ran")
-            else "Rust gate abstained and blocked unsafe remember",
+            "Rust gate abstained, blocked unsafe remember, and Python ONNX agreed",
             metrics,
             details,
         )

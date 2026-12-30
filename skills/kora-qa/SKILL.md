@@ -47,7 +47,7 @@ Open **every** PNG image in `qa/artifacts/<run-id>/screenshots/` using your visu
 10. Overall commercial product trustworthiness
 
 Record:
-- A 1–5 score for each of the 10 items + overall average.
+- A 1–5 score for each of the 10 items + overall arithmetic average computed deterministically as `round(sum(scores) / 10, 2)` (no manual truncation).
 - Explicit P0 / P1 / P2 visual findings with exact screenshot filename & pixel region.
 - Pass gate: **average `>= 4.3 / 5.0`**, **every item `>= 4 / 5`**, and **`0` P0 visual defects**.
 
