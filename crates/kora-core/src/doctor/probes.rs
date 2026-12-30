@@ -138,7 +138,7 @@ pub(crate) fn probe_local_service(
     let Some((host, port)) = parse_host_port(url) else {
         return ServiceProbe {
             name: name.to_string(),
-            url: clean_url,
+            url: "[invalid url omitted]".to_string(),
             host: String::new(),
             port: 0,
             status: "invalid_url".to_string(),
@@ -207,8 +207,7 @@ pub(crate) fn probe_local_service(
         };
     }
     let response = read_limited(&mut stream, MAX_HTTP_RESPONSE_BYTES);
-    let text = String::from_utf8_lossy(&response);
-    let Some((status_code, body)) = parse_http_response(&text) else {
+    let Some((status_code, body)) = parse_http_response(&response) else {
         return ServiceProbe {
             name: name.to_string(),
             url: clean_url,
@@ -297,10 +296,9 @@ fn resolve_loopback_addrs(host: &str, port: u16) -> Vec<SocketAddr> {
         .unwrap_or_default()
 }
 
-fn parse_http_response(raw: &str) -> Option<(u16, String)> {
-    let (head, body) = raw
-        .split_once("\r\n\r\n")
-        .or_else(|| raw.split_once("\n\n"))?;
+fn parse_http_response(raw: &[u8]) -> Option<(u16, String)> {
+    let (head_bytes, body_bytes) = split_http_head_body(raw)?;
+    let head = String::from_utf8_lossy(head_bytes);
     let status_line = head.lines().next()?;
     let mut parts = status_line.split_whitespace();
     let proto = parts.next()?;
@@ -314,32 +312,49 @@ fn parse_http_response(raw: &str) -> Option<(u16, String)> {
                 && value.to_ascii_lowercase().contains("chunked")
         })
     });
-    let decoded = if is_chunked {
-        decode_chunked_body(body).unwrap_or_else(|| body.trim().to_string())
+    let decoded_bytes = if is_chunked {
+        decode_chunked_body(body_bytes)?
     } else {
-        body.trim().to_string()
+        body_bytes.to_vec()
     };
-    Some((code, decoded))
+    Some((
+        code,
+        String::from_utf8_lossy(&decoded_bytes).trim().to_string(),
+    ))
 }
 
-fn decode_chunked_body(raw: &str) -> Option<String> {
-    let mut out = String::new();
+fn split_http_head_body(raw: &[u8]) -> Option<(&[u8], &[u8])> {
+    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+        return Some((&raw[..pos], &raw[pos + 4..]));
+    }
+    if let Some(pos) = raw.windows(2).position(|w| w == b"\n\n") {
+        return Some((&raw[..pos], &raw[pos + 2..]));
+    }
+    None
+}
+
+fn decode_chunked_body(raw: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
     let mut rest = raw;
     loop {
-        let rest_trimmed = rest.trim_start_matches(['\r', '\n']);
-        let (size_line, after_size) = rest_trimmed
-            .split_once("\r\n")
-            .or_else(|| rest_trimmed.split_once('\n'))?;
-        let size_hex = size_line.split(';').next()?.trim();
+        while let Some(b'\r' | b'\n') = rest.first() {
+            rest = &rest[1..];
+        }
+        let (size_line, after_size) = if let Some(pos) = rest.windows(2).position(|w| w == b"\r\n") {
+            (&rest[..pos], &rest[pos + 2..])
+        } else {
+            let pos = rest.iter().position(|&b| b == b'\n')?;
+            (&rest[..pos], &rest[pos + 1..])
+        };
+        let size_str = std::str::from_utf8(size_line).ok()?;
+        let size_hex = size_str.split(';').next()?.trim();
         let size = usize::from_str_radix(size_hex, 16).ok()?;
         if size == 0 {
-            return Some(out.trim().to_string());
+            return Some(out);
         }
-        if after_size.len() < size {
-            return None;
-        }
-        out.push_str(&after_size[..size]);
-        rest = &after_size[size..];
+        let chunk = after_size.get(..size)?;
+        out.extend_from_slice(chunk);
+        rest = after_size.get(size..)?;
     }
 }
 
@@ -567,7 +582,10 @@ pub(crate) fn probe_command_self_check_in(
     timeout: Duration,
 ) -> ClientSelfCheckResult {
     let mut cmd = Command::new(command);
-    cmd.arg("--kora-home").arg(scratch_home).arg("--self-check");
+    cmd.current_dir(scratch_home)
+        .arg("--kora-home")
+        .arg(scratch_home)
+        .arg("--self-check");
     apply_no_window(&mut cmd);
     let Some((code, stdout, stderr)) = run_command_bounded(&mut cmd, timeout) else {
         return ClientSelfCheckResult {

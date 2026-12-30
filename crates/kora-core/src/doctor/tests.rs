@@ -167,6 +167,73 @@ fn loopback_probe_distinguishes_healthy_conflict_not_running_and_remote() {
     );
     t_chunked.join().expect("join chunked");
     assert_eq!(chunked.status, "healthy", "{chunked:?}");
+
+    // Multi-chunk UTF-8 split mid-character must never panic.
+    let utf8_body = "{\"kora_home\":\"~/中文\",\"active_memory_count\":0}".as_bytes();
+    let split = utf8_body
+        .iter()
+        .position(|&b| b >= 0x80)
+        .expect("multibyte utf8")
+        + 1;
+    let mut split_resp = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
+    for part in [&utf8_body[..split], &utf8_body[split..]] {
+        split_resp.extend_from_slice(format!("{:x}\r\n", part.len()).as_bytes());
+        split_resp.extend_from_slice(part);
+        split_resp.extend_from_slice(b"\r\n");
+    }
+    split_resp.extend_from_slice(b"0\r\n\r\n");
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind utf8 chunked");
+    let utf8_port = listener.local_addr().expect("addr").port();
+    let t_utf8 = std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut buf = [0u8; 512];
+            let _ = stream.read(&mut buf);
+            let _ = stream.write_all(&split_resp);
+            let _ = stream.flush();
+        }
+    });
+    let utf8_chunked = probe_local_service(
+        "kora-server",
+        &format!("http://127.0.0.1:{utf8_port}"),
+        LocalServiceKind::Kora,
+        Duration::from_millis(500),
+    );
+    t_utf8.join().expect("join utf8 chunked");
+    assert_eq!(utf8_chunked.status, "healthy", "{utf8_chunked:?}");
+
+    // Binary / invalid UTF-8 chunked response must return port_conflict without panicking.
+    let bin_resp = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\n\xff\xfe\xfd\r\n0\r\n\r\n";
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind bin chunked");
+    let bin_port = listener.local_addr().expect("addr").port();
+    let t_bin = std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut buf = [0u8; 512];
+            let _ = stream.read(&mut buf);
+            let _ = stream.write_all(bin_resp);
+            let _ = stream.flush();
+        }
+    });
+    let bin_chunked = probe_local_service(
+        "kora-server",
+        &format!("http://127.0.0.1:{bin_port}"),
+        LocalServiceKind::Kora,
+        Duration::from_millis(500),
+    );
+    t_bin.join().expect("join bin chunked");
+    assert_eq!(bin_chunked.status, "port_conflict", "{bin_chunked:?}");
+
+    // Malformed remote URL omits raw hostname.
+    let invalid = probe_local_service(
+        "whisperflow-asr",
+        "http://private.internal.example:notaport",
+        LocalServiceKind::WhisperFlow,
+        Duration::from_millis(200),
+    );
+    assert_eq!(invalid.status, "invalid_url");
+    assert!(
+        !invalid.url.contains("private.internal.example"),
+        "invalid={invalid:?}"
+    );
 }
 
 #[test]
