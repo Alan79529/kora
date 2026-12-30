@@ -117,7 +117,7 @@
       "status": "PASS",
       "duration_ms": 4041.57,
       "metrics": {
-        "onnx_path": "D:\\kora_data\\models\\gate\\model.onnx",
+        "onnx_path": "<KORA_HOME>\\\\models\\\\gate\\\\model.onnx",
         "self_check_ok": true,
         "gate_model": "Qwen/Qwen3-0.6B",
         "rust_session_ms": 3691.07,
@@ -336,5 +336,24 @@
     "screenshots/06_settings_zh_dark.png",
     "screenshots/07_memory_en_dark.png",
     "screenshots/08_settings_en_light.png"
-  ]
+  ],
+  "l5_visual_audit": {
+    "screenshots_dir": "qa/artifacts/v4.2.0-rc4/screenshots",
+    "scores": {
+      "visual_calm_whitespace": 5.0,
+      "typography_hierarchy": 5.0,
+      "light_dark_contrast": 5.0,
+      "alignment_grid_precision": 5.0,
+      "zero_clip_overlap_crush": 5.0,
+      "zero_raw_code_syntax": 5.0,
+      "localization_polish": 4.5,
+      "iconography_consistency": 4.5,
+      "modal_elevation_focus": 5.0,
+      "commercial_trustworthiness": 4.5
+    },
+    "average_score": 4.8,
+    "p0_defects": 0,
+    "p1_defects": 0,
+    "verdict": "PASS"
+  }
 }

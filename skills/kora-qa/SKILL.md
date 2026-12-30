@@ -23,7 +23,7 @@ python qa/run_qa.py --tiers L1,L2,L3,L4
 Optional flags:
 - `--tiers L1,L3,L4` — run a targeted subset when iterating quickly.
 - `--compare docs/benchmarks/qa-runs/<previous>.json` — compute regression deltas (latency spikes `> +25%`, accuracy drops `> -1.0 pt`, newly failing checks).
-- `--run-id v4.2.0-rc1` — stamp a deterministic artifact folder under `qa/artifacts/<run-id>/`.
+- `--run-id v4.2.0-rc4` — stamp a deterministic artifact folder under `qa/artifacts/<run-id>/`.
 
 The runner spawns isolated temporary vaults (never mutating the user's real `$KORA_HOME`), writes `qa/artifacts/<run-id>/qa-report.json`, and captures fixed-viewport Playwright screenshots across all 4 quadrants (`zh-CN`/`en` × `light`/`dark`) under `qa/artifacts/<run-id>/screenshots/`.
 

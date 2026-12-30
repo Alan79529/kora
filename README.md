@@ -146,7 +146,7 @@ Every release is gated by [`Kora-QA`](docs/benchmarks/kora-qa-standard.md), a ve
 | Tier | Scope | `v4.2.0` Baseline ([Full Report](docs/benchmarks/qa-runs/v4.2.0-rc4.md)) |
 | :---: | :--- | :--- |
 | **L1** | Core Engine &amp; Perf (1 MB import, `/health` p99, 4-agent WAL, 6-source L0 redaction, Dreaming guard) | **5 / 5 PASS** · 40 files in `0.60 s`, `/health` p99 **`24.4 ms`**, `0` leaks |
-| **L2** | Local `Kora-Gate` SLM (`exp03b` + real Rust `ort` ONNX) + WhisperFlow `:18000` shared voice link | **3 / 3 Mandatory PASS** (`p_abstain=0.8605`, injection blocked, mock hotwords `200` + outage `502`) |
+| **L2** | Local `Kora-Gate` SLM (`exp03b` + real Rust `ort` ONNX) + WhisperFlow `:18000` shared voice link | **PASS (local parity note)** (`exp03b` + `20/20` pytest, Rust gate `p_abstain=0.8605` &amp; injection blocked, mock hotwords `200`/`502`; local Python `onnxruntime` absent) |
 | **L3** | Strict JSON Schema, multi-version MCP protocol negotiation &amp; 10-client config roundtrip | **4 / 4 PASS** · 6 tools `0` errors, 3 MCP versions negotiated, `15 / 15` client replay &amp; guard tests |
 | **L4** | Playwright 4-quadrant E2E (`zh-CN`/`en` × `light`/`dark`, `1440×900` + `1024×700`) + 5 DOM invariants | **6 / 6 PASS** · `0` console errors, `0` overflow, `0` button crush, `0` badge splits, `0` code leaks |
 | **L5** | Multimodal Agent Apple HIG Visual Audit (10-point rubric across 8 fixed-viewport screenshots) | **PASS · `4.80 / 5.00`** · `0` P0 / `0` P1 defects |
@@ -259,12 +259,12 @@ Measured on compiled release binaries (`#![forbid(unsafe_code)]` Rust + SQLite W
 | Metric | Measured Result |
 | :--- | :--- |
 | 6-source L0 transcript ingest (21,696 real events across all 6 hosts, 171 secrets redacted, 0 dupes · `v4.1.0`) | **10.96 s** |
-| Bulk folder import (40 Markdown files, 1.00 MB, FTS5 + graph commit, idempotent re-import `0` · `v4.2.0`) | **0.60 s** |
+| Bulk folder import (40 Markdown files, 1.00 MB, FTS5 + graph commit, idempotent re-import `0` · `v4.2.0-rc4`) | **0.60 s** |
 | Concurrent `GET /health` during bulk import (`v4.2.0-rc4`) | **24.4 ms p99 · 0 errors** |
-| 4 concurrent `kora-mcp` subprocesses + 20 HTTP WAL reads | **0 errors · 0 `SQLITE_BUSY`** |
-| `Kora-Gate` 0.6B FP16 ONNX single-step inference (idle AVX2 CPU) | **187.9 ms (Gate) · 269.1 ms (Relation)** |
-| C++ ONNX Runtime batch embedding (`bge-small-zh-v1.5`, 256 tokens, CPU) | **18.7 ms** |
-| Desktop cold window launch | **< 200 ms** |
+| 4 concurrent `kora-mcp` subprocesses + 20 HTTP WAL reads (`v4.2.0-rc4`) | **0 errors · 0 `SQLITE_BUSY`** |
+| `Kora-Gate` 0.6B FP16 ONNX single-step inference (idle AVX2 CPU · `v4.1.0`) | **187.9 ms (Gate) · 269.1 ms (Relation)** |
+| C++ ONNX Runtime batch embedding (`bge-small-zh-v1.5`, 256 tokens, CPU · `v4.1.0`) | **18.7 ms** |
+| Desktop cold window launch (`v4.1.0`) | **< 200 ms** |
 
 ---
 
