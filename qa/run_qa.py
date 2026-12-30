@@ -76,6 +76,21 @@ def parse_tiers(raw: str) -> list[str]:
     return tiers
 
 
+def parse_check_ids(raw: str, valid_ids: set[str], flag_name: str) -> list[str]:
+    ids: list[str] = []
+    seen: set[str] = set()
+    for item in raw.split(","):
+        check_id = item.strip()
+        if not check_id:
+            continue
+        if check_id not in valid_ids:
+            raise ValueError(f"unknown check id {check_id!r} for {flag_name}")
+        if check_id not in seen:
+            seen.add(check_id)
+            ids.append(check_id)
+    return ids
+
+
 def registry_checks_for_tier(registry: dict[str, Any], tier: str) -> list[dict[str, Any]]:
     return [check for check in registry.get("checks", []) if check.get("tier") == tier]
 
@@ -243,23 +258,40 @@ def compare_reports(previous: dict[str, Any], current_checks: list[dict[str, Any
     return regressions
 
 
-def summarize(checks: list[dict[str, Any]], registry: dict[str, Any]) -> dict[str, Any]:
+def summarize(
+    checks: list[dict[str, Any]],
+    registry: dict[str, Any],
+    required_ids: list[str] | None = None,
+) -> dict[str, Any]:
     mandatory_ids = {
         str(item["id"]) for item in registry.get("checks", []) if item.get("mandatory") is True
     }
     counts = {"PASS": 0, "FAIL": 0, "SKIP_ENV": 0}
     mandatory_failed = 0
+    statuses_by_id: dict[str, list[str]] = {}
     for check in checks:
+        check_id = str(check.get("id", ""))
         status = str(check.get("status", "FAIL"))
         counts[status] = counts.get(status, 0) + 1
-        if check.get("id") in mandatory_ids and status == "FAIL":
+        statuses_by_id.setdefault(check_id, []).append(status)
+        if check_id in mandatory_ids and status == "FAIL":
             mandatory_failed += 1
+    required_failures: list[str] = []
+    for req_id in required_ids or []:
+        statuses = statuses_by_id.get(req_id)
+        if not statuses:
+            required_failures.append(f"{req_id}: missing")
+        elif any(status != "PASS" for status in statuses):
+            bad = ", ".join(status for status in statuses if status != "PASS")
+            required_failures.append(f"{req_id}: {bad}")
     return {
         "total": len(checks),
         "passed": counts.get("PASS", 0),
         "failed": counts.get("FAIL", 0),
         "skipped": counts.get("SKIP_ENV", 0),
         "mandatory_failed": mandatory_failed,
+        "required_failed": len(required_failures),
+        "required_failures": required_failures,
     }
 
 
@@ -298,6 +330,7 @@ def write_summary_md(path: Path, report: dict[str, Any]) -> None:
         f"- failed: {summary['failed']}",
         f"- skipped: {summary['skipped']}",
         f"- mandatory_failed: {summary['mandatory_failed']}",
+        f"- required_failed: {summary['required_failed']}",
         "",
         "| Status | Tier | Check | ms | Message |",
         "| :--- | :--- | :--- | ---: | :--- |",
@@ -308,6 +341,10 @@ def write_summary_md(path: Path, report: dict[str, Any]) -> None:
             f"| {check.get('status')} | {check.get('tier')} | `{check.get('id')}` | "
             f"{float(check.get('duration_ms', 0.0)):.1f} | {message} |"
         )
+    if summary.get("required_failures"):
+        lines.extend(["", "## Required Check Failures", ""])
+        for failure in summary["required_failures"]:
+            lines.append(f"- `{failure}`")
     if report.get("regressions"):
         lines.extend(["", "## Regressions", ""])
         for item in report["regressions"]:
@@ -318,6 +355,16 @@ def write_summary_md(path: Path, report: dict[str, Any]) -> None:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Run Kora-QA deterministic tiers")
     parser.add_argument("--tiers", default="L1,L2,L3,L4", help="Comma-separated tiers, e.g. L1,L2,L3,L4")
+    parser.add_argument(
+        "--checks",
+        default="",
+        help="Optional comma-separated check IDs to run and include",
+    )
+    parser.add_argument(
+        "--require-checks",
+        default="",
+        help="Optional comma-separated check IDs that must PASS (FAIL, SKIP_ENV, or missing fails)",
+    )
     parser.add_argument("--run-id", default="", help="Artifact folder name (default: UTC timestamp)")
     parser.add_argument("--compare", default="", help="Previous qa-report.json for regression checks")
     return parser
@@ -327,6 +374,31 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     registry = load_registry()
     tiers = parse_tiers(args.tiers)
+    registry_by_id = {
+        str(item["id"]): str(item.get("tier", ""))
+        for item in registry.get("checks", [])
+        if isinstance(item, dict) and item.get("id")
+    }
+    valid_ids = set(registry_by_id)
+    try:
+        selected_list = parse_check_ids(args.checks, valid_ids, "--checks") if args.checks else []
+        required_ids = (
+            parse_check_ids(args.require_checks, valid_ids, "--require-checks")
+            if args.require_checks
+            else []
+        )
+        tier_set = set(tiers)
+        wrong_tier = [cid for cid in selected_list if registry_by_id[cid] not in tier_set]
+        if wrong_tier:
+            raise ValueError(
+                f"--checks entries belong to tiers not in --tiers ({','.join(tiers)}): "
+                + ", ".join(wrong_tier)
+            )
+    except ValueError as err:
+        print(f"error: {err}", file=sys.stderr)
+        return 2
+
+    selected_checks: set[str] | None = set(selected_list) if selected_list else None
     run_id = args.run_id.strip() or utc_run_id()
     artifact_dir = QA_ROOT / "artifacts" / run_id
     screenshot_dir = artifact_dir / "screenshots"
@@ -340,12 +412,20 @@ def main(argv: list[str] | None = None) -> int:
         "registry": registry,
         "repo_root": str(REPO_ROOT),
         "tiers": tiers,
+        "selected_checks": selected_checks,
     }
 
     checks: list[CheckResult] = []
     for tier in tiers:
         try:
-            checks.extend(run_tier(tier, context, registry))
+            tier_results = run_tier(tier, context, registry)
+            if selected_checks is not None:
+                tier_results = [
+                    item
+                    for item in tier_results
+                    if item.id in selected_checks or item.id.endswith(".suite_crash")
+                ]
+            checks.extend(tier_results)
         except Exception as err:  # noqa: BLE001
             checks.append(
                 CheckResult(
@@ -367,12 +447,13 @@ def main(argv: list[str] | None = None) -> int:
         regressions = compare_reports(previous, check_dicts)
 
     screenshots = sorted(str(path.relative_to(artifact_dir)).replace("\\", "/") for path in screenshot_dir.rglob("*") if path.is_file())
+    summary = summarize(check_dicts, registry, required_ids=required_ids)
     report = {
         "schema_version": "1.0",
         "run_id": run_id,
         "git_sha": git_sha(),
         "timestamp": datetime.now(timezone.utc).isoformat(),
-        "summary": summarize(check_dicts, registry),
+        "summary": summary,
         "checks": check_dicts,
         "regressions": regressions,
         "screenshots": screenshots,
@@ -384,18 +465,20 @@ def main(argv: list[str] | None = None) -> int:
 
     print(render_table(check_dicts))
     print()
-    summary = report["summary"]
     print(
         f"Kora-QA {run_id}: {summary['passed']} passed, {summary['failed']} failed, "
-        f"{summary['skipped']} skipped, {summary['mandatory_failed']} mandatory failed"
+        f"{summary['skipped']} skipped, {summary['mandatory_failed']} mandatory failed, "
+        f"{summary['required_failed']} required failed"
     )
+    if summary["required_failures"]:
+        print(f"Required failures: {', '.join(summary['required_failures'])}")
     if regressions:
         print(f"Regressions: {len(regressions)}")
         for item in regressions:
             print(f"  - {item.get('id')}: {item.get('message')}")
     print(f"Report: {report_path}")
 
-    if summary["mandatory_failed"] or regressions:
+    if summary["mandatory_failed"] or summary["required_failed"] or regressions:
         return 1
     return 0
 

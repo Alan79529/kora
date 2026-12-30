@@ -48,13 +48,18 @@ CLI_NAMES = ("claude", "agent", "codex", "cursor", "opencode")
 
 
 def run(context: dict) -> list[CheckResult]:
-    """Execute all L3 checks and return one CheckResult per check id."""
-    del context
+    """Execute requested L3 checks (or all checks when selected_checks is None)."""
+    selected = (context or {}).get("selected_checks")
+    registry = (
+        ("L3.mcp_strict_schema", _check_mcp_strict_schema),
+        ("L3.mcp_protocol_negotiation", _check_mcp_protocol_negotiation),
+        ("L3.client_config_roundtrip", _check_client_config_roundtrip),
+        ("L3.live_cli_smoke", _check_live_cli_smoke),
+    )
     return [
-        _timed("L3.mcp_strict_schema", _check_mcp_strict_schema),
-        _timed("L3.mcp_protocol_negotiation", _check_mcp_protocol_negotiation),
-        _timed("L3.client_config_roundtrip", _check_client_config_roundtrip),
-        _timed("L3.live_cli_smoke", _check_live_cli_smoke),
+        _timed(check_id, fn)
+        for check_id, fn in registry
+        if selected is None or check_id in selected
     ]
 
 

@@ -99,7 +99,11 @@ jobs:
           workspaces: |
             apps/kora-desktop/src-tauri -> target
 
-      - name: Stage placeholder Tauri resources
+      # Compile-only Linux placeholders: required solely so tauri::generate_context!()
+      # resolves bundle.resources paths during cargo test/clippy. Never package or ship
+      # these 0-byte files — real Windows binaries and ONNX Runtime DLLs are staged and
+      # PE/smoke-verified in .github/workflows/release.yml.
+      - name: Stage Linux compile-only placeholder Tauri resources
         working-directory: .
         run: |
           mkdir -p apps/kora-desktop/dist apps/kora-desktop/src-tauri/resources
@@ -173,7 +177,10 @@ jobs:
             . -> target
             apps/kora-desktop/src-tauri -> target
 
-      - name: Stage placeholder Tauri resources
+      # Compile-only Linux placeholders required solely for L3.client_config_roundtrip
+      # (`cargo test --manifest-path apps/kora-desktop/src-tauri/Cargo.toml agent_connect::tests`).
+      # Not used by kora-mcp or kora-server, which are built from source below and never shipped from here.
+      - name: Stage Linux compile-only placeholder Tauri resources
         run: |
           mkdir -p apps/kora-desktop/dist apps/kora-desktop/src-tauri/resources
           touch \
@@ -182,10 +189,21 @@ jobs:
             apps/kora-desktop/src-tauri/resources/kora-mcp.exe
 
       - name: Build kora-mcp and kora-server (release)
-        run: cargo build --release -p kora-mcp -p kora-server
+        run: |
+          cargo build --release -p kora-mcp -p kora-server
+          test -x target/release/kora-mcp && test -x target/release/kora-server
 
-      - name: Run lightweight Kora-QA (L1, L3)
-        run: python3 qa/run_qa.py --tiers L1,L3 --run-id "ci-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+      - name: Run Kora-QA (L1, weight-free L2, L3)
+        env:
+          HTTP_PROXY: ""
+          HTTPS_PROXY: ""
+          ALL_PROXY: ""
+          NO_PROXY: "127.0.0.1,localhost"
+        run: |
+          python3 qa/run_qa.py \
+            --tiers L1,L2,L3 \
+            --require-checks L1.import_throughput,L1.concurrent_health,L1.wal_multi_agent,L1.l0_redaction_and_dedup,L1.dream_noise_and_quality,L2.gate_devbench,L2.voice_contract_mock,L3.mcp_strict_schema,L3.mcp_protocol_negotiation,L3.client_config_roundtrip \
+            --run-id "ci-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
 
       - name: Upload Kora-QA report
         if: always()
@@ -193,5 +211,71 @@ jobs:
         with:
           name: kora-qa-report
           path: qa/artifacts/ci-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 14
+          if-no-files-found: ignore
+
+  kora-qa-l4:
+    name: kora-qa-l4
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cargo cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            apps/kora-desktop/package-lock.json
+            qa/e2e/package-lock.json
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install desktop frontend deps
+        working-directory: apps/kora-desktop
+        run: npm ci
+
+      - name: Install Playwright E2E deps
+        working-directory: qa/e2e
+        run: npm ci
+
+      - name: Install Playwright Chromium
+        working-directory: qa/e2e
+        run: npx playwright install --with-deps chromium
+
+      - name: Build kora-server (release)
+        run: |
+          cargo build --release -p kora-server
+          test -x target/release/kora-server
+
+      - name: Run Kora-QA L4 (Playwright HIG & E2E)
+        env:
+          HTTP_PROXY: ""
+          HTTPS_PROXY: ""
+          ALL_PROXY: ""
+          NO_PROXY: "127.0.0.1,localhost"
+        run: |
+          python3 qa/run_qa.py \
+            --tiers L4 \
+            --checks L4.e2e_journeys,L4.zero_console_errors,L4.zero_horizontal_overflow,L4.button_aspect_guard,L4.badge_alignment_guard,L4.zero_code_leak_guard \
+            --require-checks L4.e2e_journeys,L4.zero_console_errors,L4.zero_horizontal_overflow,L4.button_aspect_guard,L4.badge_alignment_guard,L4.zero_code_leak_guard \
+            --run-id "ci-l4-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+
+      - name: Upload Kora-QA L4 report and screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kora-qa-l4-report
+          path: qa/artifacts/ci-l4-${{ github.run_id }}-${{ github.run_attempt }}
           retention-days: 14
           if-no-files-found: ignore
