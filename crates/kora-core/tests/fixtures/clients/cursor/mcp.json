@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "postgres-readonly": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-postgres", "postgresql://dev@localhost:5432/kora_test"],
+      "env": {
+        "PGSSLMODE": "disable"
+      }
+    },
+    "linear": {
+      "url": "https://mcp.example.com/linear/sse",
+      "headers": {
+        "Authorization": "Bearer your_token_here"
+      }
+    }
+  }
+}

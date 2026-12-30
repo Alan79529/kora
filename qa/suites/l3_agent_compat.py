@@ -244,43 +244,69 @@ def _check_mcp_protocol_negotiation() -> CheckResult:
 
 def _check_client_config_roundtrip() -> CheckResult:
     check_id = "L3.client_config_roundtrip"
-    manifest = REPO_ROOT / "apps" / "kora-desktop" / "src-tauri" / "Cargo.toml"
-    completed = subprocess.run(
-        [
-            "cargo",
-            "test",
-            "--manifest-path",
-            str(manifest),
-            "agent_connect::tests",
-        ],
-        cwd=str(REPO_ROOT),
-        env=clean_env(),
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=900,
-        check=False,
-    )
-    output = (completed.stdout or "") + "\n" + (completed.stderr or "")
-    passed = _count_cargo_passed(output)
-    metrics = {
-        "exit_code": completed.returncode,
-        "passed_tests": passed,
-    }
-    if completed.returncode != 0:
-        tail = output.strip().splitlines()[-30:]
-        return _result(
-            check_id,
-            "FAIL",
-            f"cargo test agent_connect::tests exited {completed.returncode}",
-            metrics,
-            tail,
+    commands = [
+        ("clients_unit", ["cargo", "test", "-p", "kora-core", "--lib", "clients::tests"]),
+        ("clients_replay", ["cargo", "test", "-p", "kora-core", "--test", "client_config_replay"]),
+        (
+            "fixtures_guard",
+            [
+                "cargo",
+                "test",
+                "-p",
+                "kora-core",
+                "--test",
+                "l0_replay_fixtures",
+                "fixtures_guard",
+            ],
+        ),
+    ]
+    total_passed = 0
+    metrics: dict[str, Any] = {}
+    for label, cmd in commands:
+        completed = subprocess.run(
+            cmd,
+            cwd=str(REPO_ROOT),
+            env=clean_env(),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=900,
+            check=False,
         )
+        output = (completed.stdout or "") + "\n" + (completed.stderr or "")
+        passed = _count_cargo_passed(output)
+        metrics[f"{label}_exit"] = completed.returncode
+        metrics[f"{label}_passed"] = passed
+        total_passed += passed
+        if completed.returncode != 0:
+            metrics["exit_code"] = completed.returncode
+            metrics["passed_tests"] = total_passed
+            tail = output.strip().splitlines()[-30:]
+            return _result(
+                check_id,
+                "FAIL",
+                f"{' '.join(cmd)} exited {completed.returncode}",
+                metrics,
+                tail,
+            )
+        if passed == 0:
+            metrics["exit_code"] = 1
+            metrics["passed_tests"] = total_passed
+            tail = output.strip().splitlines()[-30:]
+            return _result(
+                check_id,
+                "FAIL",
+                f"{' '.join(cmd)} matched 0 tests",
+                metrics,
+                tail,
+            )
+    metrics["exit_code"] = 0
+    metrics["passed_tests"] = total_passed
     return _result(
         check_id,
         "PASS",
-        f"agent_connect tests passed ({passed})",
+        f"shared client registry, 4-dialect replay fixtures, and anti-leak guard passed ({total_passed})",
         metrics,
     )
 
