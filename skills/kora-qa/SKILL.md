@@ -22,12 +22,12 @@ python qa/run_qa.py --tiers L1,L2,L3,L4
 
 Optional flags:
 - `--tiers L1,L3,L4` — run a targeted subset when iterating quickly.
-- `--compare docs/benchmarks/qa-runs/<previous>.json` — compute regression deltas (latency spikes `> +25%`, accuracy drops `> -1.0 pt`, newly failing checks).
+- `--compare docs/benchmarks/qa-runs/<previous>.json` — compute regression deltas (latency spikes `> +25%`, accuracy drops `> -1.0 pt`, `PASS -> FAIL` checks, and `PASS -> SKIP_ENV` downgrades on `mandatory: true` checks).
 - `--run-id v4.2.0-rc4` — stamp a deterministic artifact folder under `qa/artifacts/<run-id>/`.
 
 The runner spawns isolated temporary vaults (never mutating the user's real `$KORA_HOME`), writes `qa/artifacts/<run-id>/qa-report.json`, and captures fixed-viewport Playwright screenshots across all 4 quadrants (`zh-CN`/`en` × `light`/`dark`) under `qa/artifacts/<run-id>/screenshots/`.
 
-**Stop & Fix Rule**: If any mandatory check in L1–L4 reports `FAIL`, inspect the exact failure details in `qa-report.json` before proceeding to L5.
+**Stop & Fix Rule**: If any mandatory check in L1–L4 reports `FAIL`, inspect the exact failure details in `qa-report.json` before proceeding to L5. Also review any `SKIP_ENV` on `mandatory: true` checks (e.g., pass `--require-checks L2.gate_rust_python_parity` on release-gate workstations with Python `onnxruntime` installed so missing runtimes cannot skip silently).
 
 ---
 
@@ -47,7 +47,7 @@ Open **every** PNG image in `qa/artifacts/<run-id>/screenshots/` using your visu
 10. Overall commercial product trustworthiness
 
 Record:
-- A 1–5 score for each of the 10 items + overall average.
+- A 1–5 score for each of the 10 items + overall arithmetic average computed deterministically as `round(sum(scores) / 10, 2)` (no manual truncation).
 - Explicit P0 / P1 / P2 visual findings with exact screenshot filename & pixel region.
 - Pass gate: **average `>= 4.3 / 5.0`**, **every item `>= 4 / 5`**, and **`0` P0 visual defects**.
 

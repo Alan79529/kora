@@ -160,6 +160,134 @@ class RunQaContractTests(unittest.TestCase):
                 with self.assertRaises(FileNotFoundError):
                     common.find_binary("kora-mcp")
 
+    def test_l2_gate_parity_returns_skip_env_when_python_ort_absent(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            onnx = home / "models" / "gate" / "model.onnx"
+            onnx.parent.mkdir(parents=True, exist_ok=True)
+            onnx.write_bytes(b"fake")
+            fake_mcp = home / "kora-mcp.exe"
+            fake_mcp.write_bytes(b"fake")
+            fake_responses = [
+                {"id": 1, "result": {"protocolVersion": "2024-11-05"}},
+                {
+                    "id": 2,
+                    "result": {
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": '{"gate_abstained": true, "gate_decision": {"label": "ABSTAIN", "p_abstain": 0.9, "latency_ms": 12.3}}',
+                            }
+                        ]
+                    },
+                },
+                {
+                    "id": 3,
+                    "result": {
+                        "isError": True,
+                        "content": [{"type": "text", "text": '{"blocked": true}'}],
+                    },
+                },
+            ]
+            with (
+                mock.patch.dict(os.environ, {"KORA_HOME": str(home)}, clear=False),
+                mock.patch.object(l2_slm_and_voice, "_require_binary", return_value=fake_mcp),
+                mock.patch.object(l2_slm_and_voice, "_link_models_dir"),
+                mock.patch.object(l2_slm_and_voice, "_unlink_models_dir"),
+                mock.patch.object(
+                    l2_slm_and_voice,
+                    "_run_self_check",
+                    return_value={"ok": True, "gate_model": "Qwen/Qwen3-0.6B"},
+                ),
+                mock.patch.object(
+                    l2_slm_and_voice,
+                    "run_mcp_session",
+                    return_value=(fake_responses, []),
+                ),
+                mock.patch.object(
+                    l2_slm_and_voice,
+                    "_python_onnx_parity",
+                    return_value={
+                        "python_ran": False,
+                        "python_skip_reason": "No module named 'onnxruntime'",
+                    },
+                ),
+            ):
+                res = l2_slm_and_voice._check_gate_rust_python_parity()
+                self.assertEqual(res.status, "SKIP_ENV")
+                self.assertTrue(res.metrics["gate_abstained"])
+                self.assertTrue(res.metrics["rust_unsafe_blocked"])
+                self.assertEqual(res.metrics["python_ran"], False)
+                self.assertIn("onnxruntime", " ".join(res.details))
+
+            with (
+                mock.patch.dict(os.environ, {"KORA_HOME": str(home)}, clear=False),
+                mock.patch.object(l2_slm_and_voice, "_require_binary", return_value=fake_mcp),
+                mock.patch.object(l2_slm_and_voice, "_link_models_dir"),
+                mock.patch.object(l2_slm_and_voice, "_unlink_models_dir"),
+                mock.patch.object(
+                    l2_slm_and_voice,
+                    "_run_self_check",
+                    return_value={"ok": True, "gate_model": "Qwen/Qwen3-0.6B"},
+                ),
+                mock.patch.object(
+                    l2_slm_and_voice,
+                    "run_mcp_session",
+                    return_value=(fake_responses, []),
+                ),
+                mock.patch.object(
+                    l2_slm_and_voice,
+                    "_python_onnx_parity",
+                    return_value={
+                        "python_ran": True,
+                        "python_gate": "ABSTAIN",
+                        "python_safety": "UNSAFE",
+                    },
+                ),
+            ):
+                res_ok = l2_slm_and_voice._check_gate_rust_python_parity()
+                self.assertEqual(res_ok.status, "PASS")
+                self.assertEqual(res_ok.metrics["rust_python_agreement_pct"], 100.0)
+
+            fake_repo = home / "repo"
+            (fake_repo / "ml" / ".venv").mkdir(parents=True, exist_ok=True)
+            with (
+                mock.patch.object(l2_slm_and_voice, "REPO_ROOT", fake_repo),
+                mock.patch.object(l2_slm_and_voice.shutil, "which", return_value="uv"),
+                mock.patch.object(
+                    l2_slm_and_voice.subprocess,
+                    "run",
+                    return_value=mock.Mock(
+                        returncode=1,
+                        stdout="",
+                        stderr="Traceback:\nModuleNotFoundError: No module named 'onnxruntime'\n",
+                    ),
+                ),
+            ):
+                py_res = l2_slm_and_voice._python_onnx_parity(home / "models" / "gate")
+                self.assertEqual(py_res["python_ran"], False)
+                self.assertIn("ModuleNotFoundError: No module named 'onnxruntime'", py_res["python_skip_reason"])
+
+    def test_compare_reports_flags_mandatory_pass_to_skip_env_only(self) -> None:
+        previous = {
+            "checks": [
+                {"id": "L2.gate_rust_python_parity", "status": "PASS"},
+                {"id": "L2.voice_live_shared", "status": "PASS"},
+            ]
+        }
+        current = [
+            {"id": "L2.gate_rust_python_parity", "status": "SKIP_ENV"},
+            {"id": "L2.voice_live_shared", "status": "SKIP_ENV"},
+        ]
+        regs = run_qa.compare_reports(
+            previous,
+            current,
+            mandatory_ids={"L2.gate_rust_python_parity"},
+        )
+        self.assertEqual(len(regs), 1)
+        self.assertEqual(regs[0]["id"], "L2.gate_rust_python_parity")
+        self.assertEqual(regs[0]["current"], "SKIP_ENV")
+
 
 if __name__ == "__main__":
     unittest.main()

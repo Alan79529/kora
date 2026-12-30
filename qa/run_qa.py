@@ -192,7 +192,11 @@ def _is_lower_better(name: str) -> bool:
     return any(hint in lowered for hint in LOWER_BETTER_HINTS)
 
 
-def compare_reports(previous: dict[str, Any], current_checks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def compare_reports(
+    previous: dict[str, Any],
+    current_checks: list[dict[str, Any]],
+    mandatory_ids: set[str] | None = None,
+) -> list[dict[str, Any]]:
     prev_by_id = {item.get("id"): item for item in previous.get("checks", []) if isinstance(item, dict)}
     regressions: list[dict[str, Any]] = []
     for check in current_checks:
@@ -208,6 +212,21 @@ def compare_reports(previous: dict[str, Any], current_checks: list[dict[str, Any
                     "message": "PASS -> FAIL",
                     "previous": "PASS",
                     "current": "FAIL",
+                }
+            )
+        elif (
+            mandatory_ids
+            and check_id in mandatory_ids
+            and prev.get("status") == "PASS"
+            and check.get("status") == "SKIP_ENV"
+        ):
+            regressions.append(
+                {
+                    "id": check_id,
+                    "kind": "status",
+                    "message": "PASS -> SKIP_ENV (mandatory check skipped)",
+                    "previous": "PASS",
+                    "current": "SKIP_ENV",
                 }
             )
         prev_metrics = prev.get("metrics") or {}
@@ -451,12 +470,15 @@ def main(argv: list[str] | None = None) -> int:
             )
 
     check_dicts = [item.to_dict() for item in checks]
+    mandatory_ids = {
+        str(item["id"]) for item in registry.get("checks", []) if item.get("mandatory") is True
+    }
     regressions: list[dict[str, Any]] = []
     if args.compare:
         compare_path = Path(args.compare)
         with compare_path.open(encoding="utf-8") as handle:
             previous = json.load(handle)
-        regressions = compare_reports(previous, check_dicts)
+        regressions = compare_reports(previous, check_dicts, mandatory_ids=mandatory_ids)
 
     screenshots = sorted(str(path.relative_to(artifact_dir)).replace("\\", "/") for path in screenshot_dir.rglob("*") if path.is_file())
     summary = summarize(check_dicts, registry, required_ids=required_ids)

@@ -14,7 +14,7 @@
 [![Tauri 2](https://img.shields.io/badge/Tauri%202-React%2019-0a84ff?style=flat-square&logo=tauri&logoColor=white)](apps/kora-desktop)
 [![MCP](https://img.shields.io/badge/MCP-10%20Clients%20%C2%B7%206%20Tools-7c3aed?style=flat-square)](AGENT_SETUP.md)
 [![Kora-Gate](https://img.shields.io/badge/Kora--Gate%200.6B-98.3%25%20Rel%20F1%20%C2%B7%20%240%20CPU-0d9488?style=flat-square)](https://huggingface.co/xiaoli1234/kora-gate)
-[![Kora-QA](https://img.shields.io/badge/Kora--QA-5--Tier%20%C2%B7%204.80%2F5%20HIG-2563eb?style=flat-square)](docs/benchmarks/qa-runs/v4.2.0-rc4.md)
+[![Kora-QA](https://img.shields.io/badge/Kora--QA-5--Tier%20%C2%B7%204.85%2F5%20HIG-2563eb?style=flat-square)](docs/benchmarks/qa-runs/v4.2.0-rc4.md)
 [![Privacy](https://img.shields.io/badge/Cloud%20LLM%20Keys-Zero%20Required-10b981?style=flat-square)](#architecture)
 
 **English** · [简体中文](README_zh-CN.md) · [Kora-Gate Weights (HF)](https://huggingface.co/xiaoli1234/kora-gate) · [Research Paper](docs/report/kora-gate-system1-paper.md) · [v4 Technical Report](docs/report/kora-v4-technical-report.md) · [5-Tier Kora-QA](docs/benchmarks/kora-qa-standard.md) · [Agent Self-Install](AGENT_SETUP.md)
@@ -149,10 +149,11 @@ Every release is gated by [`Kora-QA`](docs/benchmarks/kora-qa-standard.md), a ve
 | **L2** | Local `Kora-Gate` SLM (`exp03b` + real Rust `ort` ONNX) + WhisperFlow `:18000` shared voice link | **PASS (local parity note)** (`exp03b` + `20/20` pytest, Rust gate `p_abstain=0.8605` &amp; injection blocked, mock hotwords `200`/`502`; local Python `onnxruntime` absent) |
 | **L3** | Strict JSON Schema, multi-version MCP protocol negotiation &amp; 10-client config roundtrip | **4 / 4 PASS** · 6 tools `0` errors, 3 MCP versions negotiated, `15 / 15` client replay &amp; guard tests |
 | **L4** | Playwright 4-quadrant E2E (`zh-CN`/`en` × `light`/`dark`, `1440×900` + `1024×700`) + 5 DOM invariants | **6 / 6 PASS** · `0` console errors, `0` overflow, `0` button crush, `0` badge splits, `0` code leaks |
-| **L5** | Multimodal Agent Apple HIG Visual Audit (10-point rubric across 8 fixed-viewport screenshots) | **PASS · `4.80 / 5.00`** · `0` P0 / `0` P1 defects |
+| **L5** | Multimodal Agent Apple HIG Visual Audit (10-point rubric across fixed-viewport screenshots; `rc4` snapshot: 8, current harness: 9) | **PASS · `4.85 / 5.00`** · `0` P0 / `0` P1 defects |
 
 ```powershell
 # Run L1-L4 end-to-end against an isolated temporary vault with regression diff
+# (Note: comparing against v4.2.0-rc4.json flags mandatory PASS->SKIP_ENV if local Kora-Gate weights or Python onnxruntime are absent.)
 $env:HTTP_PROXY=""; $env:HTTPS_PROXY=""; $env:ALL_PROXY=""
 python qa/run_qa.py --tiers L1,L2,L3,L4 --compare docs/benchmarks/qa-runs/v4.2.0-rc4.json
 ```

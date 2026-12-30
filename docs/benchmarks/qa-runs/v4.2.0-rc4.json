@@ -11,7 +11,7 @@
     "mandatory_failed": 0,
     "required_failed": 0,
     "required_failures": [],
-    "l5_average_score": 4.8,
+    "l5_average_score": 4.85,
     "l5_p0_defects": 0,
     "l5_p1_defects": 0,
     "verdict": "PASS"
@@ -339,7 +339,7 @@
   ],
   "l5_visual_audit": {
     "screenshots_dir": "qa/artifacts/v4.2.0-rc4/screenshots",
-    "average_score": 4.8,
+    "average_score": 4.85,
     "p0_defects": 0,
     "p1_defects": 0,
     "scores": {

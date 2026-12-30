@@ -14,7 +14,7 @@
 [![Tauri 2](https://img.shields.io/badge/Tauri%202-React%2019-0a84ff?style=flat-square&logo=tauri&logoColor=white)](apps/kora-desktop)
 [![MCP](https://img.shields.io/badge/MCP-10%20%E7%AB%AF%E9%80%82%E9%85%8D%20%C2%B7%206%20%E5%B7%A5%E5%85%B7-7c3aed?style=flat-square)](AGENT_SETUP.md)
 [![Kora-Gate](https://img.shields.io/badge/Kora--Gate%200.6B-98.3%25%20%E5%85%B3%E7%B3%BB%20F1%20%C2%B7%20%240%20CPU-0d9488?style=flat-square)](https://huggingface.co/xiaoli1234/kora-gate)
-[![Kora-QA](https://img.shields.io/badge/Kora--QA-5%E5%B1%82%E8%AF%84%E6%B5%8B%20%C2%B7%204.80%2F5%20HIG-2563eb?style=flat-square)](docs/benchmarks/qa-runs/v4.2.0-rc4.md)
+[![Kora-QA](https://img.shields.io/badge/Kora--QA-5%E5%B1%82%E8%AF%84%E6%B5%8B%20%C2%B7%204.85%2F5%20HIG-2563eb?style=flat-square)](docs/benchmarks/qa-runs/v4.2.0-rc4.md)
 [![Privacy](https://img.shields.io/badge/%E4%BA%91%E7%AB%AF%20LLM%20Key-%E9%9B%B6%E9%9C%80%E6%B1%82-10b981?style=flat-square)](#系统架构)
 
 [English](README.md) · **简体中文** · [Kora-Gate 开源权重 (HF)](https://huggingface.co/xiaoli1234/kora-gate) · [v4 技术报告](docs/report/kora-v4-technical-report.md) · [英文研究论文](docs/report/kora-gate-system1-paper.md) · [5-Tier Kora-QA 评测标准](docs/benchmarks/kora-qa-standard.md) · [Agent 自动接入](AGENT_SETUP.md)
@@ -149,10 +149,11 @@ Kora 建立了可持续扩展的 5 层自动化质量门禁（标准文档见 [k
 | **L2** | 本地 `Kora-Gate` 小模型（`exp03b` + 真实 Rust `ort` ONNX）+ WhisperFlow `:18000` 共享语音链路 | **通过（附本地环境说明）**（`exp03b` + `20/20` pytest、Rust 门控 `p_abstain=0.8605` 与注入拦截、Mock 热词 `200`/`502`；本机 `ml/.venv` 未装 Python `onnxruntime`） |
 | **L3** | 严格 JSON Schema、多版本 MCP 协议协商与 10 客户端配置无损 roundtrip | **4 / 4 PASS** · 6 工具 `0` 报错，3 版本协议协商，`15 / 15` 共享注册表与守卫测试通过 |
 | **L4** | Playwright 四象限 E2E（中/英 × 浅/深，含 `1024×700` 紧凑窗）+ 5 条 DOM 几何/文案红线 | **6 / 6 PASS** · 零控制台报错、零横向溢出、零按钮竖挤、零徽章错位、零代码泄露 |
-| **L5** | 多模态 Agent Apple HIG 10 项视觉美学审查（覆盖 8 张固定视口截图） | **PASS · `4.80 / 5.00`** · `0` P0 / `0` P1 缺陷 |
+| **L5** | 多模态 Agent Apple HIG 10 项视觉美学审查（`rc4` 归档 8 张，现行套件 9 张固定视口截图） | **PASS · `4.85 / 5.00`** · `0` P0 / `0` P1 缺陷 |
 
 ```powershell
 # 一键在隔离临时库中执行 L1–L4 并与基线做回归对比（绝不污染本机知识库）
+# （提示：若本机缺少 Kora-Gate 权重或 Python onnxruntime，对比 v4.2.0-rc4.json 会报告 mandatory PASS->SKIP_ENV 回归。）
 $env:HTTP_PROXY=""; $env:HTTPS_PROXY=""; $env:ALL_PROXY=""
 python qa/run_qa.py --tiers L1,L2,L3,L4 --compare docs/benchmarks/qa-runs/v4.2.0-rc4.json
 ```

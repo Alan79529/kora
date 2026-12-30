@@ -319,13 +319,18 @@ def _check_gate_rust_python_parity() -> CheckResult:
                 )
         else:
             details.append(str(python_metrics.get("python_skip_reason", "Python ONNX check skipped")))
+            return _result(
+                check_id,
+                "SKIP_ENV",
+                "Rust gate abstained and blocked unsafe remember; Python ONNX parity skipped",
+                metrics,
+                details,
+            )
 
         return _result(
             check_id,
             "PASS",
-            "Rust gate abstained, blocked unsafe remember, and Python ONNX agreed"
-            if python_metrics.get("python_ran")
-            else "Rust gate abstained and blocked unsafe remember",
+            "Rust gate abstained, blocked unsafe remember, and Python ONNX agreed",
             metrics,
             details,
         )
@@ -608,10 +613,18 @@ print(json.dumps({{
         check=False,
     )
     if completed.returncode != 0:
+        stderr_tail = (completed.stderr or "")[-1500:]
+        last_line = next(
+            (ln.strip() for ln in reversed(stderr_tail.splitlines()) if ln.strip()),
+            "",
+        )
+        reason = f"uv run python exited {completed.returncode}"
+        if last_line:
+            reason = f"{reason}: {last_line}"
         return {
             "python_ran": False,
-            "python_skip_reason": f"uv run python exited {completed.returncode}",
-            "python_stderr": (completed.stderr or "")[-1500:],
+            "python_skip_reason": reason,
+            "python_stderr": stderr_tail,
         }
     line = ""
     for candidate in reversed((completed.stdout or "").splitlines()):
