@@ -68,6 +68,18 @@ def find_free_port() -> int:
 
 def find_binary(name: str) -> Path:
     stem = name[:-4] if name.lower().endswith(".exe") else name
+    env_overrides = {
+        "kora-mcp": "KORA_MCP_BIN",
+        "kora-server": "KORA_SERVER_BIN",
+    }
+    env_key = env_overrides.get(stem)
+    if env_key:
+        raw_override = os.environ.get(env_key, "").strip()
+        if raw_override:
+            override = Path(raw_override)
+            if override.is_file():
+                return override
+            raise FileNotFoundError(f"binary override {env_key}={raw_override!r} not found")
     candidates = (
         REPO_ROOT / "target" / "release" / f"{stem}.exe",
         REPO_ROOT / "target" / "release" / stem,

@@ -57,13 +57,18 @@ PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 def run(context: dict) -> list[CheckResult]:
-    """Execute all L2 checks and return one CheckResult per check id."""
-    del context  # reserved for the orchestrator; checks are self-contained
+    """Execute requested L2 checks (or all checks when selected_checks is None)."""
+    selected = (context or {}).get("selected_checks")
+    registry = (
+        ("L2.gate_devbench", _check_gate_devbench),
+        ("L2.gate_rust_python_parity", _check_gate_rust_python_parity),
+        ("L2.voice_contract_mock", _check_voice_contract_mock),
+        ("L2.voice_live_shared", _check_voice_live_shared),
+    )
     return [
-        _timed("L2.gate_devbench", _check_gate_devbench),
-        _timed("L2.gate_rust_python_parity", _check_gate_rust_python_parity),
-        _timed("L2.voice_contract_mock", _check_voice_contract_mock),
-        _timed("L2.voice_live_shared", _check_voice_live_shared),
+        _timed(check_id, fn)
+        for check_id, fn in registry
+        if selected is None or check_id in selected
     ]
 
 

@@ -40,6 +40,11 @@ jobs:
           cache: npm
           cache-dependency-path: apps/kora-desktop/package-lock.json
 
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
       - name: Build kora-mcp.exe and kora-server.exe
         run: cargo build --release -p kora-mcp -p kora-server
 
@@ -113,6 +118,138 @@ jobs:
           Compress-Archive -Path (Join-Path $zipRoot "*") -DestinationPath $zipPath -Force
           Copy-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE "scripts/install.ps1") -Destination (Join-Path $dist "install.ps1") -Force
           Get-ChildItem -LiteralPath $dist | ForEach-Object { Write-Host $_.FullName }
+
+      - name: Smoke test release artifacts (PE headers, install.ps1, MCP L3, Rust ort)
+        shell: pwsh
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = "Stop"
+
+          function Assert-PeBinary {
+            param(
+              [Parameter(Mandatory = $true)][string]$Path,
+              [Parameter(Mandatory = $true)][long]$MinBytes
+            )
+            if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+              throw "Missing release binary: $Path"
+            }
+            $item = Get-Item -LiteralPath $Path
+            if ($item.Length -lt $MinBytes) {
+              throw "Release binary too small: $Path ($($item.Length) bytes < $MinBytes bytes)"
+            }
+            $stream = [System.IO.File]::OpenRead($Path)
+            try {
+              $dos = New-Object byte[] 64
+              $dosRead = $stream.Read($dos, 0, $dos.Length)
+              if ($dosRead -lt 64 -or $dos[0] -ne 0x4D -or $dos[1] -ne 0x5A) {
+                throw "Invalid DOS MZ header in $Path"
+              }
+              $peOffset = [System.BitConverter]::ToInt32($dos, 0x3C)
+              if ($peOffset -lt 64 -or ($peOffset + 6) -gt $item.Length) {
+                throw "Invalid PE header offset ($peOffset) in $Path"
+              }
+              $stream.Position = $peOffset
+              $pe = New-Object byte[] 6
+              $peRead = $stream.Read($pe, 0, $pe.Length)
+              if (
+                $peRead -ne 6 -or
+                $pe[0] -ne 0x50 -or $pe[1] -ne 0x45 -or $pe[2] -ne 0x00 -or $pe[3] -ne 0x00
+              ) {
+                throw "Invalid PE signature in $Path"
+              }
+              $machine = [System.BitConverter]::ToUInt16($pe, 4)
+              if ($machine -ne 0x8664) {
+                throw ("Unexpected PE machine type in {0}: 0x{1:X4} (expected 0x8664 x64)" -f $Path, $machine)
+              }
+            } finally {
+              $stream.Dispose()
+            }
+            Write-Host "PE x64 OK: $Path ($($item.Length) bytes)"
+          }
+
+          $dist = Join-Path $env:GITHUB_WORKSPACE "dist-release"
+          $setupExe = Get-ChildItem -LiteralPath $dist -Filter "Kora_*_x64-setup.exe" | Select-Object -First 1
+          if ($null -eq $setupExe) { throw "Kora_*_x64-setup.exe missing in $dist" }
+          Assert-PeBinary -Path $setupExe.FullName -MinBytes (5 * 1024 * 1024)
+
+          $zipPath = Join-Path $dist "kora-mcp-windows-x64.zip"
+          if (-not (Test-Path -LiteralPath $zipPath -PathType Leaf)) {
+            throw "Missing $zipPath"
+          }
+
+          $smokeRoot = Join-Path $env:RUNNER_TEMP ("kora-release-smoke-" + [guid]::NewGuid().ToString("N"))
+          $unpacked = Join-Path $smokeRoot "unpacked"
+          $installDir = Join-Path $smokeRoot "installed"
+          $smokeVault = Join-Path $smokeRoot "vault"
+          New-Item -ItemType Directory -Force -Path $unpacked, $installDir, $smokeVault | Out-Null
+          $prevKoraHome = $env:KORA_HOME
+
+          try {
+            Expand-Archive -LiteralPath $zipPath -DestinationPath $unpacked -Force
+
+            Assert-PeBinary -Path (Join-Path $unpacked "kora-mcp.exe") -MinBytes (500 * 1024)
+            Assert-PeBinary -Path (Join-Path $unpacked "onnxruntime.dll") -MinBytes (1024 * 1024)
+            $ortDlls = @(Get-ChildItem -LiteralPath $unpacked -Filter "onnxruntime*.dll" -File)
+            foreach ($dll in $ortDlls) {
+              Assert-PeBinary -Path $dll.FullName -MinBytes (10 * 1024)
+            }
+
+            $env:KORA_HOME = $smokeVault
+            & (Join-Path $env:GITHUB_WORKSPACE "scripts/install.ps1") `
+              -LocalReleaseDir $unpacked `
+              -InstallDir $installDir `
+              -SkipPath
+
+            $installedExe = Join-Path $installDir "kora-mcp.exe"
+            $installedOrt = Join-Path $installDir "onnxruntime.dll"
+            Assert-PeBinary -Path $installedExe -MinBytes (500 * 1024)
+            Assert-PeBinary -Path $installedOrt -MinBytes (1024 * 1024)
+            foreach ($dll in $ortDlls) {
+              Assert-PeBinary -Path (Join-Path $installDir $dll.Name) -MinBytes (10 * 1024)
+            }
+
+            $selfCheckRaw = & $installedExe --kora-home $smokeVault --self-check
+            if ($LASTEXITCODE -ne 0) {
+              throw "Installed kora-mcp.exe --self-check exited $LASTEXITCODE"
+            }
+            $selfCheck = $selfCheckRaw | ConvertFrom-Json
+            if ($selfCheck.ok -ne $true) {
+              throw "Installed kora-mcp.exe --self-check did not report ok=true: $selfCheckRaw"
+            }
+            Write-Host "Self-check OK: $selfCheckRaw"
+
+            $env:HTTP_PROXY = ""
+            $env:HTTPS_PROXY = ""
+            $env:ALL_PROXY = ""
+            $env:NO_PROXY = "127.0.0.1,localhost"
+            $env:KORA_MCP_BIN = $installedExe
+            python qa/run_qa.py `
+              --tiers L3 `
+              --checks L3.mcp_strict_schema,L3.mcp_protocol_negotiation `
+              --require-checks L3.mcp_strict_schema,L3.mcp_protocol_negotiation `
+              --run-id "release-smoke-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+            if ($LASTEXITCODE -ne 0) {
+              throw "Release smoke L3 MCP checks failed (exit=$LASTEXITCODE)"
+            }
+
+            $env:ORT_DYLIB_PATH = $installedOrt
+            cargo test -p kora-core --release --features onnx --test onnx_runtime_smoke -- --ignored --nocapture
+            if ($LASTEXITCODE -ne 0) {
+              throw "Release smoke Rust ort DLL test failed (exit=$LASTEXITCODE)"
+            }
+          } finally {
+            $env:KORA_HOME = $prevKoraHome
+            Remove-Item -LiteralPath $smokeRoot -Recurse -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: Upload release smoke QA report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-smoke-qa-report
+          path: qa/artifacts/release-smoke-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 14
+          if-no-files-found: ignore
 
       - name: Upload GitHub Release
         uses: softprops/action-gh-release@v2

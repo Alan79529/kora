@@ -29,12 +29,18 @@ IMPORT_ROUTES = ("/v1/import/folder", "/v1/notes/import-folder")
 
 
 def run(context: dict) -> list[CheckResult]:
-    del context
+    selected = (context or {}).get("selected_checks")
     results: list[CheckResult] = []
-    results.extend(_run_import_and_health())
-    results.append(_run_wal_multi_agent())
-    results.append(_run_l0_redaction_and_dedup())
-    results.append(_run_dream_noise_and_quality())
+    if selected is None or (
+        "L1.import_throughput" in selected or "L1.concurrent_health" in selected
+    ):
+        results.extend(_run_import_and_health())
+    if selected is None or "L1.wal_multi_agent" in selected:
+        results.append(_run_wal_multi_agent())
+    if selected is None or "L1.l0_redaction_and_dedup" in selected:
+        results.append(_run_l0_redaction_and_dedup())
+    if selected is None or "L1.dream_noise_and_quality" in selected:
+        results.append(_run_dream_noise_and_quality())
     return results
 
 
