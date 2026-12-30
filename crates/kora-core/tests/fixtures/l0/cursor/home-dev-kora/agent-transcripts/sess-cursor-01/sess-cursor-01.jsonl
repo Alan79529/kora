@@ -1,0 +1,7 @@
+{"role":"system","message":{"content":"system prompt should be skipped"}}
+{"role":"user","message":{"content":[{"type":"text","text":"Check /home/dev/kora CI config."},{"type":"text","text":"Avoid leaking AKIAIOSFODNN7EXAMPLE in logs."}]}}
+
+{"role":"assistant","message":{"content":[{"type":"thinking","thinking":"internal reasoning"},{"type":"tool_use","name":"read_file","input":{"path":"Cargo.toml"}}]}}
+{"role":"assistant","message":{"content":[{"type":"tool_use","name":"search","input":{"query":"ci"}},{"type":"text","text":"已检查 CI 配置：所有任务都在 offline 环境通过。"}]}}
+{"role":"assistant","message":{"content":"Plain string reply for bob@example.com with HF_TOKEN=<paste-token>."}}
+{"role":"user","message":{"content":[{"type":"text","text":"oops

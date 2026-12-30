@@ -1,0 +1,8 @@
+{"type":"api-request","sessionId":"claude-01","timestamp":"2026-12-03T09:00:00Z"}
+{"type":"cost-state","sessionId":"claude-01","timestamp":"2026-12-03T09:00:01Z","usd":0.01}
+{"type":"user","sessionId":"claude-01","timestamp":"2026-12-03T09:00:02Z","message":{"role":"user","content":"Review C:\\Users\\testuser\\kora with ghp_TESTFAKE0000000000000000"}}
+{"type":"user","sessionId":"claude-01","timestamp":"2026-12-03T09:00:03Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}
+
+{"type":"assistant","sessionId":"claude-01","timestamp":"2026-12-03T09:00:04Z","message":{"role":"assistant","content":[{"type":"thinking","thinking":"hidden chain"},{"type":"tool_use","name":"kora_find","input":{"q":"WAL"}},{"type":"text","text":"已完成 SQLite WAL 检查：no leaks for test@test.local。"}]}}
+{"type":"last-prompt","sessionId":"claude-01","timestamp":"2026-12-03T09:00:05Z"}
+{"type":"assistant","sessionId":"claude-01","message":{"role":"assistant"

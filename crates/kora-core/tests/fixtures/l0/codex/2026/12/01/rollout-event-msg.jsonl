@@ -1,0 +1,10 @@
+{"type":"session_meta","timestamp":"2026-12-01T10:00:00Z","payload":{"id":"codex-event-01","cwd":"/home/dev/kora"}}
+{"type":"turn_context","timestamp":"2026-12-01T10:00:00Z","payload":{"model":"fixture-model"}}
+{"type":"event_msg","timestamp":"2026-12-01T10:00:01Z","payload":{"type":"user_message","message":"Run clippy on /home/dev/kora; sample key sk-test-fixture000000000000."}}
+{"type":"response_item","timestamp":"2026-12-01T10:00:02Z","payload":{"type":"reasoning","summary":"hidden reasoning"}}
+{"type":"response_item","timestamp":"2026-12-01T10:00:03Z","payload":{"type":"function_call","name":"shell","arguments":"{}"}}
+{"type":"response_item","timestamp":"2026-12-01T10:00:04Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"duplicate turn must be skipped"}]}}
+
+{"type":"event_msg","timestamp":"2026-12-01T10:00:05Z","payload":{"type":"agent_message","message":"收到，已在 Windows CI 验证 cargo clippy。"}}
+{"type":"event_msg","timestamp":"2026-12-01T10:00:06Z","payload":{"type":"token_count","info":{"total":42}}}
+{"type":"event_msg","payload":{"type":"agent_message"

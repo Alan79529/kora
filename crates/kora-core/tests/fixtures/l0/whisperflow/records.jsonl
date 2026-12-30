@@ -1,0 +1,5 @@
+{"record_id":"rec-01","created_at":"2026-12-05T08:00:00Z","speaker_profile":"alice","domain":"dev","asr_raw":"mapo API_KEY=fake_test_secret_0000","user_corrected":"MAPPO 轨迹规划","diff_terms":["MAPPO"],"audio_path":"fixtures/sample-01.wav","duration_sec":1.6}
+
+{"record_id":"rec-02","created_at":"2026-12-05T08:01:00Z","speaker_profile":"bob","domain":"kora","asr_raw":"卡拉记忆库","user_corrected":"Kora 记忆库","diff_terms":["Kora"],"audio_path":"fixtures/sample-02.wav","duration_sec":1.1}
+{"record_id":"rec-empty","created_at":"2026-12-05T08:02:00Z","asr_raw":"  ","user_corrected":""}
+{"record_id":"rec-bad","asr_raw":"partial
