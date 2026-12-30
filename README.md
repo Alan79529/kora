@@ -149,7 +149,7 @@ Every release is gated by [`Kora-QA`](docs/benchmarks/kora-qa-standard.md), a ve
 | **L2** | Local `Kora-Gate` SLM (`exp03b` + real Rust `ort` ONNX) + WhisperFlow `:18000` shared voice link | **PASS (local parity note)** (`exp03b` + `20/20` pytest, Rust gate `p_abstain=0.8605` &amp; injection blocked, mock hotwords `200`/`502`; local Python `onnxruntime` absent) |
 | **L3** | Strict JSON Schema, multi-version MCP protocol negotiation &amp; 10-client config roundtrip | **4 / 4 PASS** · 6 tools `0` errors, 3 MCP versions negotiated, `15 / 15` client replay &amp; guard tests |
 | **L4** | Playwright 4-quadrant E2E (`zh-CN`/`en` × `light`/`dark`, `1440×900` + `1024×700`) + 5 DOM invariants | **6 / 6 PASS** · `0` console errors, `0` overflow, `0` button crush, `0` badge splits, `0` code leaks |
-| **L5** | Multimodal Agent Apple HIG Visual Audit (10-point rubric across 8 fixed-viewport screenshots) | **PASS · `4.85 / 5.00`** · `0` P0 / `0` P1 defects |
+| **L5** | Multimodal Agent Apple HIG Visual Audit (10-point rubric across fixed-viewport screenshots; `rc4` snapshot: 8, current harness: 9) | **PASS · `4.85 / 5.00`** · `0` P0 / `0` P1 defects |
 
 ```powershell
 # Run L1-L4 end-to-end against an isolated temporary vault with regression diff

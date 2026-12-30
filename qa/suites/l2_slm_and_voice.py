@@ -613,10 +613,18 @@ print(json.dumps({{
         check=False,
     )
     if completed.returncode != 0:
+        stderr_tail = (completed.stderr or "")[-1500:]
+        last_line = next(
+            (ln.strip() for ln in reversed(stderr_tail.splitlines()) if ln.strip()),
+            "",
+        )
+        reason = f"uv run python exited {completed.returncode}"
+        if last_line:
+            reason = f"{reason}: {last_line}"
         return {
             "python_ran": False,
-            "python_skip_reason": f"uv run python exited {completed.returncode}",
-            "python_stderr": (completed.stderr or "")[-1500:],
+            "python_skip_reason": reason,
+            "python_stderr": stderr_tail,
         }
     line = ""
     for candidate in reversed((completed.stdout or "").splitlines()):

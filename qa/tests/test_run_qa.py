@@ -249,6 +249,39 @@ class RunQaContractTests(unittest.TestCase):
                 self.assertEqual(res_ok.status, "PASS")
                 self.assertEqual(res_ok.metrics["rust_python_agreement_pct"], 100.0)
 
+            with mock.patch.object(
+                l2_slm_and_voice.subprocess,
+                "run",
+                return_value=mock.Mock(
+                    returncode=1,
+                    stdout="",
+                    stderr="Traceback:\nModuleNotFoundError: No module named 'onnxruntime'\n",
+                ),
+            ):
+                py_res = l2_slm_and_voice._python_onnx_parity(home / "models" / "gate")
+                self.assertEqual(py_res["python_ran"], False)
+                self.assertIn("ModuleNotFoundError: No module named 'onnxruntime'", py_res["python_skip_reason"])
+
+    def test_compare_reports_flags_mandatory_pass_to_skip_env_only(self) -> None:
+        previous = {
+            "checks": [
+                {"id": "L2.gate_rust_python_parity", "status": "PASS"},
+                {"id": "L2.voice_live_shared", "status": "PASS"},
+            ]
+        }
+        current = [
+            {"id": "L2.gate_rust_python_parity", "status": "SKIP_ENV"},
+            {"id": "L2.voice_live_shared", "status": "SKIP_ENV"},
+        ]
+        regs = run_qa.compare_reports(
+            previous,
+            current,
+            mandatory_ids={"L2.gate_rust_python_parity"},
+        )
+        self.assertEqual(len(regs), 1)
+        self.assertEqual(regs[0]["id"], "L2.gate_rust_python_parity")
+        self.assertEqual(regs[0]["current"], "SKIP_ENV")
+
 
 if __name__ == "__main__":
     unittest.main()

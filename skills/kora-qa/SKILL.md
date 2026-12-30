@@ -27,7 +27,7 @@ Optional flags:
 
 The runner spawns isolated temporary vaults (never mutating the user's real `$KORA_HOME`), writes `qa/artifacts/<run-id>/qa-report.json`, and captures fixed-viewport Playwright screenshots across all 4 quadrants (`zh-CN`/`en` × `light`/`dark`) under `qa/artifacts/<run-id>/screenshots/`.
 
-**Stop & Fix Rule**: If any mandatory check in L1–L4 reports `FAIL`, inspect the exact failure details in `qa-report.json` before proceeding to L5.
+**Stop & Fix Rule**: If any mandatory check in L1–L4 reports `FAIL`, inspect the exact failure details in `qa-report.json` before proceeding to L5. Also review any `SKIP_ENV` on `mandatory: true` checks (e.g., pass `--require-checks L2.gate_rust_python_parity` on release-gate workstations with Python `onnxruntime` installed so missing runtimes cannot skip silently).
 
 ---
 
