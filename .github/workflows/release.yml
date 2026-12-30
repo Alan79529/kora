@@ -128,7 +128,8 @@ jobs:
           function Assert-PeBinary {
             param(
               [Parameter(Mandatory = $true)][string]$Path,
-              [Parameter(Mandatory = $true)][long]$MinBytes
+              [Parameter(Mandatory = $true)][long]$MinBytes,
+              [uint16[]]$AllowedMachines = @(0x8664)
             )
             if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
               throw "Missing release binary: $Path"
@@ -158,19 +159,21 @@ jobs:
                 throw "Invalid PE signature in $Path"
               }
               $machine = [System.BitConverter]::ToUInt16($pe, 4)
-              if ($machine -ne 0x8664) {
-                throw ("Unexpected PE machine type in {0}: 0x{1:X4} (expected 0x8664 x64)" -f $Path, $machine)
+              if ($AllowedMachines -notcontains $machine) {
+                $expected = ($AllowedMachines | ForEach-Object { "0x{0:X4}" -f $_ }) -join ", "
+                throw ("Unexpected PE machine type in {0}: 0x{1:X4} (expected {2})" -f $Path, $machine, $expected)
               }
             } finally {
               $stream.Dispose()
             }
-            Write-Host "PE x64 OK: $Path ($($item.Length) bytes)"
+            Write-Host ("PE OK (0x{0:X4}): {1} ({2} bytes)" -f $machine, $Path, $item.Length)
           }
 
           $dist = Join-Path $env:GITHUB_WORKSPACE "dist-release"
           $setupExe = Get-ChildItem -LiteralPath $dist -Filter "Kora_*_x64-setup.exe" | Select-Object -First 1
           if ($null -eq $setupExe) { throw "Kora_*_x64-setup.exe missing in $dist" }
-          Assert-PeBinary -Path $setupExe.FullName -MinBytes (5 * 1024 * 1024)
+          # NSIS (makensis) uses an x86 PE32 (0x014C) bootstrapper stub to unpack x64 payloads.
+          Assert-PeBinary -Path $setupExe.FullName -MinBytes (5 * 1024 * 1024) -AllowedMachines @(0x014C, 0x8664)
 
           $zipPath = Join-Path $dist "kora-mcp-windows-x64.zip"
           if (-not (Test-Path -LiteralPath $zipPath -PathType Leaf)) {
@@ -212,7 +215,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) {
               throw "Installed kora-mcp.exe --self-check exited $LASTEXITCODE"
             }
-            $selfCheck = $selfCheckRaw | ConvertFrom-Json
+            $selfCheck = ($selfCheckRaw -join "`n") | ConvertFrom-Json
             if ($selfCheck.ok -ne $true) {
               throw "Installed kora-mcp.exe --self-check did not report ok=true: $selfCheckRaw"
             }
