@@ -88,6 +88,8 @@ def parse_check_ids(raw: str, valid_ids: set[str], flag_name: str) -> list[str]:
         if check_id not in seen:
             seen.add(check_id)
             ids.append(check_id)
+    if not ids:
+        raise ValueError(f"no check ids provided for {flag_name}")
     return ids
 
 
@@ -394,6 +396,12 @@ def main(argv: list[str] | None = None) -> int:
                 f"--checks entries belong to tiers not in --tiers ({','.join(tiers)}): "
                 + ", ".join(wrong_tier)
             )
+        wrong_req_tier = [cid for cid in required_ids if registry_by_id[cid] not in tier_set]
+        if wrong_req_tier:
+            raise ValueError(
+                f"--require-checks entries belong to tiers not in --tiers ({','.join(tiers)}): "
+                + ", ".join(wrong_req_tier)
+            )
     except ValueError as err:
         print(f"error: {err}", file=sys.stderr)
         return 2
@@ -417,6 +425,10 @@ def main(argv: list[str] | None = None) -> int:
 
     checks: list[CheckResult] = []
     for tier in tiers:
+        if selected_checks is not None and not any(
+            registry_by_id[cid] == tier for cid in selected_checks
+        ):
+            continue
         try:
             tier_results = run_tier(tier, context, registry)
             if selected_checks is not None:

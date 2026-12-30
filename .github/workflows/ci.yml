@@ -193,6 +193,9 @@ jobs:
           cargo build --release -p kora-mcp -p kora-server
           test -x target/release/kora-mcp && test -x target/release/kora-server
 
+      - name: Run Kora-QA harness unit tests
+        run: python3 -m unittest discover -s qa/tests -v
+
       - name: Run Kora-QA (L1, weight-free L2, L3)
         env:
           HTTP_PROXY: ""
