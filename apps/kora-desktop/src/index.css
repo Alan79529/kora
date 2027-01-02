@@ -227,6 +227,7 @@ kbd {
 }
 
 .btn-primary,
+.btn-tinted,
 .btn-quiet,
 .btn-danger {
   display: inline-flex;
@@ -250,6 +251,22 @@ kbd {
   filter: brightness(1.06);
 }
 
+.btn-tinted {
+  border: 1px solid color-mix(in srgb, var(--color-accent) 28%, transparent);
+  background: color-mix(in srgb, var(--color-accent) 10%, transparent);
+  color: color-mix(in srgb, var(--color-accent) 92%, #000000);
+}
+
+.dark .btn-tinted {
+  border-color: color-mix(in srgb, var(--color-accent) 34%, transparent);
+  background: color-mix(in srgb, var(--color-accent) 14%, transparent);
+  color: color-mix(in srgb, var(--color-accent) 84%, #ffffff);
+}
+
+.btn-tinted:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-accent) 18%, transparent);
+}
+
 .btn-quiet {
   border: 1px solid var(--color-line);
   background: var(--color-card);
@@ -258,6 +275,14 @@ kbd {
 
 .btn-quiet:hover:not(:disabled) {
   background: var(--color-sidebar);
+}
+
+.btn-quiet-muted {
+  color: var(--color-muted);
+}
+
+.btn-quiet-muted:hover:not(:disabled) {
+  color: var(--color-ink);
 }
 
 .btn-danger {
