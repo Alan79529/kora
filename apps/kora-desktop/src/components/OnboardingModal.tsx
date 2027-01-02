@@ -1,5 +1,5 @@
-import { Brain, Check, FileText, FolderInput, Mic, Plug, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { Brain, Check, Copy, FileText, FolderInput, Mic, Plug, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { copyToClipboard, type KoraClient } from "../api/client";
 import {
   buildMcpConfigSnippet,
@@ -77,10 +77,38 @@ export function OnboardingModal({
     mcp_exe_path: desktop?.mcp_exe_path || "kora-mcp",
   });
 
-  function finish() {
+  const finish = useCallback(() => {
     markOnboardingDone();
     onClose();
-  }
+  }, [onClose]);
+
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape" && !event.isComposing) {
+        finish();
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [finish]);
+
+  const sortedAgents = useMemo(() => {
+    const rank = (status: AgentClientInfo["status"]) =>
+      status === "connected" ? 0 : status === "available" ? 1 : 2;
+    return [...agents].sort((a, b) => rank(a.status) - rank(b.status));
+  }, [agents]);
+
+  const agentCounts = useMemo(() => {
+    let connected = 0;
+    let available = 0;
+    let notFound = 0;
+    for (const item of agents) {
+      if (item.status === "connected") connected += 1;
+      else if (item.status === "available") available += 1;
+      else notFound += 1;
+    }
+    return { connected, available, notFound };
+  }, [agents]);
 
   async function browseFolder() {
     const picked = await pickFolder({ title: t("guide.chooseFolder") });
@@ -114,7 +142,13 @@ export function OnboardingModal({
       setAgents((current) =>
         current.map((item) => (item.id === result.client.id ? result.client : item)),
       );
-      setNotice(t("guide.connectDone"));
+      const hintKey = result.client.post_connect_hint;
+      const hintMsg = hintKey ? t(`settings.postConnectHints.${hintKey}`) : "";
+      setNotice(
+        hintMsg && !hintMsg.startsWith("settings.postConnectHints.")
+          ? `${t("guide.connectDone")} ${hintMsg}`
+          : t("guide.connectDone"),
+      );
     } catch (caught) {
       setError(friendlyError(caught, t));
     } finally {
@@ -165,17 +199,18 @@ export function OnboardingModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[rgba(0,0,0,0.32)] px-4 backdrop-blur-[8px]"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[rgba(0,0,0,0.32)] px-4 py-6 backdrop-blur-[8px]"
       onMouseDown={finish}
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-label={t("guide.dialog")}
-        className="w-full max-w-[660px] overflow-hidden rounded-2xl border border-line bg-card shadow-[0_28px_80px_rgba(0,0,0,0.24)]"
+        data-testid="onboarding-dialog"
+        className="flex max-h-[min(640px,calc(100vh-48px))] w-full max-w-[660px] flex-col overflow-hidden rounded-2xl border border-line bg-card shadow-[0_28px_80px_rgba(0,0,0,0.24)]"
         onMouseDown={(event) => event.stopPropagation()}
       >
-        <div className="flex items-start justify-between border-b border-line px-6 pt-5 pb-4">
+        <div className="flex shrink-0 items-start justify-between border-b border-line px-6 pt-5 pb-4">
           <div>
             <h1 className="text-[20px] font-semibold tracking-[-0.03em]">{t("guide.title")}</h1>
             <p className="mt-0.5 text-[13px] text-muted">{t("guide.subtitle")}</p>
@@ -185,7 +220,7 @@ export function OnboardingModal({
           </button>
         </div>
 
-        <div className="border-b border-line bg-surface/70 px-6 py-2.5">
+        <div className="shrink-0 border-b border-line bg-surface/70 px-6 py-2.5">
           <div className="seg-control" role="tablist" aria-label={t("guide.dialog")}>
             {TABS.map((id) => (
               <button
@@ -207,7 +242,8 @@ export function OnboardingModal({
           </div>
         </div>
 
-        <div className="min-h-[290px] px-6 py-5">
+        <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
+          <div className="flex min-h-[272px] flex-col">
           {tab === "overview" && (
             <div className="flex flex-col gap-3">
               <p className="text-[13px] font-medium text-muted">{t("guide.overviewTitle")}</p>
@@ -275,7 +311,7 @@ export function OnboardingModal({
           )}
 
           {tab === "connect" && (
-            <div className="flex flex-col gap-3.5">
+            <div className="flex flex-col gap-3">
               <div className="flex items-start gap-3">
                 <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-accent/10 text-accent">
                   <Plug size={18} strokeWidth={1.65} aria-hidden />
@@ -288,41 +324,130 @@ export function OnboardingModal({
                 </div>
               </div>
 
-              {agents.length > 0 ? (
-                <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-surface">
-                  {agents.map((agent) => (
-                    <li
-                      key={agent.id}
-                      className="flex items-center justify-between gap-3 px-3.5 py-2.5"
-                    >
-                      <span className="text-[13.5px] font-medium">{agent.name}</span>
-                      {agent.status === "connected" ? (
-                        <span className="inline-flex items-center gap-1 text-[12px] font-medium text-emerald">
-                          <Check size={13.5} strokeWidth={2} aria-hidden />
-                          {t("settings.agentConnected")}
-                        </span>
-                      ) : (
-                        <button
-                          type="button"
-                          className="btn-quiet py-1 text-[12px]"
-                          disabled={Boolean(connectingId)}
-                          onClick={() => void connectDetected(agent.id)}
-                        >
-                          {t("settings.agentConnect")}
-                        </button>
-                      )}
-                    </li>
-                  ))}
+              {sortedAgents.length > 0 ? (
+                <ul
+                  data-testid="onboarding-agent-grid"
+                  className="grid grid-cols-1 gap-2 sm:grid-cols-2"
+                >
+                  {sortedAgents.map((agent) => {
+                    const isConnected = agent.status === "connected";
+                    const isDetected = agent.status === "available";
+                    const isConnecting = connectingId === agent.id;
+                    const statusTitle = isConnected
+                      ? t("settings.agentConnected")
+                      : isDetected
+                        ? t("settings.agentDetected")
+                        : t("settings.agentNotFound");
+                    return (
+                      <li
+                        key={agent.id}
+                        data-agent-status={agent.status}
+                        title={`${agent.name} · ${statusTitle}`}
+                        className={`flex items-center justify-between gap-2.5 rounded-xl border px-3 py-2 transition-colors ${
+                          isConnected
+                            ? "border-emerald/25 bg-emerald/[0.06]"
+                            : isDetected
+                              ? "border-line bg-surface hover:border-accent/30"
+                              : "border-line/70 bg-surface/50"
+                        }`}
+                      >
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span
+                            aria-hidden
+                            className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                              isConnected
+                                ? "bg-emerald"
+                                : isDetected
+                                  ? "bg-accent"
+                                  : "bg-subtle/50"
+                            }`}
+                          />
+                          <span
+                            className={`truncate text-[13px] font-medium ${
+                              isConnected || isDetected ? "text-ink" : "text-muted"
+                            }`}
+                          >
+                            {agent.name}
+                          </span>
+                        </div>
+                        {isConnected ? (
+                          <span className="inline-flex shrink-0 items-center gap-1 text-[12px] font-medium text-emerald">
+                            <Check size={13} strokeWidth={2.2} aria-hidden />
+                            {t("settings.agentConnected")}
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            aria-label={`${t("settings.agentConnect")} ${agent.name}`}
+                            className={
+                              isDetected
+                                ? "btn-tinted shrink-0 px-2.5 py-1 text-[12px]"
+                                : "btn-quiet btn-quiet-muted shrink-0 px-2.5 py-1 text-[12px]"
+                            }
+                            disabled={Boolean(connectingId)}
+                            onClick={() => void connectDetected(agent.id)}
+                          >
+                            {isConnecting ? t("guide.connecting") : t("settings.agentConnect")}
+                          </button>
+                        )}
+                      </li>
+                    );
+                  })}
                 </ul>
               ) : (
-                <p className="text-[12.5px] text-muted">{t("settings.desktopOnly")}</p>
+                <div className="flex flex-col items-start gap-3 rounded-xl border border-line bg-surface px-4 py-3.5">
+                  <p className="text-[12.5px] text-muted">{t("settings.desktopOnly")}</p>
+                  <button
+                    type="button"
+                    className="btn-quiet py-1 text-[12px]"
+                    onClick={() => void copyManual()}
+                  >
+                    {copied ? (
+                      <Check size={13} strokeWidth={2} aria-hidden />
+                    ) : (
+                      <Copy size={13} strokeWidth={1.7} aria-hidden />
+                    )}
+                    {copied ? t("common.copied") : t("guide.copyManual")}
+                  </button>
+                </div>
               )}
 
-              <div>
-                <button type="button" className="btn-quiet" onClick={() => void copyManual()}>
-                  {copied ? t("common.copied") : t("guide.copyManual")}
-                </button>
-              </div>
+              {sortedAgents.length > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-muted">
+                    {agentCounts.connected > 0 && (
+                      <span className="inline-flex items-center gap-1.5">
+                        <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-emerald" />
+                        {t("guide.connectSummaryConnected", { count: agentCounts.connected })}
+                      </span>
+                    )}
+                    {agentCounts.available > 0 && (
+                      <span className="inline-flex items-center gap-1.5">
+                        <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-accent" />
+                        {t("guide.connectSummaryDetected", { count: agentCounts.available })}
+                      </span>
+                    )}
+                    {agentCounts.notFound > 0 && (
+                      <span className="inline-flex items-center gap-1.5 text-muted/85">
+                        <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-subtle/60" />
+                        {t("guide.connectSummaryNotFound", { count: agentCounts.notFound })}
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    className="btn-quiet py-1 text-[12px]"
+                    onClick={() => void copyManual()}
+                  >
+                    {copied ? (
+                      <Check size={13} strokeWidth={2} aria-hidden />
+                    ) : (
+                      <Copy size={13} strokeWidth={1.7} aria-hidden />
+                    )}
+                    {copied ? t("common.copied") : t("guide.copyManual")}
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
@@ -362,9 +487,10 @@ export function OnboardingModal({
               {notice}
             </p>
           )}
+          </div>
         </div>
 
-        <footer className="flex items-center justify-between border-t border-line bg-surface px-6 py-3.5">
+        <footer className="flex shrink-0 items-center justify-between border-t border-line bg-surface px-6 py-3.5">
           <button
             type="button"
             className="btn-quiet"

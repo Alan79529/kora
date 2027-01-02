@@ -369,3 +369,103 @@ test("en light compact settings overflow", async ({ page }) => {
     expect(overflow).toBeFalsy();
   });
 });
+
+test("zh-CN dark onboarding connect grid fits viewport with 10 clients", async ({ page }) => {
+  attachCollectors(page);
+  await runJourney("zh-CN dark onboarding connect", async () => {
+    await openQuadrant(page, "zh-CN", "dark", 1280, 820);
+    await page.evaluate(() => {
+      const mockClients = [
+        { id: "cursor", name: "Cursor", config_path: "", status: "connected", command_in_use: "kora-mcp", has_space_warning: false },
+        { id: "claude_code", name: "Claude Code", config_path: "", status: "available", command_in_use: null, has_space_warning: false },
+        { id: "codex", name: "Codex", config_path: "", status: "available", command_in_use: null, has_space_warning: false },
+        { id: "antigravity", name: "Antigravity", config_path: "", status: "available", command_in_use: null, has_space_warning: false },
+        { id: "workbuddy", name: "WorkBuddy", config_path: "", status: "not_found", command_in_use: null, has_space_warning: false },
+        { id: "opencode", name: "OpenCode", config_path: "", status: "not_found", command_in_use: null, has_space_warning: false },
+        { id: "claude_desktop", name: "Claude Desktop", config_path: "", status: "not_found", command_in_use: null, has_space_warning: false },
+        { id: "windsurf", name: "Windsurf", config_path: "", status: "not_found", command_in_use: null, has_space_warning: false },
+        { id: "qoder", name: "Qoder", config_path: "", status: "not_found", command_in_use: null, has_space_warning: false },
+        { id: "trae", name: "Trae", config_path: "", status: "not_found", command_in_use: null, has_space_warning: false },
+      ];
+      (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+        invoke: async (cmd: string) => {
+          if (cmd === "list_agent_clients") return mockClients;
+          if (cmd === "get_desktop_info") {
+            return {
+              api_base_url: window.location.origin,
+              kora_home: "D:\\kora_data",
+              mcp_exe_path: "kora-mcp",
+              version: "4.2.0",
+            };
+          }
+          return null;
+        },
+      };
+    });
+
+    try {
+      await page.getByTestId("sidebar").getByRole("button", { name: "使用引导" }).click();
+      const dialog = page.getByTestId("onboarding-dialog");
+      await expect(dialog).toBeVisible();
+      const connectTab = dialog.getByRole("tab", { name: "连接 AI 助手" });
+      await connectTab.click();
+      await expect(connectTab).toHaveAttribute("aria-pressed", "true");
+      const grid = page.getByTestId("onboarding-agent-grid");
+      await expect(grid.locator("li")).toHaveCount(10);
+      await page.waitForTimeout(200);
+
+      // Verify 2-column geometry and strict viewport containment at default 1280x820
+      const geom = await page.evaluate(() => {
+        const dlg = document.querySelector('[data-testid="onboarding-dialog"]')!.getBoundingClientRect();
+        const header = document.querySelector('[data-testid="onboarding-dialog"] h1')!.getBoundingClientRect();
+        const footer = document.querySelector('[data-testid="onboarding-dialog"] footer')!.getBoundingClientRect();
+        const items = Array.from(document.querySelectorAll('[data-testid="onboarding-agent-grid"] li')).map((el) =>
+          el.getBoundingClientRect(),
+        );
+        const xs = new Set(items.map((r) => Math.round(r.left)));
+        return {
+          vh: window.innerHeight,
+          dlgTop: dlg.top,
+          dlgBottom: dlg.bottom,
+          headerTop: header.top,
+          footerBottom: footer.bottom,
+          colCount: xs.size,
+        };
+      });
+      expect(geom.colCount).toBe(2);
+      expect(geom.dlgTop).toBeGreaterThanOrEqual(16);
+      expect(geom.dlgBottom).toBeLessThanOrEqual(geom.vh - 16);
+      expect(geom.headerTop).toBeGreaterThanOrEqual(geom.dlgTop);
+      expect(geom.footerBottom).toBeLessThanOrEqual(geom.dlgBottom + 1);
+
+      await auditScreen(page, "10_onboarding_connect_zh_dark");
+      await capture(page, "10_onboarding_connect_zh_dark.png");
+
+      // Also verify minimum desktop window height (1024x620) never clips header or footer
+      await page.setViewportSize({ width: 1024, height: 620 });
+      const compactGeom = await page.evaluate(() => {
+        const dlg = document.querySelector('[data-testid="onboarding-dialog"]')!.getBoundingClientRect();
+        const header = document.querySelector('[data-testid="onboarding-dialog"] h1')!.getBoundingClientRect();
+        const footer = document.querySelector('[data-testid="onboarding-dialog"] footer')!.getBoundingClientRect();
+        return {
+          vh: window.innerHeight,
+          dlgTop: dlg.top,
+          dlgBottom: dlg.bottom,
+          headerTop: header.top,
+          footerBottom: footer.bottom,
+        };
+      });
+      expect(compactGeom.dlgTop).toBeGreaterThanOrEqual(16);
+      expect(compactGeom.dlgBottom).toBeLessThanOrEqual(compactGeom.vh - 16);
+      expect(compactGeom.headerTop).toBeGreaterThanOrEqual(compactGeom.dlgTop);
+      expect(compactGeom.footerBottom).toBeLessThanOrEqual(compactGeom.dlgBottom + 1);
+
+      await page.keyboard.press("Escape");
+      await expect(dialog).toHaveCount(0);
+    } finally {
+      await page.evaluate(() => {
+        delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+      });
+    }
+  });
+});

@@ -360,6 +360,10 @@ const en = {
     connectBody:
       "Kora configures the connection and installs the latest usage skill automatically—no manual JSON editing needed.",
     connectDone: "Connected & ready (reload your assistant once).",
+    connecting: "Connecting…",
+    connectSummaryConnected: "{count} connected",
+    connectSummaryDetected: "{count} detected",
+    connectSummaryNotFound: "{count} not installed",
     copyManual: "Copy Manual Config",
     voiceTitle: "Seamless local voice with WhisperFlow",
     voiceBody:
@@ -808,6 +812,10 @@ const zhCN: Dict = {
     connectTitle: "一键连接你的 AI 助手",
     connectBody: "点击即可自动完成连接配置并同步最新版使用技能，无需手动粘贴配置文件。",
     connectDone: "连接并同步完成，重启或刷新一次 AI 助手即可生效。",
+    connecting: "连接中…",
+    connectSummaryConnected: "已连接 {count}",
+    connectSummaryDetected: "已检测到 {count}",
+    connectSummaryNotFound: "未安装 {count}",
     copyManual: "复制手动配置",
     voiceTitle: "与 WhisperFlow 零显存翻倍共享",
     voiceBody: "如果你同时开着 WhisperFlow，Kora 会自动共享同一个本地语音引擎，无需重复占用显存。",
